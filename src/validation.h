@@ -243,9 +243,10 @@ static const uint64_t MIN_DISK_SPACE_FOR_BLOCK_FILES = 550 * 1024 * 1024;
  * @param[in]   pblock  The block we want to process.
  * @param[in]   fForceProcessing Process this block even if unrequested; used for non-network block sources and whitelisted peers.
  * @param[out]  fNewBlock A boolean which is set to indicate if the block was first received via this call
+ * @param[in]   source_peer Network peer ID, or -1 for local blocks; used only for service readiness.
  * @return True if state.IsValid()
  */
-bool ProcessNewBlock(const CChainParams& chainparams, const std::shared_ptr<const CBlock> pblock, bool fForceProcessing, bool* fNewBlock);
+bool ProcessNewBlock(const CChainParams& chainparams, const std::shared_ptr<const CBlock> pblock, bool fForceProcessing, bool* fNewBlock, int64_t source_peer = -1);
 pos::State GetPoSStateSnapshot();
 bool ResetPoSStateForEmptyChain();
 // Reference is valid only while cs_main remains held; do not retain across callbacks.
@@ -286,6 +287,30 @@ void ThreadScriptCheck();
 bool IsInitialBlockDownload();
 /** Check whether services can use the active, fully selected chain. */
 bool IsChainCurrentForServices();
+/** Release only this peer's catch-up pause when its history ends or it disconnects. */
+void EndPoSDownload(int64_t source_peer);
+
+/** Runtime-only catch-up grace; duplicate or lower-height data cannot renew it. */
+class PoSDownloadProgress {
+    int m_height{-1};
+    int64_t m_last_progress{0};
+public:
+    static constexpr int64_t TIMEOUT = 60;
+
+    bool Record(int height, int64_t now)
+    {
+        if (height <= m_height || now < 0) return false;
+        m_height = height;
+        m_last_progress = now;
+        return true;
+    }
+
+    bool IsRecent(int64_t now) const
+    {
+        return m_height >= 0 && now >= m_last_progress &&
+            now - m_last_progress < TIMEOUT;
+    }
+};
 /** Retrieve a transaction (from memory pool, or from disk, if possible) */
 bool GetTransaction(const uint256& hash, CTransactionRef& tx, const Consensus::Params& params, uint256& hashBlock, bool fAllowSlow = false, CBlockIndex* blockIndex = nullptr);
 /**

@@ -383,6 +383,10 @@ bool TryStakeBlock(CWallet& wallet, uint256& block_hash, std::string& error,
         // Acquire the wallet before the assembler takes mempool.cs. The guard
         // synchronously records authorization while these locks remain held.
         LOCK2(cs_main, wallet.cs_wallet);
+        if (!IsChainCurrentForServices()) {
+            error = "chain is still synchronizing with the best known block";
+            return false;
+        }
         pos::experimental::MLDSA44Key pq_key;
         if (Params().GetConsensus().fPoSPostQuantum &&
             !wallet.GetPQKey(selected_bond.data.pq_signing_key_id, pq_key)) {

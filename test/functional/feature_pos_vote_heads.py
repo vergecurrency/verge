@@ -74,6 +74,7 @@ class PoSVoteHeadsTest(VergeTestFramework):
 
     @staticmethod
     def assert_services_ready(node):
+        wait_until(lambda: node.getblockchaininfo()["chaincurrentforservices"], timeout=5)
         info = node.getblockchaininfo()
         assert_equal(info["initialblockdownload"], False)
         assert_equal(info["chaincurrentforservices"], True)
@@ -178,6 +179,8 @@ class PoSVoteHeadsTest(VergeTestFramework):
             "-mocktime={}".format(self.timestamp), "-reindex-chainstate",
         ])
         wait_until(lambda: fresh.getbestblockhash() == common, timeout=120)
+        # The tip is visible before the asynchronous startup flush completes.
+        wait_until(lambda: not fresh.getblockchaininfo()["initialblockdownload"], timeout=120)
         assert_equal(fresh.getposinfo()["state_block_hash"], common)
         self.assert_services_ready(fresh)
         connect_nodes_bi(self.nodes, 0, 1)

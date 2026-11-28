@@ -274,6 +274,7 @@ class PoSPrefetchTest(VergeTestFramework):
         peer.send_message(BatchReply(self.hashes[0], [bytes(corrupt), self.blocks[2]]))
         peer.wait_for_disconnect()
         assert_equal(observer.getblockcount(), 1499)
+        assert_equal(observer.getposinfo()["chain_current_for_services"], True)
         assert_raises_rpc_error(-5, "Block not found", observer.getblockheader,
                                 "{:064x}".format(self.hashes[2]))
         observer.disconnect_p2ps()
@@ -335,7 +336,17 @@ class PoSPrefetchTest(VergeTestFramework):
         assert_equal(old.request_count(), 0)
         old.send_and_ping(RawBlockMessage(self.blocks[1]))
         assert_equal(legacy.getblockcount(), 1500)
+        assert_equal(legacy.getposinfo()["chain_current_for_services"], False)
         legacy.disconnect_p2ps()
+
+        self.log.info("Authenticated history pauses signing between bounded batches")
+        batch = self.peer(direct)
+        wait_until(lambda: batch.request_count() == 1)
+        batch.send_and_ping(BatchReply(self.hashes[0], self.blocks[1:3], more=True))
+        assert_equal(direct.getblockcount(), 1501)
+        assert_equal(direct.getposinfo()["chain_current_for_services"], False)
+        assert_raises_rpc_error(-1, "chain is still synchronizing", direct.generatestake)
+        direct.disconnect_p2ps()
 
         self.log.info("Real daemons negotiate and use full batches for historical catch-up")
         connect_nodes_bi(self.nodes, 0, 3)
@@ -351,6 +362,7 @@ class PoSPrefetchTest(VergeTestFramework):
         fast_seconds = time.monotonic() - begin
         assert_equal(fast.request_count(), ceil(145 / 8))
         assert_equal(observer.getpeerinfo()[0]["banscore"], 0)
+        assert_equal(observer.getposinfo()["chain_current_for_services"], True)
         observer.disconnect_p2ps()
         begin = time.monotonic()
         old = self.peer(legacy, capable=False, serve=True)

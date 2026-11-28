@@ -1511,6 +1511,18 @@ losing branches, including equal-height branches received earlier, cannot
 leave staking permanently paused as synchronizing. These checks do not alter
 fork choice, finality, or block validity, and they perform no branch replay
 on each staking readiness query.
+Authenticated peer downloads also establish a runtime-only catch-up grace.
+While the selected tip is more than two slots old, staking and voting pause
+for up to 60 seconds after new, fully validated peer data advances that
+selected ancestry. Only increasing downloaded heights renew the grace;
+duplicate blocks, peer height claims, unauthenticated announcements and losing
+branches cannot renew it indefinitely. Receiving current history releases the
+pause immediately. An exhausted header stream or disconnect releases only the
+supplying peer's pause, not another peer's ongoing catch-up. If no more progress
+arrives, the grace expires so a stale but valid network can resume production.
+Tracking is bounded by connected peers. This is local service policy, not a
+new block-validity or fork-choice rule. Readiness is checked again immediately
+before the wallet authorizes a block.
 Staking and automatic bonding also require at least one peer outside regtest. These
 checks disable the affected service again if the node learns that its active
 chain is behind, while avoiding a tip-age rule that could prevent an otherwise

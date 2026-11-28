@@ -208,9 +208,57 @@ public:
     void UnloadBlockIndex();
 
     const pos::State& GetPoSState() const { return m_pos_state; }
+    // Preserve peer provenance even if another thread activates the block.
+    class PeerBlockDownload {
+        CChainState& m_chainstate;
+        const CBlockIndex* m_index{nullptr};
+    public:
+        explicit PeerBlockDownload(CChainState& chainstate) : m_chainstate(chainstate) {}
+        PeerBlockDownload(const PeerBlockDownload&) = delete;
+        PeerBlockDownload& operator=(const PeerBlockDownload&) = delete;
+        void Track(const CBlockIndex* index, int64_t source_peer) {
+            AssertLockHeld(cs_main);
+            if (index != nullptr && (index->nStatus & BLOCK_VALID_POS)) {
+                m_chainstate.m_pos_downloads.emplace(index, source_peer);
+                m_index = index;
+            }
+        }
+        ~PeerBlockDownload() {
+            if (m_index == nullptr) return;
+            LOCK(cs_main);
+            m_chainstate.m_pos_downloads.erase(m_index);
+        }
+    };
+    void RecordPoSDownload(const CBlockIndex* index, int64_t source_peer) {
+        AssertLockHeld(cs_main);
+        if (index != nullptr && index == chainActive.Tip() &&
+            (index->nStatus & BLOCK_VALID_POS)) {
+            auto& download = m_pos_sync[source_peer];
+            if (download.progress.Record(index->nHeight, GetTime())) {
+                download.tip = index;
+            }
+        }
+    }
+    void EndPoSDownload(int64_t source_peer) {
+        AssertLockHeld(cs_main);
+        m_pos_sync.erase(source_peer);
+    }
     bool IsPoSCurrentForServices() const {
         AssertLockHeld(cs_main);
         const CBlockIndex* tip = chainActive.Tip();
+        // Only authenticated progress on the selected ancestry can pause an
+        // old tip. A quiet/stalled network must become producible again.
+        if (tip != nullptr && tip->GetBlockTime() < GetAdjustedTime() -
+                int64_t{2} * Params().GetConsensus().nPoSSlotSeconds) {
+            for (const auto& item : m_pos_sync) {
+                const auto& download = item.second;
+                if (download.tip != nullptr && download.progress.IsRecent(GetTime()) &&
+                    tip->nHeight >= download.tip->nHeight &&
+                    tip->GetAncestor(download.tip->nHeight) == download.tip) {
+                    return false;
+                }
+            }
+        }
         return tip != nullptr && m_pos_service_tip == tip &&
             tip->IsValid(BLOCK_VALID_SCRIPTS) &&
             (!pos::IsPoSVersion(tip->nVersion) || (tip->nStatus & BLOCK_VALID_POS)) &&
@@ -225,6 +273,12 @@ private:
     pos::ForkChoiceCache m_pos_fork_cache;
     // Selected by PoS fork choice; cleared whenever new candidates need review.
     const CBlockIndex* m_pos_service_tip{nullptr};
+    struct PeerDownloadProgress {
+        const CBlockIndex* tip{nullptr};
+        PoSDownloadProgress progress;
+    };
+    std::map<int64_t, PeerDownloadProgress> m_pos_sync;
+    std::map<const CBlockIndex*, int64_t> m_pos_downloads;
     bool ActivateBestChainStep(CValidationState& state, const CChainParams& chainparams, CBlockIndex* pindexMostWork, const std::shared_ptr<const CBlock>& pblock, bool& fInvalidFound, ConnectTrace& connectTrace);
     bool ConnectTip(CValidationState& state, const CChainParams& chainparams, CBlockIndex* pindexNew, const std::shared_ptr<const CBlock>& pblock, ConnectTrace& connectTrace, DisconnectedBlockTransactions &disconnectpool);
 
@@ -1353,6 +1407,12 @@ bool IsChainCurrentForServices()
     // Unlike the one-way IBD latch, this becomes false again when a better
     // validated chain is known but has not yet become active.
     return chainActive.Contains(pindexBestHeader);
+}
+
+void EndPoSDownload(int64_t source_peer)
+{
+    LOCK(cs_main);
+    g_chainstate.EndPoSDownload(source_peer);
 }
 
 CBlockIndex *pindexBestForkTip = nullptr, *pindexBestForkBase = nullptr;
@@ -2901,6 +2961,8 @@ bool CChainState::ConnectTip(CValidationState& state, const CChainParams& chainp
     }
     // Update chainActive & related variables.
     chainActive.SetTip(pindexNew);
+    const auto download = m_pos_downloads.find(pindexNew);
+    if (download != m_pos_downloads.end()) RecordPoSDownload(pindexNew, download->second);
     UpdateTip(pindexNew, chainparams);
 
     if (pindexNew->nHeight + 1 ==
@@ -4584,9 +4646,10 @@ bool CChainState::AcceptBlock(const std::shared_ptr<const CBlock>& pblock, CVali
     return true;
 }
 
-bool ProcessNewBlock(const CChainParams& chainparams, const std::shared_ptr<const CBlock> pblock, bool fForceProcessing, bool *fNewBlock)
+bool ProcessNewBlock(const CChainParams& chainparams, const std::shared_ptr<const CBlock> pblock, bool fForceProcessing, bool *fNewBlock, int64_t source_peer)
 {
     AssertLockNotHeld(cs_main);
+    CChainState::PeerBlockDownload downloaded(g_chainstate);
 
     {
         CBlockIndex *pindex = nullptr;
@@ -4598,6 +4661,10 @@ bool ProcessNewBlock(const CChainParams& chainparams, const std::shared_ptr<cons
 
         LOCK(cs_main);
 
+        const CBlockIndex* known = LookupBlockIndex(pblock->GetHash());
+        const bool new_pos_download = source_peer >= 0 &&
+            pos::IsPoSVersion(pblock->nVersion) &&
+            (known == nullptr || !(known->nStatus & BLOCK_VALID_POS));
         if (ret) {
             // Store to disk
             ret = g_chainstate.AcceptBlock(pblock, state, chainparams, &pindex, fForceProcessing, nullptr, fNewBlock);
@@ -4607,6 +4674,7 @@ bool ProcessNewBlock(const CChainParams& chainparams, const std::shared_ptr<cons
             // std::cout << "AcceptBlock FAILED: " << FormatStateMessage(state) << "\n";
             return error("%s: AcceptBlock FAILED (%s)", __func__, FormatStateMessage(state));
         }
+        if (new_pos_download) downloaded.Track(pindex, source_peer);
     }
 
     NotifyHeaderTip();
@@ -4634,6 +4702,7 @@ bool CChainState::ResetPoSStateForEmptyChain()
     m_pos_state = std::move(empty);
     m_pos_fork_cache.Clear();
     m_pos_service_tip = nullptr;
+    m_pos_sync.clear();
     return true;
 }
 
@@ -5076,6 +5145,7 @@ bool CChainState::LoadPoSState(CBlockTreeDB& blocktree,
 {
     m_pos_fork_cache.Clear();
     m_pos_service_tip = nullptr;
+    m_pos_sync.clear();
     pos::State loaded;
     if (!blocktree.ReadPoSState(loaded)) {
         const int snapshot_height = pos::GetInitialStakeSnapshotHeight(params);
@@ -5609,6 +5679,8 @@ void CChainState::UnloadBlockIndex() {
     m_pos_state = pos::State();
     m_pos_fork_cache.Clear();
     m_pos_service_tip = nullptr;
+    m_pos_sync.clear();
+    m_pos_downloads.clear();
     m_failed_blocks.clear();
     setBlockIndexCandidates.clear();
 }

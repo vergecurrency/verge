@@ -88,6 +88,7 @@ BASE_SCRIPTS = [
     'feature_pos_crash_recovery.py',
     'feature_pos_storage.py',
     'feature_pos_vote_heads.py',
+    'feature_pos_sync_readiness.py',
     'feature_pos_worker.py',
     'p2p_initial_header_sync.py',
     'p2p_pos_header_time.py',

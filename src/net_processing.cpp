@@ -695,6 +695,7 @@ void PeerLogicValidation::FinalizeNode(NodeId nodeid, bool& fUpdateConnectionTim
     CNodeState *state = State(nodeid);
     assert(state != nullptr);
     if (g_pos_prefetch_peer == nodeid) ClearPoSPrefetch();
+    EndPoSDownload(nodeid);
 
     if (state->fSyncStarted)
         nSyncStarted--;
@@ -1251,7 +1252,7 @@ static bool ProcessBlockFromPeer(CNode* peer, const CChainParams& chainparams,
             }
         }
     }
-    return ProcessNewBlock(chainparams, block, force, fresh);
+    return ProcessNewBlock(chainparams, block, force, fresh, peer->GetId());
 }
 
 static void RelayAddress(const CAddress& addr, bool fReachable, CConnman* connman)
@@ -1568,6 +1569,10 @@ bool static ProcessHeadersMessage(CNode *pfrom, CConnman *connman, const std::ve
     if (nCount == 0) {
         LOCK(cs_main);
         CNodeState* nodestate = State(pfrom->GetId());
+        if (nodestate != nullptr && g_pos_prefetch_peer != pfrom->GetId() &&
+            nodestate->m_pending_pos_block.IsNull() && nodestate->nBlocksInFlight == 0) {
+            EndPoSDownload(pfrom->GetId());
+        }
         if (nodestate != nullptr && nodestate->fSyncStarted &&
             IsInitialBlockDownload()) {
             // An empty peer must not monopolize initial sync. Keep the

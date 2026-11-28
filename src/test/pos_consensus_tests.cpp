@@ -222,6 +222,30 @@ BOOST_AUTO_TEST_CASE(block_admission_budget_refills_without_clock_or_cost_overfl
     BOOST_CHECK(!budget.Consume(100000, 1));
 }
 
+BOOST_AUTO_TEST_CASE(download_progress_has_a_bounded_nonrenewable_grace)
+{
+    PoSDownloadProgress progress;
+    BOOST_CHECK(!progress.IsRecent(1000));
+    BOOST_CHECK(!progress.Record(-1, 1000));
+    BOOST_CHECK(!progress.Record(1500, -1));
+    BOOST_REQUIRE(progress.Record(1500, 1000));
+    BOOST_CHECK(progress.IsRecent(1000));
+    BOOST_CHECK(progress.IsRecent(1059));
+    BOOST_CHECK(!progress.IsRecent(999));
+    BOOST_CHECK(!progress.Record(1500, 1059));
+    BOOST_CHECK(!progress.Record(1499, 1059));
+    BOOST_CHECK(!progress.IsRecent(1060));
+    BOOST_REQUIRE(progress.Record(1501, 1060));
+    BOOST_CHECK(progress.IsRecent(1119));
+    BOOST_CHECK(!progress.IsRecent(1120));
+    progress = PoSDownloadProgress{};
+    BOOST_CHECK(!progress.IsRecent(1120));
+    BOOST_CHECK(progress.Record(1500, 1120));
+    PoSDownloadProgress large_time;
+    BOOST_REQUIRE(large_time.Record(1500, std::numeric_limits<int64_t>::max() - 1));
+    BOOST_CHECK(large_time.IsRecent(std::numeric_limits<int64_t>::max()));
+}
+
 BOOST_AUTO_TEST_CASE(large_fork_summary_eviction_stress)
 {
     const size_t votes = std::getenv("VERGE_POS_STORAGE_STRESS") ? 100000 : 1000;
