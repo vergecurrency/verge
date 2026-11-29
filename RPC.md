@@ -182,6 +182,7 @@ saved reserve; unbonding remains an explicit transaction.
 | `setstaking` | `setstaking enabled ( reserve )` | `verge-cli setstaking true 10000` |
 | `getstakinginfo` | `getstakinginfo` | `verge-cli getstakinginfo` |
 | `getposinfo` | `getposinfo` | `verge-cli getposinfo` |
+| `getposnetworkstats` | `getposnetworkstats` | `verge-cli getposnetworkstats` |
 | `getbondinfo` | `getbondinfo "txid" vout` | `verge-cli getbondinfo <txid> 0` |
 | `listbonds` | `listbonds` | `verge-cli listbonds` |
 | `listunbondings` | `listunbondings` | `verge-cli listunbondings` |
@@ -205,6 +206,117 @@ configuration, and aggregate plus per-peer synchronization diagnostics.
 Individual peer entries omit network addresses but include direction, protocol,
 subversion, services, starting and synchronized heights, clock offset, latency,
 activity times, blocks in flight, and misbehavior score.
+
+### Public Network Statistics
+
+`getposnetworkstats` is a wallet-independent collector view. It works without a
+loaded wallet and returns no wallet ownership, private keys, or peer records.
+It does not change consensus, require a new index, or require reindexing.
+
+| Object | Fields And Meaning |
+| --- | --- |
+| Identity | `schema_version`, `network`, `height`, `bestblockhash`, `previousblockhash` (except genesis), `state_block_hash`, and `block_time` identify one consistent chain sample. `observed_time` is local time; `adjusted_time` and `local_time_offset` report the clock used for slot health. |
+| Activation | `active` describes the tip; `next_block_proof`, `bond_rules_active`, and `pq_spending_active` describe the next block. |
+| `rules` | Activation heights, minimum bond, maturity, withdrawal delay, slot/epoch lengths, snapshot delay, next-block byte/weight limits, and PoS vote/evidence limits. |
+| `bonds` | Each lifecycle group contains `count` and `amount` in XVG. The disjoint groups below sum to `total`. Only confirmed, unspent active bonds are counted. |
+| `eligible_snapshot` | Snapshot source epoch/height/root, bond count, XVG amount, and largest-bond/largest-ten concentration. This is the snapshot associated with the tip's eligibility epoch, not a prediction of a future wall-clock snapshot. |
+| `voting` | Latest stored support for the newest checkpoint, separated by justified source checkpoint. Each link has a bond count, XVG amount, participation percentage, and `quorum_reached`. `required_amount` is the exact rounded-up two-thirds snapshot quorum. |
+| `finality` | Latest checkpoint, latest justified checkpoint, finalized checkpoint, its block time, and `unfinalized_blocks`. `wallclock_lag_epochs`, when available, continues advancing without new blocks. |
+| `production` | Tip epoch/slot/block count, wall-clock epoch/slot, slot lag, current epoch block count, completed slots, missed slots, and occupancy. |
+
+Bond lifecycle groups, evaluated in order:
+
+- `immature`: creation height plus maturity exceeds the current height.
+- `awaiting_activation`: mature, but the next block is still PoW.
+- `eligibility_locked`: mature, post-activation bonds subject to an eligibility lock.
+- `awaiting_snapshot`: mature, unlocked bonds absent from the reporting snapshot.
+- `eligible`: remaining mature, unlocked bonds present in that snapshot.
+
+Snapshot membership/value and the current unspent-bond categories are separate
+measurements. In particular, a delayed snapshot can still contain a bond that
+has since been unbonded. Do not subtract snapshot count from total bond count
+to calculate pending bonds. Concentration describes individual bond outpoints,
+not independent people or operators.
+
+`voting` excludes votes for older target checkpoints and uses the target's own
+snapshot denominator. Support for different source/target links is never added
+together to claim a quorum. `best_link_amount` and
+`best_link_participation_percent` describe the strongest individual link;
+`target_justified` describes actual consensus state. Stored votes are not proof
+that their owners remain online. The older `getposinfo` field
+`eligible_snapshot.vote_participation_percent` is a broader latest-vote metric,
+not this checkpoint-specific metric and not an online-stake percentage.
+
+`production.missed_slots` counts only completed slots in the wall-clock epoch;
+the current, still-open slot is excluded. `occupied_percent` uses those same
+completed slots and is null when none have completed. If the local clock is
+behind the tip, `clock_behind_tip` is true and current-epoch occupancy is omitted.
+Before the first PoS block, production timing is unavailable. The legacy
+`getposinfo.current_epoch_*` fields remain tip-anchored.
+
+Chain-derived aggregates are cached for one tip; time, sync status, tip age,
+and wall-clock slot health are refreshed on every request. The cache is bounded
+and rebuilt after a tip change or reorganization. The first call at a new tip
+walks current bonds/snapshot/votes, not historical blocks or the UTXO database.
+
+`bonds.mempool_included` and `bonds.unbonding_totals_available` are false:
+unconfirmed bonds are node-local mempool observations, and consensus state does
+not maintain a complete index of unspent withdrawal outputs. A collector that
+needs global unbonding totals must index confirmed unbond outputs and their
+spends using the block/transaction fields below. Do not substitute the
+wallet-specific `listbonds` or `listunbondings` RPCs for network totals.
+
+### Block And Transaction Collector Fields
+
+Verbose `getblock` (verbosity 1 or 2) adds these fields for both PoW and PoS:
+
+- `size_breakdown`: `header_bytes`, `transaction_count_bytes`,
+  `transaction_bytes`, `block_signature_bytes`, and `pos_extension_bytes`.
+  These sum exactly to `size`; vector byte sizes include their length prefixes.
+- `capacity`: `max_block_bytes`, `max_block_weight`, and weight `used_percent`
+  for that block's proof type. Historical PoW limits remain unchanged.
+- `output_stats`: `bonds_created`, `unbond_outputs_created`, and
+  `pq_payment_outputs`, each with `count` and XVG `amount`. Bond/unbond counts
+  respect bond-rule activation. PQ payments count native single-key and
+  multisig payment outputs, not bond or unbond scripts. These are gross output
+  totals, including change and reward outputs, not distinct payments, net
+  transfers, unspent balances, or transaction fees. In the exceptional case
+  that gross output turnover exceeds the signed 64-bit amount range, `amount`
+  is null and `amount_overflow` is true; counts remain available.
+
+For PoS blocks only, `pos` adds extension version, epoch, slot within epoch,
+global slot, proposer bond outpoint, snapshot epoch/root, epoch seed, extension
+commitment, eligibility/authentication schemes, vote/evidence counts, and
+serialized stake-proof, authorization, vote-vector, evidence-vector and total
+extension byte sizes. `extension_bytes` includes the one-byte extension version.
+Side-branch epochs use that block's own final-PoW ancestor, not the active
+chain's ancestor. Epoch `-1` denotes the initial snapshot/final-PoW sentinel.
+Use `proof` to select PoW versus PoS metrics. Legacy algorithm/difficulty fields
+remain for compatibility and are not measures of PoS security.
+
+Transaction `scriptPubKey.pos`, when the script has a valid bond/unbond format,
+is available through `getblock` verbosity 2, verbose `getrawtransaction`, and
+`decoderawtransaction`. The existing script `type`, hex, and address fields
+are preserved. The added object contains:
+
+- Bonds: `type: "bond"`, credential `version`, `signing_public_key`,
+  `reward_address`, `withdrawal_address`, and hybrid `pq_signing_key_id`.
+- Unbond outputs: `type: "unbond"`, credential `version`,
+  `encoded_unlock_height`, and `withdrawal_address`.
+
+These script fields decode format, not activation, ownership, current
+eligibility, or spendability. For a confirmed unbond output, the effective
+unlock height is the larger of `encoded_unlock_height` and confirmation height
+plus `rules.unbonding_blocks`. Pending outputs do not yet have a fixed effective
+unlock height. Spend tracking uses the existing transaction input outpoints.
+Historical transaction lookup can supply a block hash without enabling
+`-txindex`; pruned block bodies are still unavailable.
+
+Collectors should persist samples and canonical block hashes, replace the
+unfinalized suffix after a reorganization, and distinguish finalized from
+merely confirmed history. These RPCs do not provide an unlimited historical
+time-series database. Keep daemon RPC private and serve a cached, restricted
+read-only API to website visitors.
 
 ## Label Wallet Commands
 

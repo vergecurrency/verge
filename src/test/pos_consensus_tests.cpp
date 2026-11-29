@@ -27,10 +27,10 @@ BOOST_AUTO_TEST_CASE(network_activation_and_prebonding_parameters)
                       params.nPoSActivationHeight - params.nPoSUnbondingBlocks - params.nPoSStakeMaturity);
     BOOST_CHECK_EQUAL(test->GetConsensus().nPoSActivationHeight, 3000);
     BOOST_CHECK_EQUAL(test->GetConsensus().nPoSBondRulesHeight, 1);
-    BOOST_CHECK_EQUAL(test->MessageStart()[0], 0x52);
-    BOOST_CHECK_EQUAL(test->MessageStart()[1], 0x4c);
-    BOOST_CHECK_EQUAL(test->MessageStart()[2], 0x7f);
-    BOOST_CHECK_EQUAL(test->MessageStart()[3], 0x07);
+    BOOST_CHECK_EQUAL(test->MessageStart()[0], 0xb5);
+    BOOST_CHECK_EQUAL(test->MessageStart()[1], 0x7a);
+    BOOST_CHECK_EQUAL(test->MessageStart()[2], 0x5a);
+    BOOST_CHECK_EQUAL(test->MessageStart()[3], 0x6e);
 }
 
 BOOST_AUTO_TEST_CASE(slot_boundaries)

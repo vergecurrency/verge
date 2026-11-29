@@ -3,12 +3,13 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-"""Check PoS RPC credential counts against active PQ bond destinations."""
+"""Check wallet-independent PoS statistics, block metadata and PQ bond decoding."""
 
+from decimal import Decimal
 from pathlib import Path
 
 from test_framework.test_framework import VergeTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
 class PoSInfoTest(VergeTestFramework):
@@ -22,15 +23,63 @@ class PoSInfoTest(VergeTestFramework):
         assert_equal(info["tracked_bonds"], bonds)
         assert_equal(info["unique_reward_keys"], rewards)
         assert_equal(info["unique_withdrawal_keys"], withdrawals)
+        stats = self.nodes[0].getposnetworkstats()
+        assert_equal(stats["schema_version"], 1)
+        assert_equal(stats["network"], "regtest")
+        assert_equal(stats["bestblockhash"], info["best_block_hash"])
+        assert_equal(stats["state_block_hash"], info["state_block_hash"])
+        assert_equal(stats["height"], info["current_height"])
+        assert_equal(stats["bonds"]["total"], {"count": bonds, "amount": Decimal(bonds * 2000)})
+        categories = ["immature", "awaiting_activation", "awaiting_snapshot", "eligible", "eligibility_locked"]
+        assert_equal(sum(stats["bonds"][key]["count"] for key in categories), bonds)
+        assert_equal(sum(stats["bonds"][key]["amount"] for key in categories), bonds * 2000)
+        assert_equal(stats["bonds"]["mempool_included"], False)
+        assert_equal(stats["bonds"]["unbonding_totals_available"], False)
+        assert "peers" not in stats
+        return stats
 
-    def stake(self):
-        self.timestamp += 30
+    def check_block(self, block_hash):
+        node = self.nodes[0]
+        block = node.getblock(block_hash)
+        detailed = node.getblock(block_hash, 2)
+        raw_size = len(bytes.fromhex(node.getblock(block_hash, 0)))
+        assert_equal(block["size"], raw_size)
+        assert_equal(sum(block["size_breakdown"].values()), raw_size)
+        assert_equal(block["size_breakdown"]["transaction_bytes"],
+                     sum(tx["size"] for tx in detailed["tx"]))
+        assert_equal(block["size_breakdown"], detailed["size_breakdown"])
+        assert_equal(block["output_stats"], detailed["output_stats"])
+        expected_limit = 8000000 if block["proof"] == "pos" else 1000000
+        assert_equal(block["capacity"]["max_block_bytes"], expected_limit)
+        assert_equal(block["capacity"]["max_block_weight"], expected_limit * 4)
+        assert abs(block["capacity"]["used_percent"] -
+                   Decimal(100) * block["weight"] / (expected_limit * 4)) < Decimal("0.000001")
+        if block["proof"] == "pos":
+            pos = block["pos"]
+            assert_equal(pos, detailed["pos"])
+            assert_equal(pos["version"], 2)
+            assert_equal(pos["authentication_scheme"], "schnorr-mldsa44-v2")
+            assert_equal(pos["eligibility_scheme"], "public-stake-weighted-v1")
+            assert_equal(pos["extension_bytes"], block["size_breakdown"]["pos_extension_bytes"])
+            assert_equal(1 + sum(pos[key] for key in ["stake_proof_bytes", "authorization_bytes", "votes_bytes",
+                                                     "block_evidence_bytes", "vote_evidence_bytes"]),
+                         pos["extension_bytes"])
+            assert_equal(pos["global_slot"], block["time"] // 30)
+        else:
+            assert "pos" not in block
+            assert_equal(block["size_breakdown"]["pos_extension_bytes"], 0)
+        return detailed
+
+    def stake(self, slots=1):
+        self.timestamp += slots * 30
         self.nodes[0].setmocktime(self.timestamp)
         return self.nodes[0].generatestake()
 
     def run_test(self):
         node = self.nodes[0]
         node.setstaking(False)
+        assert "size_breakdown" in node.help("getblock")
+        assert "size_breakdown" not in node.help("getblockheader")
         self.check_counts(0, 0, 0)
         trusted = node.getposinfo()["trusted_checkpoint"]
         assert_equal(trusted["configured"], False)
@@ -43,8 +92,13 @@ class PoSInfoTest(VergeTestFramework):
         self.log.info("Count full PQ IDs and deduplicate each owner credential separately")
         node.backupwallet(str(Path(node.datadir) / "pq-internal-backup.dat"))
         bonds = [node.createbond(2000) for _ in range(2)]
-        bonds.append(node.createbond(
-            2000, bonds[1]["reward_address"], bonds[0]["withdrawal_address"]))
+        self.check_counts(0, 0, 0)  # Mempool bonds are not confirmed stake.
+        block = self.check_block(node.generatetoaddress(1, mining)[0])
+        assert_equal(block["output_stats"]["bonds_created"], {"count": 2, "amount": 4000})
+        stats = self.check_counts(2, 2, 2)
+        assert_equal(stats["bonds"]["immature"]["count"], 2)
+        node.generatetoaddress(48, mining)
+        bonds.append(node.createbond(2000, bonds[1]["reward_address"], bonds[0]["withdrawal_address"]))
         node.generatetoaddress(1, mining)
         self.check_counts(3, 2, 2)
         for bond in bonds:
@@ -52,28 +106,90 @@ class PoSInfoTest(VergeTestFramework):
             assert_equal(info["credential_version"], 2)
             assert_equal(info["reward_address"], bond["reward_address"])
             assert_equal(info["withdrawal_address"], bond["withdrawal_address"])
+            tx = node.getrawtransaction(bond["txid"], True, node.getblockhash(info["creation_height"]))
+            decoded = tx["vout"][bond["vout"]]["scriptPubKey"]["pos"]
+            assert_equal(decoded["type"], "bond")
+            assert_equal(decoded["version"], 2)
+            assert_equal(decoded["reward_address"], bond["reward_address"])
+            assert_equal(decoded["withdrawal_address"], bond["withdrawal_address"])
+            assert_equal(node.decoderawtransaction(tx["hex"])["vout"][bond["vout"]]["scriptPubKey"]["pos"], decoded)
         self.restart_node(0)
         self.check_counts(3, 2, 2)
 
         self.log.info("The same credential counts apply after PoS activation")
+        while node.getblockcount() < 1451:
+            node.generatetoaddress(min(100, 1451 - node.getblockcount()), mining)
+        assert_equal(node.getposnetworkstats()["bonds"]["immature"]["count"], 3)
+        node.generatetoaddress(1, mining)
+        stats = node.getposnetworkstats()
+        assert_equal(stats["bonds"]["awaiting_activation"]["count"], 2)
+        assert_equal(stats["bonds"]["immature"]["count"], 1)
         while node.getblockcount() < 1499:
             node.generatetoaddress(min(100, 1499 - node.getblockcount()), mining)
+        stats = node.getposnetworkstats()
+        assert_equal(stats["rules"]["next_block_max_bytes"], 8000000)
+        assert_equal(stats["bonds"]["eligible"]["count"], 2)
         self.timestamp = node.getblockheader(node.getbestblockhash())["time"] // 30 * 30
-        self.stake()
+        first_pos = self.stake()
+        self.check_block(first_pos)
         assert_equal(node.getposinfo()["active"], True)
         self.check_counts(3, 2, 2)
 
+        self.log.info("Mature bonds await the delayed snapshot; wall-clock health advances even without blocks")
+        self.stake()
+        stats = node.getposnetworkstats()
+        assert_equal(stats["bonds"]["awaiting_snapshot"]["count"], 1)
+        assert_equal(stats["eligible_snapshot"]["bonds"], 2)
+        assert_equal(stats["eligible_snapshot"]["largest_bond_percent"], 50)
+        assert_equal(stats["eligible_snapshot"]["largest_ten_percent"], 100)
+        node.setmocktime(self.timestamp + 4 * 30)
+        later = node.getposnetworkstats()
+        assert_equal(later["bestblockhash"], stats["bestblockhash"])
+        assert_equal(later["bonds"], stats["bonds"])
+        assert_equal(later["production"]["tip_slot_lag"], 4)
+        assert_equal(later["production"]["missed_slots"], 3)
+        node.setmocktime(self.timestamp + 121 * 30)
+        later = node.getposnetworkstats()
+        assert_equal(later["production"]["clock_epoch"], 1)
+        assert_equal(later["production"]["clock_epoch_blocks"], 0)
+        assert_equal(later["production"]["missed_slots"], later["production"]["completed_slots"])
+        node.setmocktime(self.timestamp - 30)
+        assert_equal(node.getposnetworkstats()["production"]["clock_behind_tip"], True)
+        node.setmocktime(self.timestamp)
+        for _ in range(3):
+            self.stake(120)
+        self.stake()
+        stats = node.getposnetworkstats()
+        assert_equal(stats["bonds"]["eligible"]["count"], 3)
+        voting = stats["voting"]
+        assert_equal(voting["target"]["epoch"], 3)
+        assert_equal(voting["eligible_amount"], 6000)
+        assert_equal(voting["required_amount"], 4000)
+        assert voting["links"]
+        assert_equal(voting["best_link_amount"], max(link["amount"] for link in voting["links"]))
+        assert_equal(voting["quorum_reached"], voting["best_link_amount"] >= 4000)
+        for link in voting["links"]:
+            assert_equal(link["quorum_reached"], link["amount"] >= 4000)
+        self.check_block(node.getbestblockhash())
+
         self.log.info("Unbonded credentials stop contributing to active-bond counts")
-        checkpoint = node.getbestblockhash()
+        checkpoint = first_pos
         self.restart_node(0, self.extra_args[0] + [
             "-mocktime={}".format(self.timestamp),
             "-postrustedcheckpoint=1500:" + checkpoint])
         trusted = node.getposinfo()["trusted_checkpoint"]
         assert_equal(trusted["configured"], True)
-        assert_equal(trusted["age_blocks"], 0)
+        assert_equal(trusted["age_blocks"], node.getblockcount() - 1500)
         assert_equal(trusted["refresh_recommended"], False)
-        node.unbond(bonds[0]["txid"], bonds[0]["vout"])
-        self.stake()
+        unbond = node.unbond(bonds[0]["txid"], bonds[0]["vout"])
+        self.check_counts(3, 2, 2)
+        block = self.check_block(self.stake())
+        assert_equal(block["output_stats"]["unbond_outputs_created"], {"count": 1, "amount": 2000})
+        unbond_tx = next(tx for tx in block["tx"] if tx["txid"] == unbond["txid"])
+        decoded = next(output["scriptPubKey"]["pos"] for output in unbond_tx["vout"]
+                       if output["scriptPubKey"].get("pos", {}).get("type") == "unbond")
+        assert_equal(decoded["encoded_unlock_height"], unbond["unlock_height"])
+        assert_equal(decoded["withdrawal_address"], bonds[0]["withdrawal_address"])
         self.check_counts(2, 1, 2)
         node.unbond(bonds[1]["txid"], bonds[1]["vout"])
         self.stake()
@@ -83,12 +199,21 @@ class PoSInfoTest(VergeTestFramework):
         self.check_counts(0, 0, 0)
 
         self.log.info("Reorganizations and restart reproduce the same counters")
+        metadata = node.getblock(tip)["pos"]
         node.invalidateblock(tip)
         self.check_counts(1, 1, 1)
+        orphan = self.check_block(tip)
+        assert_equal(orphan["confirmations"], -1)
+        assert_equal(orphan["pos"], metadata)
         node.reconsiderblock(tip)
         self.check_counts(0, 0, 0)
         self.restart_node(0, self.extra_args[0] + ["-mocktime={}".format(self.timestamp)])
         self.check_counts(0, 0, 0)
+        self.log.info("Network statistics and block decoding do not require a loaded wallet")
+        self.restart_node(0, self.extra_args[0] + ["-disablewallet", "-mocktime={}".format(self.timestamp)])
+        self.check_counts(0, 0, 0)
+        self.check_block(tip)
+        assert_raises_rpc_error(-1, "getposnetworkstats", node.getposnetworkstats, True)
 
 
 if __name__ == "__main__":

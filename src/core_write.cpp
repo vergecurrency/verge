@@ -8,6 +8,7 @@
 #include <consensus/consensus.h>
 #include <consensus/validation.h>
 #include <key_io.h>
+#include <pos/stake.h>
 #include <script/script.h>
 #include <script/standard.h>
 #include <serialize.h>
@@ -139,6 +140,32 @@ void ScriptPubKeyToUniv(const CScript& scriptPubKey,
     out.pushKV("asm", ScriptToAsmStr(scriptPubKey));
     if (fIncludeHex)
         out.pushKV("hex", HexStr(scriptPubKey.begin(), scriptPubKey.end()));
+
+    // Decode the script format without implying that its rules are active at
+    // any particular height. Preserve the existing script type and addresses.
+    pos::BondData bond;
+    pos::UnbondData unbond;
+    if (pos::ParseBondScript(scriptPubKey, bond)) {
+        UniValue info(UniValue::VOBJ);
+        info.pushKV("type", "bond");
+        info.pushKV("version", static_cast<int>(bond.version));
+        info.pushKV("signing_public_key", HexStr(std::begin(bond.signing_public_key), std::end(bond.signing_public_key)));
+        const bool hybrid = bond.version == pos::HYBRID_POS_OBJECT_VERSION;
+        if (hybrid) info.pushKV("pq_signing_key_id", bond.pq_signing_key_id.GetHex());
+        info.pushKV("reward_address", EncodeDestination(hybrid
+            ? CTxDestination(PQKeyHash(bond.pq_reward_key_id)) : CTxDestination(CKeyID(bond.reward_key_id))));
+        info.pushKV("withdrawal_address", EncodeDestination(hybrid
+            ? CTxDestination(PQKeyHash(bond.pq_withdrawal_key_id)) : CTxDestination(CKeyID(bond.withdrawal_key_id))));
+        out.pushKV("pos", info);
+    } else if (pos::ParseUnbondScript(scriptPubKey, unbond)) {
+        UniValue info(UniValue::VOBJ);
+        info.pushKV("type", "unbond");
+        info.pushKV("version", static_cast<int>(unbond.version));
+        info.pushKV("encoded_unlock_height", static_cast<uint64_t>(unbond.unlock_height));
+        info.pushKV("withdrawal_address", EncodeDestination(unbond.version == pos::HYBRID_POS_OBJECT_VERSION
+            ? CTxDestination(PQKeyHash(unbond.pq_withdrawal_key_id)) : CTxDestination(CKeyID(unbond.withdrawal_key_id))));
+        out.pushKV("pos", info);
+    }
 
     if (!ExtractDestinations(scriptPubKey, type, addresses, nRequired)) {
         out.pushKV("type", GetTxnOutputType(type));

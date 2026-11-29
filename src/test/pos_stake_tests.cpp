@@ -5,7 +5,9 @@
 #include <pos/crypto.h>
 #include <pos/stake.h>
 #include <pos/vrf.h>
+#include <core_io.h>
 #include <key.h>
+#include <key_io.h>
 #include <keystore.h>
 #include <policy/policy.h>
 #include <script/sign.h>
@@ -14,6 +16,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <cstring>
+#include <univalue.h>
 
 namespace {
 
@@ -68,6 +71,64 @@ BOOST_AUTO_TEST_CASE(unbond_script_round_trip)
     BOOST_CHECK(pos::ParseUnbondScript(script, decoded));
     BOOST_CHECK_EQUAL(decoded.unlock_height, expected.unlock_height);
     BOOST_CHECK(decoded.withdrawal_key_id == expected.withdrawal_key_id);
+}
+
+BOOST_AUTO_TEST_CASE(stake_script_rpc_metadata)
+{
+    for (bool hybrid : {false, true}) {
+        pos::BondData bond;
+        unsigned char secret[32]{};
+        secret[31] = 1;
+        BOOST_REQUIRE(pos::GetSchnorrPublicKey(secret, bond.signing_public_key));
+        pos::UnbondData unbond;
+        unbond.unlock_height = 20160;
+        if (hybrid) {
+            bond.version = unbond.version = pos::HYBRID_POS_OBJECT_VERSION;
+            bond.pq_signing_key_id = uint256S("01");
+            bond.pq_reward_key_id = uint256S("02");
+            bond.pq_withdrawal_key_id = unbond.pq_withdrawal_key_id = uint256S("03");
+        } else {
+            unsigned char vrf_secret[32]{};
+            BOOST_REQUIRE(pos::DeriveVrfKey(secret, vrf_secret, bond.vrf_public_key));
+            bond.reward_key_id = KeyId("02");
+            bond.withdrawal_key_id = unbond.withdrawal_key_id = KeyId("03");
+        }
+        for (const CScript& script : {pos::GetBondScript(bond), pos::GetUnbondScript(unbond)}) {
+            BOOST_REQUIRE(!script.empty());
+            UniValue decoded(UniValue::VOBJ);
+            ScriptPubKeyToUniv(script, decoded, true);
+            const UniValue& metadata = decoded["pos"];
+            BOOST_REQUIRE(metadata.isObject());
+            BOOST_CHECK_EQUAL(metadata["version"].get_int(), hybrid ? 2 : 1);
+            BOOST_CHECK_EQUAL(metadata["withdrawal_address"].get_str(), EncodeDestination(hybrid
+                ? CTxDestination(PQKeyHash(bond.pq_withdrawal_key_id)) : CTxDestination(CKeyID(bond.withdrawal_key_id))));
+            if (metadata["type"].get_str() == "bond") {
+                BOOST_CHECK_EQUAL(metadata["reward_address"].get_str(), EncodeDestination(hybrid
+                    ? CTxDestination(PQKeyHash(bond.pq_reward_key_id)) : CTxDestination(CKeyID(bond.reward_key_id))));
+                BOOST_CHECK_EQUAL(metadata["pq_signing_key_id"].isNull(), !hybrid);
+                BOOST_CHECK(!metadata["signing_public_key"].isNull());
+            } else {
+                BOOST_CHECK_EQUAL(metadata["type"].get_str(), "unbond");
+                BOOST_CHECK_EQUAL(metadata["encoded_unlock_height"].get_int64(), 20160);
+            }
+            txnouttype type;
+            std::vector<CTxDestination> destinations;
+            int required;
+            ExtractDestinations(script, type, destinations, required);
+            BOOST_CHECK_EQUAL(decoded["type"].get_str(), GetTxnOutputType(type));
+            BOOST_CHECK_EQUAL(decoded["hex"].get_str(), HexStr(script.begin(), script.end()));
+
+            UniValue malformed(UniValue::VOBJ);
+            CScript trailing = script;
+            trailing << OP_DROP;
+            ScriptPubKeyToUniv(trailing, malformed, true);
+            BOOST_CHECK(malformed["pos"].isNull());
+        }
+    }
+    UniValue ordinary(UniValue::VOBJ);
+    ScriptPubKeyToUniv(GetScriptForDestination(CKeyID(KeyId("04"))), ordinary, true);
+    BOOST_CHECK(ordinary["pos"].isNull());
+    BOOST_CHECK_EQUAL(ordinary["type"].get_str(), "pubkeyhash");
 }
 
 BOOST_AUTO_TEST_CASE(reject_invalid_stake_metadata)
