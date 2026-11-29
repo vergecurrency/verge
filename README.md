@@ -1,461 +1,325 @@
-<p align="center"><img src="https://raw.githubusercontent.com/vergecurrency/VERGE/master/readme-header.png" alt="Verge Source Code"></p>
+<!-- Verge Core | shared visual identity from vergecurrency/.github -->
 <p align="center">
-  <img src="https://img.shields.io/badge/status-stable-green.svg">
-  <a href="https://github.com/vergecurrency/verge/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg">
-  <img src="https://img.shields.io/badge/C%2B%2B-17%2F20-blue.svg">
-  <a href="https://github.com/vergecurrency/verge/releases/latest"><img alt="GitHub all releases" src="https://img.shields.io/github/downloads/vergecurrency/verge/total?logo=GitHub"></a>
-  <a href="https://github.com/vergecurrency/VERGE/commits"><img alt="GitHub commit activity" src="https://img.shields.io/github/commit-activity/m/vergecurrency/VERGE">
-  <a href="https://github.com/vergecurrency/verge/stargazers"><img alt="GitHub Repo stars" src="https://img.shields.io/github/stars/vergecurrency/verge">
-  <a href="https://discord.gg/vergecurrency"><img alt="Discord" src="https://img.shields.io/discord/325024453065179137">
-  <img alt="GitHub language count" src="https://img.shields.io/github/languages/count/vergecurrency/verge">
- <a href="https://x.com/vergecurrency"><img alt="X (formerly Twitter) Follow VergeCurrency!" src="https://img.shields.io/twitter/follow/vergecurrency?logo=twitter&logoColor=teal&labelColor=black&color=black">
-</p>
-<br>
-
-# VERGE Source Code [XVG]
-
-Latest commit build status:
-<p align="left">
-  <a href="https://github.com/vergecurrency/verge/actions/workflows/check-commit.yml">
-  <img src="https://github.com/vergecurrency/verge/actions/workflows/check-commit.yml/badge.svg">
-  </a>
+  <a href="https://vergecurrency.com"><img src="https://raw.githubusercontent.com/vergecurrency/.github/main/profile/assets/header.svg" alt="Verge Currency - decentralized, open source, built to evolve" width="100%"></a>
 </p>
 
-## Build Requirements
+<h1 align="center">VERGE CORE</h1>
 
-Verge Core requires a modern C++ toolchain and has migrated to reduce external dependencies for better performance and maintainability.
+<p align="center"><strong>THE XVG FULL NODE // WALLET // POST-QUANTUM DEVELOPMENT</strong><br>
+The reference implementation of the Verge blockchain, building the next chapter of XVG with hybrid staking, post-quantum payments, and encrypted messaging.</p>
 
-### Minimum Requirements
+<p align="center">
+  <a href="https://github.com/vergecurrency/verge/tree/regtest"><img src="https://img.shields.io/badge/branch-regtest-9D4EDD?style=for-the-badge&amp;labelColor=0D0221" alt="regtest development branch"></a>
+  <a href="https://github.com/vergecurrency/verge/actions/workflows/check-commit.yml?query=branch%3Aregtest"><img src="https://github.com/vergecurrency/verge/actions/workflows/check-commit.yml/badge.svg?branch=regtest" alt="regtest CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-05D9E8?style=for-the-badge&amp;labelColor=0D0221" alt="MIT license"></a>
+  <a href="https://github.com/vergecurrency/verge/releases"><img src="https://img.shields.io/github/downloads/vergecurrency/verge/total?style=for-the-badge&amp;labelColor=0D0221&amp;color=FF2A6D&amp;label=downloads" alt="Verge Core release downloads"></a>
+</p>
 
-| Component | Requirement | Notes |
-|-----------|-------------|--------|
-| **Compiler** | GCC 9.0+ / Clang 10.0+ / MSVC 2019+ | C++17 support required |
-| **C++ Standard** | C++17 (targeting C++20) | Modern features for better performance |
-| **CMake** | 3.16+ | Recommended build system |
-| **Boost** | 1.70+ (selective components) | Reduced dependency footprint |
+<p align="center">
+  <a href="https://vergecurrency.com"><img src="https://raw.githubusercontent.com/vergecurrency/.github/main/profile/assets/link-website.svg" alt="Official website"></a>
+  <a href="https://github.com/vergecurrency/verge/releases"><img src="https://raw.githubusercontent.com/vergecurrency/.github/main/profile/assets/link-download.svg" alt="Wallet releases"></a>
+  <a href="https://mempool.vergecurrency.com"><img src="https://raw.githubusercontent.com/vergecurrency/.github/main/profile/assets/link-explorer.svg" alt="Mainnet block explorer"></a>
+</p>
 
-### Supported Operating Systems
+<p align="center">
+  <a href="#network-status">NETWORK STATUS</a> &nbsp;//&nbsp;
+  <a href="#post-quantum-payments">PQ PAYMENTS</a> &nbsp;//&nbsp;
+  <a href="#hybrid-proof-of-stake">PQ STAKING</a> &nbsp;//&nbsp;
+  <a href="#pq-secure-messaging">PQ SMSG</a> &nbsp;//&nbsp;
+  <a href="#get-started">GET STARTED</a> &nbsp;//&nbsp;
+  <a href="#build-from-source">BUILD</a>
+</p>
 
-| OS | Version | Architecture |
-|----|---------|--------------|
-| **Ubuntu** | 22.04, 24.04 | x64, ARM64 |
-| **Debian** | 11+ | x64, ARM64 |
-| **CentOS/RHEL** | 8+ | x64 |
-| **macOS** | 13.0+ (Ventura), 14.0 (Sonoma) |x64, ARM64 (Apple Silicon) |
-| **Windows** | 10 32bit/64bit, 11 32bit/64bit | x86, x64 |
+---
 
-## Modern C++ Migration Benefits
+## Network Status
 
-### 🚀 **Performance Improvements**
-- **Faster Compilation**: Reduced template instantiation overhead
-- **Better Optimization**: Modern compiler optimizations with C++17/20
-- **Memory Efficiency**: Smart pointers and RAII reduce memory leaks
-- **Parallel Processing**: Standard library threading primitives
+> [!IMPORTANT]
+> **This is the `regtest` development branch, not a declaration of mainnet activation.** Public testnet and local regtest enable the PQ feature set. Mainnet still uses its existing PoW rules today; its PQ spending and public-eligibility/hybrid-staking flags are not enabled in this branch's mainnet configuration. A production transition requires a coordinated activation release.
 
-### 📦 **Reduced Dependencies**
-- **Smaller Binary Size**: Less dependency on external libraries
-- **Easier Deployment**: Fewer runtime dependencies to manage
-- **Simplified Building**: Standard library features reduce complex linking
+| Network | PQ spending / bond rules | PoS transition | Purpose |
+| :-- | :-- | :-- | :-- |
+| **Mainnet** | PQ spending disabled; provisional bond-rule height **14,979,120** | Provisional height **15,000,000** | Existing XVG network; provisional heights are not a launch announcement |
+| **Testnet** | Active from height **1** | Height **3,000** | Public PoW-to-PoS transition and PQ testing |
+| **Regtest** | Active from height **1** | Explicitly configured with `-posactivationheight` | Isolated development and functional tests |
 
-### 🛡️ **Enhanced Security & Reliability**
-- **Memory Safety**: Smart pointers prevent common vulnerabilities
-- **Type Safety**: Modern C++ type system catches errors at compile time
-- **Thread Safety**: Better concurrency primitives prevent race conditions
-- **Exception Safety**: RAII patterns ensure proper resource cleanup
+PQ payments can operate during the testnet PoW phase; they do not have to wait for block 3,000. SMSG has its own messaging protocol and peer capabilities, separate from the chain's PoS activation.
 
-### 🔧 **Developer Experience**
-- **Modern Tooling**: Better IDE support and debugging
-- **Cleaner Code**: More expressive and maintainable codebase
-- **Faster Development**: Standard library features reduce boilerplate
-- **Better Testing**: Modern testing frameworks and practices
+The implementation and activation parameters are defined in [chainparams.cpp](src/chainparams.cpp). The [PoS/PQ consensus draft](doc/pos-consensus-draft.md) documents the protocol, formats, and operational requirements.
 
-## Specifications
+## The Next Chapter Of Verge
 
-Specification | Value
---- | ---
-Protocol | PoW (proof of Work)
-Algorithms | scrypt, x17, Lyra2rev2, myr-groestl, & blake2s
-Blocktime | 30 seconds
-Total Supply | 16,521,951,238 XVG (Complete!)
-RPC port | 20102 (testnet: 20104)
-P2P port | 21102 (testnet: 21104)
-pre-mine | Not Applicable
-ICO | Not Applicable
+<p align="center">
+  <img src="https://img.shields.io/badge/PQ%20payments-ML--DSA--44-05D9E8?style=for-the-badge&amp;labelColor=0D0221" alt="PQ payments using ML-DSA-44">
+  <img src="https://img.shields.io/badge/PQ%20staking-Schnorr%20%2B%20ML--DSA--44-FF2A6D?style=for-the-badge&amp;labelColor=0D0221" alt="Hybrid Schnorr and ML-DSA-44 staking">
+  <img src="https://img.shields.io/badge/PQ%20messaging-ML--KEM--768-9D4EDD?style=for-the-badge&amp;labelColor=0D0221" alt="PQ messaging using ML-KEM-768">
+</p>
 
-## RPC Reference
+| Layer | What this branch adds |
+| :-- | :-- |
+| **Payments** | Native PQ outputs, ML-DSA-44 spending, PQ receiving and change, and native PQ multisig |
+| **Staking** | Bonded, stake-weighted public eligibility with hybrid Schnorr + ML-DSA-44 block and vote authentication |
+| **Finality** | Stake-weighted fork choice, checkpoint justification/finalization, and protection of finalized history |
+| **Messaging** | PQ encrypted SMSG, authenticated sender identities, complete `QXchat1` chatkeys, and confirmed on-chain payment authorization |
+| **Qt wallet** | Separate legacy/PQ balance views, legacy-to-PQ migration, PQ receiving, sortable bonds, bond lifecycle status, and transaction confirmation badges |
+| **Node operations** | Bounded PoS block prefetch, signing paused during catch-up, durable signing protection, incremental PoS persistence, and crash-recovery handling |
+| **Capacity** | An **8,000,000-byte** serialized block limit at PoS activation, with transaction selection accounting for the PoS extension |
 
-See [RPC.md](RPC.md) for the complete `verged`/`verge-qt` RPC command reference, including wallet, network, raw transaction, mining, and secure messaging commands.
+Post-quantum cryptography protects the operations that actually use it. Legacy coins are not automatically converted, and cryptography does not eliminate network outages, stake concentration, software defects, or metadata exposure.
 
-## Secure Messaging (SMSG)
+## Post-Quantum Payments
 
-Verge Secure Messaging (SMSG) is paid, encrypted wallet-to-wallet messaging. Messages use a shared chatkey in the form:
+### One Wallet, Two Generations Of Addresses
+
+PQ coin addresses use **Bech32m** encoding with network-specific prefixes:
+
+| Network | PQ coin address starts with |
+| :-- | :-- |
+| Mainnet | `vergeqx1` |
+| Testnet | `vergeqxtest1` |
+| Regtest | `vergeqxreg1` |
+
+These are native PQ destinations, not SegWit addresses. Both single-key destinations and PQ multisig policies use the network's PQ address family.
+
+**In Verge-Qt:** select the PQ option on the **Receive** tab. Where PQ rules are active, a newly created wallet defaults to PQ receiving and change. Existing wallets retain their legacy keys and transaction history.
+
+### Move Legacy Balance To PQ
+
+The **Move legacy balance to PQ** action creates an on-chain transaction to a wallet-owned PQ destination. The destination appears in the address book and migration request history, so ownership and the transaction can be inspected afterward.
+
+Migration requires spendable coins, the applicable transaction fees, an unlocked wallet when encrypted, and an active PQ network. It does not rewrite historical transactions or instantly convert locked, immature, or bonded balances.
+
+> [!WARNING]
+> **Back up newly generated PQ keys.** PQ spending and messaging keys are independently generated; an older wallet backup or an HD seed alone does not recover keys created afterward. Keep complete `wallet.dat` backups in a writable, secure location, and never run duplicate copies of active staking credentials simultaneously.
+
+## Hybrid Proof Of Stake
+
+### Permissionless Participation
+
+There is no centrally approved validator list. Anyone who satisfies the bond and consensus rules can participate. Producer selection is weighted by **eligible XVG value**, not by wallet, node, or bond count.
+
+The PQ mode uses public, deterministic stake-weighted eligibility instead of an elliptic-curve VRF. This avoids that classical cryptographic dependency, but the resulting producer schedule is publicly predictable. Block authorizations and checkpoint votes require both Schnorr and ML-DSA-44 signatures.
+
+| Parameter | Current testnet / regtest setting |
+| :-- | :-- |
+| Minimum bond | **1,000 XVG** |
+| Bond maturity | **720 blocks** |
+| Slot duration | **30 seconds** |
+| Epoch length | **120 slots**, approximately one hour |
+| Snapshot delay | **2 epochs** |
+| Unbonding delay | **20,160 blocks** |
+| Checkpoint quorum | **At least two-thirds** of the applicable eligible stake |
+| Block compensation | **Transaction fees only; no new block subsidy** |
+
+**In Verge-Qt:** configure the reserve balance and enable staking in the wallet options. Automatic bonding uses mature funds above the reserve. A mature bond can still be **awaiting snapshot** before becoming eligible.
+
+**Manual control:** `createbond` creates and broadcasts a bond even while automatic staking is disabled. It is not a queued transaction waiting for the staking toggle.
+
+| RPC | Purpose |
+| :-- | :-- |
+| `getposinfo` | Network stake, snapshots, slot occupancy, peers, justification, and finality |
+| `getstakinginfo` | This wallet's staking policy, owned bonds, and eligible value |
+| `listbonds` / `getbondinfo` | Bond maturity, snapshot membership, and lock status |
+| `setstaking true` / `setstaking false` | Enable or disable automatic signing and production |
+| `createbond` / `unbond` | Explicitly bond funds or begin the withdrawal delay |
+
+Staking requires an online, synchronized node and access to its signing keys. Disabling staking or closing the wallet **does not unbond its funds or remove eligible bonds from snapshots**. Missed producers leave empty slots. If sufficient eligible voting weight is unavailable, finality pauses even if other producers continue building blocks. A transaction's confirmation badge is not a finality certificate.
+
+## PQ Secure Messaging
+
+### A Chatkey, Not A Coin Address
+
+**SMSG** provides paid, encrypted wallet-to-wallet messaging. Create an identity through **Messages > My Chatkeys**, complete the wallet backup, and share the generated chatkey:
 
 ```text
-vergeaddress-publickey
+QXchat1...
 ```
 
-`verge-qt` starts with SMSG enabled by default because it is normally used by wallet users. `verged` starts with SMSG disabled by default as a security measure for infrastructure deployments such as pools, exchanges, explorers, and public RPC nodes. This keeps infrastructure nodes from relaying, storing, and indexing SMSG data unless the operator explicitly opts in.
+The send dialog has **one recipient field for the complete chatkey**. It contains the public identity and network information needed to derive the routing address; users do not need to split it into an address and a public key. A messaging chatkey is distinct from a `vergeqx1` PQ coin address.
 
-To enable SMSG on `verged`, add this to `verge.conf` or pass it on the command line:
+| Protection | Implementation |
+| :-- | :-- |
+| Key establishment | **ML-KEM-768 + ephemeral secp256k1 ECDH** |
+| Message encryption | **HKDF-SHA256 + AES-256-GCM** |
+| Identified sender authentication | **ML-DSA-44**, bound to the messaging identity and envelope |
+| Contact identity | Complete PQ public-key bundle and fingerprint, pinned locally |
+| Relay authorization | Funding transaction confirmed on the active chain |
+| Retention | Sender-selected **1 to 31 days** |
 
-```ini
-smsg=1
+New sends require the recipient's PQ keys; they do not silently fall back to classical encryption. Compare fingerprints through an independently authenticated channel when verifying a new contact.
+
+> [!NOTE]
+> **Message content stays off-chain. Payment does not.** The encrypted body travels over the SMSG network. Its funding transaction and payment commitment are public, and the receiver can inspect the funding transaction's inputs. Anonymous messaging omits the authenticated sender identity; it does not make the funding transaction anonymous.
+
+Message funding uses the wallet's ordinary spendable coins, separately from the chat identity. The chatkey does not need its own balance. Bonded, immature, and otherwise locked funds remain unavailable.
+
+Verge-Qt enables SMSG by default. The daemon leaves it disabled by default for infrastructure operators; opt in with `-smsg=1` or `smsg=1` in `verge.conf`. Compatible messaging peers must advertise PQ SMSG support. Running without wallet support does not provide message decryption or sending.
+
+<details>
+<summary><strong>Terminal workflow // PQ messaging on testnet</strong></summary>
+
+Use an updated build with the PQ backend available. Unlock an encrypted wallet before generating messaging keys or sending. The wallet needs spendable funds for the message payment and transaction fee.
+
+```sh
+# Start a testnet daemon with messaging enabled.
+./src/verged -testnet -daemon -smsg=1
+
+# Generate a messaging identity. The response includes address, chatkey, and fingerprint.
+./src/verge-cli -testnet smsgnewaddress "My chatkey"
+
+# Save a full backup before sharing the new identity.
+./src/verge-cli -testnet backupwallet "/absolute/writable/path/wallet-pq-messaging.dat"
+
+# Use the returned local address as the sender and the recipient's complete chatkey.
+./src/verge-cli -testnet smsgsend "YOUR_LOCAL_MESSAGING_ADDRESS" "RECIPIENT_QXchat1_CHATKEY" "Hello from Verge" true 31
+
+./src/verge-cli -testnet smsginbox all
+./src/verge-cli -testnet smsgoutbox all
 ```
 
-Optional SMSG daemon settings:
+The values in capitals and the backup path are placeholders. See the [RPC reference](RPC.md#secure-messaging) and [protocol specification](doc/pos-consensus-draft.md#post-quantum-secure-messaging) for details.
 
-```ini
-# Scan the chain for chatkey funding/public-key data on startup.
-smsgscanchain=1
+</details>
 
-# Scan incoming blocks for new SMSG public-key data.
-smsgscanincoming=1
+## Get Started
 
-# Target number of validated SMSG relay peers to maintain.
-smsgpeers=3
+**Download only from the [official releases](https://github.com/vergecurrency/verge/releases) or [official website](https://vergecurrency.com).** Use the release and network intended for your deployment; a development branch is not a substitute for the current mainnet release.
+
+| Program | Role |
+| :-- | :-- |
+| `verge-qt` | Desktop wallet, balances, receiving, migration, staking, messaging, and RPC console |
+| `verged` | Headless full node for operators and services |
+| `verge-cli` | RPC client for a running node |
+| `verge-tx` | Transaction utility |
+
+For public testnet:
+
+```sh
+./src/qt/verge-qt -testnet
 ```
 
-Basic `verged` SMSG workflow:
+Or run a headless node:
 
-```shell
-# Start verged with SMSG enabled for this run.
-verged -smsg=1
-
-# Create or choose a normal wallet address, then publish a local chatkey for it.
-verge-cli getnewaddress "chat"
-verge-cli smsgaddlocaladdress <youraddress>
-
-# Show your shareable chatkey.
-verge-cli smsggetpubkey <youraddress>
-
-# Save another user's dashed chatkey and send a paid message.
-verge-cli smsgaddaddress <theiraddress> <theirpublickey>
-verge-cli smsgsend <youraddress> "<theiraddress>-<theirpublickey>" "hello" true 31
-
-# Read messages.
-verge-cli smsginbox all
-verge-cli smsgoutbox all
+```sh
+./src/verged -testnet -daemon
+./src/verge-cli -testnet getblockchaininfo
+./src/verge-cli -testnet getposinfo
 ```
 
-If the wallet is encrypted, unlock it before creating chatkeys or sending messages:
+On macOS, install the application from its DMG into Applications before launching it with a network flag. Choose **ARM64** for Apple Silicon, including M-series Macs, and **x86_64** for Intel.
 
-```shell
-verge-cli walletpassphrase "your passphrase" 300
-```
+Testnet uses a separate `testnet3` data directory. Regtest uses `regtest`. Use a dedicated `-datadir` when running separate instances; do not open one wallet or data directory in multiple processes. Testnet coins have no mainnet value.
 
-SMSG paid messages default to 31 days of retention, and the sender can choose a lower retention period from 1 to 31 days. See [RPC.md](RPC.md#secure-messaging) for the full secure messaging RPC reference.
+| Network | Default P2P | Default RPC |
+| :-- | --: | --: |
+| Mainnet | `21102` | `20102` |
+| Testnet | `21104` | `20104` |
+| Regtest | `31102` | `18334` |
 
-## Blockrewards
-Block Number Range | Reward
---- | ---
-0 to 14,000 | 200,000 coins
-14,001 to 28,000 | 100,000 coins
-28,001 to 42,000 | 50,000 coins
-42,001 to 210,000 | 25,000 coins
-210,001 to 378,000 | 12,500 coins
-378,001 to 546,000 | 6,250 coins
-546,001 to 714,000 | 3,125 coins
-714,001 to 2,124,000 | 1,560 coins
-2,124,001 to 3,700,000 | 730 coins
-3,700,001 to 4,200,000 | 400 coins
-4,200,001 to 4,700,000 | 200 coins
-4,700,001 to 5,200,000 | 100 coins
-5,200,001 to 5,700,000 | 50  coins
-5,700,001 to 6,200,000 | 25  coins
-6,200,001 to 6,700,000 | 12.5 coins
-6,700,001 to 7,200,000 | 6.25 coins
-7,200,001+             | 0.0 coins
+Local RPC clients use cookie authentication. For remote access, use [`rpcauth`](share/rpcauth/README.md), restrict `rpcbind` and `rpcallowip`, and keep RPC behind a firewall. Never expose a wallet RPC endpoint directly to the public internet.
 
-## Resources
+## Build From Source
 
-* [Blockchain Explorer] (https://verge-blockchain.info/) https://verge-blockchain.info/
-* [Blockchain Explorer] (https://xvgblockexplorer.com/) https://xvgblockexplorer.com/
-* [Blockchain Explorer Testnet] (https://testnet.verge-blockchain.info/) https://testnet.verge-blockchain.info/
-* [Network Hash and Difficulty] (https://vergecurrency.network/d/VmzuEE5Mk/verge-blockchain?) https://vergecurrency.network/d/VmzuEE5Mk/verge-blockchain
-* [Network Transaction Information] (https://network.verge-blockchain.com/d/e8a7802b-23c3-4d81-88f3-fcd0e2efb235/) https://network.verge-blockchain.com/d/e8a7802b-23c3-4d81-88f3-fcd0e2efb235/ (all real transactions only! empty blocks, mining pool txs, etc are filtered out!)
-* [Mining Pool List] (https://miningpoolstats.stream/) Most pools of our 5 algorithms can be found here!
-* [Black Paper] (https://vergecurrency.com/static/blackpaper/verge-blackpaper-v5.0.pdf) Verge's whitepaper can be found here!
+The main node uses **Autotools + Make**. Use the platform instructions and CI recipes for the selected architecture; there is no top-level CMake build for Verge Core.
 
-## Building From Source
+| Build target in CI | Architecture | Instructions |
+| :-- | :-- | :-- |
+| Ubuntu 24.04 / 26.04 | x86_64 | [Unix](doc/build-unix.md) |
+| Raspberry Pi / Ubuntu ARM | aarch64 | [ARM64](doc/build-pi-aarch64.md) |
+| macOS 26 | Intel x86_64 / Apple Silicon arm64 | [macOS](doc/build-osx.md) |
+| Windows | x86_64, native MSVC toolchain | [Windows](doc/build-windows.md) / [MSVC tooling](contrib/windows-msvc) |
 
-* [Unix Instructions](doc/build-unix.md)
-* [OS X Instructions](doc/build-osx.md)
-* [Windows Instructions](doc/build-windows.md)
-* [Raspberry Pi/aarch64 Instructions](doc/build-pi-aarch64.md)
+**Dependencies matter:** PQ-enabled networks require working **ML-DSA-44** support, and PQ messaging additionally requires **ML-KEM-768**. The pinned [OpenSSL dependency](depends/packages/openssl.mk) is **4.0.3 with repository security patches**. Use the maintained dependency/CI recipes rather than assuming a distribution's system OpenSSL includes the required algorithms. There is no classical fallback when the required PQ backend is unavailable.
 
-### Build Verge-Qt Without Qt WebEngine
+The core supports C++14, with `--enable-cxx17` available; Qt 6 requires C++17. Wallet-enabled builds use Berkeley DB, and release builds use 4.8 for wallet compatibility. GUI builds also need Qt and their selected optional components. See [dependencies](doc/dependencies.md), [depends](depends/README.md), and the [current CI workflow](.github/workflows/check-commit.yml).
 
-If you only need the Qt wallet without WebEngine, you can build with:
+<details>
+<summary><strong>Linux x86_64 // headless wallet-enabled build with pinned dependencies</strong></summary>
 
-```shell
+Install the platform prerequisites from the Unix build notes first. This builds `verged` and command-line tools without the Qt GUI; `NO_QT=1` does not disable the wallet.
+
+```sh
+git clone --branch regtest --recurse-submodules https://github.com/vergecurrency/verge.git
+cd verge
+
+make -C depends -j2 HOST=x86_64-linux-gnu NO_QT=1 install
 ./autogen.sh
-cd depends
-make -j"$(nproc)" HOST=x86_64-linux-gnu QT_SKIP_WEBENGINE=1 QT_SKIP_QTDECLARATIVE=1
-cd ..
 
-CONFIG_SITE="$PWD/depends/x86_64-linux-gnu/share/config.site" \
-./configure --enable-scrypt-sse2 --disable-bench --disable-tests \
-  --disable-dependency-tracking --disable-werror \
-  --prefix="$PWD/depends/x86_64-linux-gnu"
+export DEPENDS_PREFIX="$PWD/depends/x86_64-linux-gnu"
+export CPPFLAGS="-I$DEPENDS_PREFIX/include"
+export LDFLAGS="-L$DEPENDS_PREFIX/lib"
+export PKG_CONFIG_PATH="$DEPENDS_PREFIX/lib/pkgconfig:$DEPENDS_PREFIX/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 
-make -j"$(nproc)"
+CONFIG_SITE="$DEPENDS_PREFIX/share/config.site" \
+  ./configure --without-gui --disable-bench
+make -j2
 ```
 
-Notes:
-- This produces a Qt wallet build without Qt WebEngine.
-- WebEngine-backed UI features (including the Trade tab web widget) are unavailable in this build type.
+For a Qt wallet, follow the platform's GUI recipe. WebEngine is optional; builds without it omit WebEngine-backed features. Reduce parallelism on memory-constrained machines. A large, long-lived pool wallet can require substantially more memory than a small personal wallet.
 
-### Community
+</details>
 
-* [Telegram](https://t.me/officialxvg)
-* [Discord](https://discord.gg/vergecurrency)
-* [Twitter](https://www.twitter.com/vergecurrency)
-* [Facebook](https://www.facebook.com/VERGEcurrency/)
-* [Reddit](https://www.reddit.com/r/vergecurrency/)
+### Verification
 
-## Wallets
+Use an isolated data directory and disposable wallets for testing. Functional tests start their own nodes; do not point them at a production wallet.
 
-Binary (pre-compiled) wallets are available on all platforms here in [Releases](https://github.com/vergecurrency/verge/releases).
-
-> **Note:** **Important!** Only download pre-compiled wallets from the official Verge website or official Github repos.
-
-> **Note:** For a fresh wallet install you can reduce the blockchain syncing time by downloading [a nightly snapshot](https://verge-blockchain.com/down) and following the [setup instructions](https://verge-blockchain.com/howto).
-
-### Windows Wallet Usage
-
-1. Download the pre-compiled software from the releases section here.
-2. Install
-3. In windows file explorer, open `c:\Users\XXX\AppData\Roaming\VERGE` (be sure to change XXX to your windows user)
-4. Right click and create a new file `verge.txt`
-5. Edit the file to have the following contents. Local RPC clients use the automatically generated authentication cookie, so no static RPC password is required.
-
-    ```
-    rpcport=20102
-    port=21102
-    daemon=1
-    algo=groestl
-    ```
-
-6. Save and close the file
-7. Rename the file to `verge.conf`
-8. Start the VERGE-qt program.
-9. Open up VERGE-qt console and run `getinfo` (or `getmininginfo`) to verify settings.
-
-> **Note:** You must re-start the wallet after making changes to `verge.conf`.
-
-### MacOS Wallet
-
-1. Download the pre-compiled macos software from the releases section here.
-2. Double click the DMG
-3. Drag the Verge-Qt to your Applications folder
-4. Double click the Verge-Qt application to open it.
-5. Go grab a :coffee: while it syncs with the blockchain
-
-> **Note:** It may look like it is frozen or hung while it is indexing and syncing the blockchain. It's not. It's chugging away, but currently the UI doesn't give you a lot of feedback on status. We're working to fix that. Syncing takes a while to complete (ie. > 10 minutes or more) so just be patient.
-
-> **Note:** If you want to change your configuration the file is located at `~/Library/Application\ Support\VERGE\VERGE.conf`. This isn't required by default.
-
-### Unix Wallet
-
-1. Compile using [Unix instructions](doc/build-unix.md).
-2. The wallet GUI is in `./verge/src/qt` and the daemon in `./verge/src`.
-3. **Optional** - the binaries to your favorite location. for use by all users, run the following commands:
-
-    ```shell
-    sudo cp src/verged /usr/bin/
-    sudo cp src/qt/verge-qt /usr/bin/
-    ```
-
-4. Run `./verged` from wherever you put it. The output from this command will tell you that you need to make a `verge.conf` file and will suggest some good starting values.
-5.  Open up your new config file that was created in your home directory in your favorite text editor
-
-    ```shell
-    nano ~/.VERGE/verge.conf
-    ```
-
-6. Add the desired node settings to `verge.conf`. Local RPC clients use the automatically generated authentication cookie. For remote RPC access, generate a unique `rpcauth` entry with [`share/rpcauth/rpcauth.py`](share/rpcauth/README.md) and restrict `rpcbind` and `rpcallowip` to trusted networks.
-
-    ```
-    rpcport=20102
-    port=21102
-    daemon=1
-    algo=groestl
-    ```
-
-7. Save the file and exit your editor. If using `nano` type `ctrl + x` on your keyboard and the `y` and hitting enter. This should have created a `verge.conf` file with what you just added.
-
-8. Start the Verge daemon again
-
-    ```shell
-    ./path/to/verged
-    ```
-
-> **Note:** To check the status of how much of the blockchain has been downloaded (aka synced) type `./path/to/verged getinfo`.
-
-> **Note**: If you see something like 'Killed (program cc1plus)' run ```dmesg``` to see the error(s)/problems(s). This is most likely caused by running out of resources. You may need to add some RAM or add some swap space.
-
-You can also check out this [Linux Wallet Video Tutorial](https://www.youtube.com/watch?v=WYe75b6RWes).
-
-
-## Use [Unstoppable Domains](https://unstoppabledomains.com)
-
-To use VERGE with Unstoppable Domains for sending coins using Web3 Domains just put the name of the domain (ie: sunerok.crypto) in the "Pay To:" input in the Send tab of the wallet.
-
-## Developer Notes
-
-### Modern C++ Migration
-
-Verge Core is actively migrating to modern C++ standards and practices:
-
-- **C++17 Standard**: Full adoption with selective C++20 features
-- **Reduced Boost Dependencies**: Migrating to standard library equivalents
-- **Smart Pointers**: RAII and memory safety improvements
-- **Thread Safety**: Modern concurrency patterns with `std::mutex` and `std::atomic`
-
-### Coding Standards
-
-- Use `std::filesystem` instead of `boost::filesystem`
-- Prefer `std::thread` over `boost::thread`
-- Use `std::unique_ptr`/`std::shared_ptr` instead of raw pointers
-- Apply `const` correctness and `noexcept` specifications
-- Follow RAII principles for resource management
-
-### Quick Build (Ubuntu/Debian)
-
-```shell
-# Install modern dependencies
-sudo apt update
-sudo apt install -y \
-    build-essential cmake git \
-    libssl-dev libevent-dev \
-    libdb4.8-dev libdb4.8++-dev \
-    libboost-system-dev libboost-filesystem-dev libboost-test-dev \
-    libminiupnpc-dev libqt5gui5 libqt5core5a libqt5dbus5 \
-    qttools5-dev qttools5-dev-tools \
-    libprotobuf-dev protobuf-compiler \
-    libqrencode-dev libseccomp-dev libcap-dev
-
-# Clone and build
-git clone https://github.com/vergecurrency/VERGE && cd VERGE
-./autogen.sh && ./configure --enable-cxx17 && make -j$(nproc)
+```sh
+make check
+python3 test/functional/test_runner.py
 ```
 
-### Advanced Build with CMake (Recommended)
+The [functional test directory](test/functional) includes PoW-to-PoS activation, snapshots, fork choice, finality, unbonding, restart/reindex recovery, PQ spending, and PQ SMSG scenarios. Passing tests is not a replacement for independent consensus and cryptographic review.
 
-```shell
-# Modern build approach
-mkdir build && cd build
-cmake .. -DCMAKE_CXX_STANDARD=17 -DCMAKE_BUILD_TYPE=Release
-cmake --build . --parallel $(nproc)
-```
+## The Existing XVG Chain
 
-> **Performance Tip**: Use `make -j$(nproc)` or `cmake --build . --parallel` to utilize all CPU cores.
+Before its configured PoS transition, Verge remains a multi-algorithm PoW chain using **Scrypt, X17, Lyra2REv2, Myr-Groestl, and Blake2s**, with a 30-second target spacing. PoS does not replace or rewrite that history.
 
-> **Memory Note**: If you encounter memory issues, either add swap space or reduce parallelism with `-j2`.
+The historical issuance schedule reached zero block subsidy after height **7,200,000**. Post-transition producers also receive transaction fees rather than a new staking subsidy. The mainnet's existing rules remain the authority until a coordinated activation changes them.
 
+For the detailed historical subsidy schedule, see [GetBlockSubsidy](src/validation.cpp). Mining configuration belongs to the PoW phase; the staking toggle and bond lifecycle are separate from PoW mining.
 
+## Documentation And Infrastructure
 
+| Resource | Link |
+| :-- | :-- |
+| PoS / PQ protocol | [Consensus draft](doc/pos-consensus-draft.md) |
+| Node and wallet commands | [RPC reference](RPC.md) |
+| Build and operator notes | [Documentation](doc) |
+| Mainnet explorer | [mempool.vergecurrency.com](https://mempool.vergecurrency.com) |
+| Testnet explorer | [testnet.verge-blockchain.info](https://testnet.verge-blockchain.info) |
+| Explorer source | [verge-mempool](https://github.com/vergecurrency/verge-mempool) |
+| Containers | [Docker tooling](contrib/docker) |
+| Releases and artifacts | [Wallet releases](https://github.com/vergecurrency/verge/releases) / [CI builds](https://github.com/vergecurrency/verge/actions) |
 
-### macOS Development
+Explorers and other integrations need support for the active transaction formats and PoS block extensions. A working legacy integration does not automatically understand PQ destinations or distinguish confirmations from checkpoint finality.
 
-> **Requirements:** macOS 12.0+ (Monterey), Xcode 13.0+, Command Line Tools
+## Community And Contributions
 
-#### Intel and Apple Silicon Support
+<p align="center">
+  <a href="https://x.com/vergecurrency"><img src="https://raw.githubusercontent.com/vergecurrency/.github/main/profile/assets/link-x.svg" alt="Follow Verge on X"></a>
+  <a href="https://discord.gg/vergecurrency"><img src="https://raw.githubusercontent.com/vergecurrency/.github/main/profile/assets/link-discord.svg" alt="Join Verge on Discord"></a>
+  <a href="https://t.me/officialxvg"><img src="https://raw.githubusercontent.com/vergecurrency/.github/main/profile/assets/link-telegram.svg" alt="Join Verge on Telegram"></a>
+</p>
 
-```shell
-# Install Homebrew dependencies
-brew install cmake boost openssl libevent berkeley-db4
-brew install qt5 protobuf qrencode miniupnpc
+Verge is community-driven and open source. Read the [contribution guide](CONTRIBUTING.md), open a focused pull request, or report a reproducible non-security bug through the [issue tracker](https://github.com/vergecurrency/verge/issues).
 
-# For Apple Silicon Macs, you may need to specify paths
-export PATH="/opt/homebrew/bin:$PATH"
-export PKG_CONFIG_PATH="/opt/homebrew/lib/pkgconfig:$PKG_CONFIG_PATH"
+**Report suspected vulnerabilities privately** to [contact@vergecurrency.com](mailto:contact@vergecurrency.com). Do not publish exploit details, wallet secrets, RPC credentials, or private logs in an issue.
 
-# Clone and build
-git clone https://github.com/vergecurrency/VERGE && cd VERGE
-./autogen.sh
-./configure --enable-cxx17 --with-boost=/opt/homebrew
-make -j$(sysctl -n hw.ncpu)
-```
+<details>
+<summary><strong>Support development // acknowledgments</strong></summary>
 
-#### CMake Build (Recommended for macOS)
+Donations support the open-source development effort:
 
-```shell
-mkdir build && cd build
-cmake .. \
-    -DCMAKE_CXX_STANDARD=17 \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_PREFIX_PATH="/opt/homebrew/opt/qt5" \
-    -DOPENSSL_ROOT_DIR="/opt/homebrew/opt/openssl"
-cmake --build . --parallel $(sysctl -n hw.ncpu)
-```
+| Network | Donation address |
+| :-- | :-- |
+| Verge / XVG | `DDd1pVWr8PPAw1z7DRwoUW6maWh5SsnCcp` |
+| Bitcoin / BTC | `142r3vCAH3AzABiQjFPmcrSCp6TDzEDuB1` |
 
-> **Apple Silicon Note**: Some dependencies may need explicit paths. Use `brew --prefix` to find installation directories.
+Thanks to Sunerok, CryptoRekt, MKinney, BearSylla, Hypermist, Pallas1, FuzzBawls, BuZz, glodfinch, InfernoMan, AhmedBodi, BitSpill, MentalCollatz, ekryski, and everyone contributing to the Verge ecosystem.
 
-### Windows Wallet
+</details>
 
-TODO. Take a look at [building/windows](./building/windows).
+<p align="center"><strong>OPEN SOURCE SINCE 2014 // BUILT BY THE COMMUNITY // XVG</strong><br>
+<a href="LICENSE">MIT License</a> &nbsp;&middot;&nbsp; <a href="https://github.com/vergecurrency/verge/graphs/contributors">Contributors</a> &nbsp;&middot;&nbsp; <a href="https://github.com/orgs/vergecurrency/repositories">Explore the ecosystem</a></p>
 
-## Docker Images
-
-Check out the [`contrib/readme`](https://github.com/vergecurrency/VERGE/tree/master/contrib/docker) for more information.
-
-## Mining
-
-### Solo mining
-
-Instead of joining a mining pool you can use the wallet to mine all by yourself. You need to specify the algorithm (see below) and set the "gen" flag. For instance, in the configuration specify `gen=1`.
-
-### Using different algorithms
-
-To use a specific mining algorithm use the `algo` switch in your configuration file (`.conf` file) or from the command line (like this `--algo=x17`). Here are the possible values:
-
-```
-algo=x17
-algo=scrypt
-algo=groestl
-algo=lyra
-algo=blake
-```
-
-## TestNet
-
-Here is a list of active testnet nodes:
-* ddvnucmtvyiemiuk.onion (sunerok)
-* uacxdw34wnfybshfjs6hxdfzwkqxs765peu4iyyakqnz2mqyvspubeqd.onion (dedicated testnet)
-
-## Donations
-
-We believe in keeping Verge free and open. Any donations to help fuel the development effort are greatly appreciated! :smile:
-
-* Address for donations in Verge (XVG): `DDd1pVWr8PPAw1z7DRwoUW6maWh5SsnCcp`
-* Address for donations in Bitcoin (BTC): `142r3vCAH3AzABiQjFPmcrSCp6TDzEDuB1`
-
-## Special Shout Outs
-
-Special thanks to the following people that have helped make Verge possible. :raised_hands:
-
-Sunerok, CryptoRekt, MKinney, BearSylla, Hypermist, Pallas1, FuzzBawls, BuZz, glodfinch, InfernoMan, AhmedBodi, BitSpill, MentalCollatz, ekryski and the **entire** #VERGE community!
-
-
-
-
-# Bug Reporting
-
-If you think you've found a bug or a problem with VERGE, please let us know! First, search our issue tracker to see if someone has already reported the problem. If they haven't, open a new issue, and fill out the template with as much information as possible. The more you can tell us about the problem and how it occurred, the more likely we are to fix it.
-
-## _Please do not report security vulnerabilities publicly._
-
-
-## How to report a bug
-
-### Code issues
-
-Since we are a 100% open-source project we strongly prefer if you create a pull-request on Github in the proper repository with the necessary fix.
-
-Alternatively, if you would like to make a suggestion regarding a potential fix please send an email to contact@vergecurrency.com
-
-
-### Security-related issues
-
-Contact the developers privately by sending an e-mail to contact@vergecurrency.com with the details of the issue. Do not post the issue on github or anywhere else until the issue has been resolved.
+<p align="center"><img src="https://raw.githubusercontent.com/vergecurrency/.github/main/profile/assets/footer.svg" alt="Independent, decentralized, and open source since 2014" width="100%"></p>
