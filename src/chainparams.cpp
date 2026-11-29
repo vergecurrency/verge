@@ -461,6 +461,8 @@ assert(genesis.hashMerkleRoot == uint256S("0x2ebf7632df1eac8f32e205e6628a0508181
 
 vFixedSeeds.clear();
 vSeeds.clear();
+// Onion seeds.
+if (!gArgs.IsArgSet("-without-tor") || gArgs.GetBoolArg("-dynamic-network", false)) {
 // nodes with support for servicebits filtering should be at the top
 vSeeds.emplace_back("zzjebetoqy5jovyuzpwz4ppvkuyp3vymqbwbvi4qzq7h6a62cjgmopyd.onion");
 vSeeds.emplace_back("uacxdw34wnfybshfjs6hxdfzwkqxs765peu4iyyakqnz2mqyvspubeqd.onion"); // dedicated testnet server
@@ -470,8 +472,21 @@ vSeeds.emplace_back("qwwqi7h6bkkcw6clp34ttg5mxmcwerkot2hepfhi6g4yclvlhsv2kxid.on
 vSeeds.emplace_back("62kvblkuv42lujxq7dhf5y43bmqje77i4wncbdopkpoq2ga3yisadyad.onion");
 vSeeds.emplace_back("qu4lblwlawk7a2rf3a3sl7n3fnyiwzwkqgeywdc5oxprpgybcn6dzxad.onion");
 vSeeds.emplace_back("4g3lidpwqzilm4frdigszdu2whzbcv4yblf5mj45odwfybtbiny6khad.onion");
-vSeeds.emplace_back("pvjvgzkhtzcglhrhsved4noaxckk67viz5jpifqwktcbt2kuqzvadbqd.onion");
+vSeeds.emplace_back("pvjvgzkhtzcglhrhsved4noaxckk67viz5jpifqwktcbt2kuqzvadbqd.onion"); // whitenix
 vSeeds.emplace_back("uubzb43qj2jnb5medjettkk7ttfazovrisolcuzatzccuyzrb2ybpgyd.onion");
+vSeeds.emplace_back("24txokfnxuuqzt27qvdflfivlgrejzyi2hv3xjx6y7a3ojkd6m6ehayd.onion"); // meemr
+vSeeds.emplace_back("47pdavktmkfnimr2jkme5d6e5umbud4bdibq5td3tewdd3cbdrmz5xid.onion"); // sleepyb
+vSeeds.emplace_back("ogwdsgy3hurlqte4trublgniy55nbazp2kkpwtxkevjrydfeekatk3qd.onion"); // frie
+vSeeds.emplace_back("2mk5kkpzo77lpdky6i76ggm2guhsylzkcuapppsayzecatzpesyt75id.onion"); // MoneB
+vSeeds.emplace_back("kue4jtswrefgltmyhwxbuujnc573cusos5lfonvmvdo4wshwyx5tk5id.onion"); // evdark
+vSeeds.emplace_back("5gajsbsrz32vizh4rwirpwe6xe4ag33uvbw62p3thmunqrwozookeiyd.onion"); // p5
+vSeeds.emplace_back("llz5hw54x6mbdrquypdomxba6kwligqghvm2juqzgryoa5vlzmqagzad.onion"); // bart5070
+}
+
+// Clearnet seeds.
+if (gArgs.IsArgSet("-without-tor") || gArgs.GetBoolArg("-dynamic-network", false)) {
+vSeeds.emplace_back("seed.testnet.vergecurrency.com");
+}
 
 base58Prefixes[PUBKEY_ADDRESS] = std::vector<unsigned char>(1,115);
 base58Prefixes[SCRIPT_ADDRESS] = std::vector<unsigned char>(1,198);
