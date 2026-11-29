@@ -55,7 +55,7 @@ MESSAGEMAP = {
 
 MAGIC_BYTES = {
     "mainnet": b"\xf9\xbe\xb4\xd9",   # mainnet
-    "testnet3": b"\x0b\x11\x09\x07",  # testnet3
+    "testnet3": b"\xb5\x7a\x5a\x6e",  # testnet3
     "regtest": b"\xfa\xbf\xb5\xda",   # regtest
 }
 
