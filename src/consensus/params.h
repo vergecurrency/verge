@@ -104,6 +104,9 @@ struct Params {
     uint256 nMinimumChainWork;
     uint256 defaultAssumeValid;
 
+    /** Optional fixed pre-PoS subsidy; zero preserves the historical schedule. */
+    int64_t nFixedPoWSubsidy{0};
+
 };
 } // namespace Consensus
 

@@ -31,7 +31,8 @@ This transition does not mint new XVG. A valid PoS block may claim at most the t
 | Post-activation PoW fallback | None |
 | Mainnet activation height | 15,000,000 (provisional, not approved for release) |
 | Mainnet bond-rules height | Derived from activation minus unbonding and stake maturity; currently 14,979,120 |
-| Testnet activation height | 3,000 |
+| Testnet activation height | 5,000 |
+| Testnet pre-activation PoW subsidy | 500,000 test XVG per block |
 | Testnet bond-rules height | 1 |
 | Regtest activation | Disabled unless -posactivationheight=<height> is set |
 | Public eligibility and PQ rules | Enabled on testnet/regtest; not yet enabled on mainnet |
@@ -45,7 +46,7 @@ Each network has an explicit `nPoSActivationHeight` and an earlier or equal
 consensus only at and after the bond-rules height, which provides a deliberate
 upgrade boundary instead of changing the meaning of scripts for legacy miners
 immediately. Public testnet activates bond rules at
-height 1 and PoS at height 3,000. Mainnet schedules bond rules at height
+height 1 and PoS at height 5,000. Mainnet schedules bond rules at height
 14,979,120 and PoS at height 15,000,000 in the current configuration. The owner
 will choose a different production activation height after testing, targeting
 2027; no replacement height is approved yet. These provisional values are real
@@ -55,11 +56,14 @@ approved. The mainnet bond-rules height is derived from the activation height
 minus the configured unbonding window and stake maturity, so changing the
 activation constant keeps the pre-bonding window aligned.
 
-On testnet, the initial stake snapshot is recorded at height 2,760. A bond
-must be created by height 2,280 to satisfy stake maturity at activation and
-must remain unspent through the snapshot. Block 2,999 is the last valid PoW
-block; block 3,000 must be produced by an eligible PoS bond. Testnet uses
-message-start bytes `52 4c 7f 07`. Network magic isolates P2P traffic; it does
+On testnet, the initial stake snapshot is recorded at height 4,760. A bond
+must be created by height 4,280 to satisfy stake maturity at activation and
+must remain unspent through the snapshot. Block 4,999 is the last valid PoW
+block; block 5,000 must be produced by an eligible PoS bond. PoW blocks at
+heights 1 through 4,999 may claim 500,000 test XVG each, allowing up to
+2,499,500,000 test XVG of pre-transition issuance, excluding genesis. PoS
+still has no subsidy. Mainnet and regtest subsidy schedules are unchanged.
+Testnet uses message-start bytes `b5 7a 5a 6e`. Network magic isolates P2P traffic; it does
 not reset stored blockchain or wallet data.
 
 Testnet minimum-chain-work, assume-valid and chain transaction estimates are
@@ -799,7 +803,7 @@ semantics and currently disabled mainnet PQ activation are unchanged.
 
 ### Wallet And Operator Behavior
 
-Public testnet uses height-3000 PoS activation, height-1 bond/PQ rules,
+Public testnet uses height-5000 PoS activation, height-1 bond/PQ rules,
 720-block bond maturity and a 20,160-block unbonding delay. Nodes must agree on
 network consensus parameters and database schema. Do not downgrade a wallet
 after creating PQ keys.

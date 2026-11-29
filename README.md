@@ -40,10 +40,12 @@ The reference implementation of the Verge blockchain, building the next chapter 
 | Network | PQ spending / bond rules | PoS transition | Purpose |
 | :-- | :-- | :-- | :-- |
 | **Mainnet** | PQ spending disabled; provisional bond-rule height **14,979,120** | Provisional height **15,000,000** | Existing XVG network; provisional heights are not a launch announcement |
-| **Testnet** | Active from height **1** | Height **3,000** | Public PoW-to-PoS transition and PQ testing |
+| **Testnet** | Active from height **1** | Height **5,000** | Public PoW-to-PoS transition and PQ testing |
 | **Regtest** | Active from height **1** | Explicitly configured with `-posactivationheight` | Isolated development and functional tests |
 
-PQ payments can operate during the testnet PoW phase; they do not have to wait for block 3,000. SMSG has its own messaging protocol and peer capabilities, separate from the chain's PoS activation.
+PQ payments can operate during the testnet PoW phase; they do not have to wait for block 5,000. SMSG has its own messaging protocol and peer capabilities, separate from the chain's PoS activation.
+
+Public testnet pays 500,000 test XVG per PoW block at heights 1 through 4,999. From height 5,000, PoS producers receive transaction fees only. Mainnet and regtest retain their existing subsidy schedules.
 
 The implementation and activation parameters are defined in [chainparams.cpp](src/chainparams.cpp). The [PoS/PQ consensus draft](doc/pos-consensus-draft.md) documents the protocol, formats, and operational requirements.
 

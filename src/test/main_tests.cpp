@@ -120,7 +120,7 @@ BOOST_AUTO_TEST_CASE(pos_consensus_parameters)
     BOOST_CHECK_EQUAL(testParams->GetConsensus().nPoSNetworkId, 2U);
     BOOST_CHECK_EQUAL(regtestParams->GetConsensus().nPoSNetworkId, 3U);
     BOOST_CHECK_EQUAL(mainParams->GetConsensus().nPoSActivationHeight, 15000000);
-    BOOST_CHECK_EQUAL(testParams->GetConsensus().nPoSActivationHeight, 3000);
+    BOOST_CHECK_EQUAL(testParams->GetConsensus().nPoSActivationHeight, 5000);
     BOOST_CHECK_EQUAL(regtestParams->GetConsensus().nPoSActivationHeight, std::numeric_limits<int>::max());
     BOOST_CHECK_EQUAL(testParams->MessageStart()[0], 0xd6);
     BOOST_CHECK_EQUAL(testParams->MessageStart()[1], 0x93);

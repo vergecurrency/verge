@@ -51,7 +51,7 @@ class PoSActivationTest(VergeTestFramework):
         self.num_nodes = 2
         self.setup_clean_chain = True
         self.rpc_timewait = 300
-        self.activation_height = 3000
+        self.activation_height = 5000
         self.extra_args = [["-posactivationheight={}".format(self.activation_height), "-without-tor"]
                            for _ in range(self.num_nodes)]
 

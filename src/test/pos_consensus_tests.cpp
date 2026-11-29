@@ -8,6 +8,7 @@
 #include <pos/consensus.h>
 #include <net_processing.h>
 #include <test/setup_common.h>
+#include <validation.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -25,12 +26,39 @@ BOOST_AUTO_TEST_CASE(network_activation_and_prebonding_parameters)
     const auto& params = main->GetConsensus();
     BOOST_CHECK_EQUAL(params.nPoSBondRulesHeight,
                       params.nPoSActivationHeight - params.nPoSUnbondingBlocks - params.nPoSStakeMaturity);
-    BOOST_CHECK_EQUAL(test->GetConsensus().nPoSActivationHeight, 3000);
+    BOOST_CHECK_EQUAL(test->GetConsensus().nPoSActivationHeight, 5000);
     BOOST_CHECK_EQUAL(test->GetConsensus().nPoSBondRulesHeight, 1);
     BOOST_CHECK_EQUAL(test->MessageStart()[0], 0xb5);
     BOOST_CHECK_EQUAL(test->MessageStart()[1], 0x7a);
     BOOST_CHECK_EQUAL(test->MessageStart()[2], 0x5a);
     BOOST_CHECK_EQUAL(test->MessageStart()[3], 0x6e);
+}
+
+BOOST_AUTO_TEST_CASE(public_testnet_bootstrap_subsidy_is_network_scoped)
+{
+    const auto test = CreateChainParams(CBaseChainParams::TESTNET);
+    const auto main = CreateChainParams(CBaseChainParams::MAIN);
+    const auto regtest = CreateChainParams(CBaseChainParams::REGTEST);
+    const auto& params = test->GetConsensus();
+    BOOST_CHECK_EQUAL(params.nFixedPoWSubsidy, 500000 * COIN);
+    BOOST_CHECK_EQUAL(GetBlockSubsidy(0, params), 0);
+    BOOST_CHECK_EQUAL(GetBlockSubsidy(1, params), 500000 * COIN);
+    BOOST_CHECK_EQUAL(GetBlockSubsidy(3000, params), 500000 * COIN);
+    BOOST_CHECK_EQUAL(GetBlockSubsidy(4999, params), 500000 * COIN);
+    BOOST_CHECK_EQUAL(GetBlockSubsidy(5000, params), 0);
+    BOOST_CHECK_EQUAL(GetBlockSubsidy(5001, params), 0);
+    BOOST_CHECK_EQUAL(pos::GetInitialStakeSnapshotHeight(params), 4760);
+    BOOST_CHECK_EQUAL(params.nPoSActivationHeight - params.nPoSStakeMaturity, 4280);
+    const CAmount issuance = 4999 * params.nFixedPoWSubsidy;
+    BOOST_CHECK_EQUAL(issuance, CAmount{2499500000} * COIN);
+    BOOST_CHECK(MoneyRange(issuance));
+    for (const auto* network : {main.get(), regtest.get()}) {
+        const auto& historical = network->GetConsensus();
+        BOOST_CHECK_EQUAL(historical.nFixedPoWSubsidy, 0);
+        BOOST_CHECK_EQUAL(GetBlockSubsidy(1, historical), 200000 * COIN);
+        BOOST_CHECK_EQUAL(GetBlockSubsidy(14001, historical), 100000 * COIN);
+        BOOST_CHECK_EQUAL(GetBlockSubsidy(7200001, historical), 0);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(slot_boundaries)

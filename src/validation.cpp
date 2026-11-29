@@ -1341,6 +1341,10 @@ bool ReadRawBlockFromDisk(std::vector<uint8_t>& block, const CBlockIndex* pindex
 
 CAmount GetBlockSubsidy(int nHeight, const Consensus::Params& consensusParams)
 {
+    if (consensusParams.nFixedPoWSubsidy > 0) {
+        return nHeight > 0 && !consensusParams.IsPoSActive(nHeight)
+            ? consensusParams.nFixedPoWSubsidy : 0;
+    }
     if (nHeight<14001 && nHeight>0)
     	return 200000 * COIN;
     if (nHeight<28001 && nHeight>14000)
