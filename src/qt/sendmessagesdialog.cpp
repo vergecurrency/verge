@@ -222,6 +222,7 @@ void SendMessagesDialog::on_sendButton_clicked()
 {
     QList<SendMessagesRecipient> recipients;
     bool valid = true;
+    QString validationError;
     if (!model)
         return;
     if (mode == SendMessagesDialog::Encrypted
@@ -238,13 +239,15 @@ void SendMessagesDialog::on_sendButton_clicked()
         if (entry) {
             if (entry->validate())
                 recipients.append(entry->getValue());
-            else
+            else {
                 valid = false;
+                if (validationError.isEmpty()) validationError = entry->validationError();
+            }
         }
     }
     if (!valid || recipients.isEmpty()) {
         QMessageBox::warning(this, tr("Send Secure Message"),
-            tr("A recipient address, an encrypted message, and a known recipient chatkey are required. Shared chatkeys must use the address-chatkey format."),
+            validationError.isEmpty() ? tr("A recipient PQ chatkey and a message are required.") : validationError,
             QMessageBox::Ok, QMessageBox::Ok);
         return;
     }

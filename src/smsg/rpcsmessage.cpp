@@ -133,7 +133,7 @@ static int SmsgMaxRetentionDays()
 
 static bool IsSmsgPubKeyString(const std::string& publicKey)
 {
-    if (publicKey.compare(0, 3, "pq1") == 0) {
+    if (smsg::HasPQChatKeyPrefix(publicKey)) {
         smsg::PQMessagingPublicKey key;
         return smsg::DecodePQChatKey(publicKey, key) && key.network == Params().GetConsensus().nPoSNetworkId;
     }
@@ -152,8 +152,15 @@ static bool SplitSharedChatkey(const std::string& valueIn, std::string& addressO
 {
     std::string value = valueIn;
     boost::trim(value);
-    if (value.empty()) {
+    if (value.empty() || value.size() > SMSG_MAX_SHARED_CHATKEY_LEN) {
         return false;
+    }
+
+    smsg::PQMessagingPublicKey shared;
+    if (smsg::DecodePQChatKey(value, shared) && shared.network == Params().GetConsensus().nPoSNetworkId) {
+        addressOut = CBitcoinAddress(shared.classical.GetID()).ToString();
+        publicKeyOut = smsg::EncodePQChatKey(shared);
+        return true;
     }
 
     CBitcoinAddress plainAddress(value);
@@ -163,10 +170,6 @@ static bool SplitSharedChatkey(const std::string& valueIn, std::string& addressO
         publicKeyOut.clear();
         return true;
     }
-    if (value.size() > SMSG_MAX_SHARED_CHATKEY_LEN) {
-        return false;
-    }
-
     const size_t dash = value.find('-');
     if (dash == std::string::npos || dash == 0 || dash != value.rfind('-')) {
         return false;
@@ -436,7 +439,7 @@ static UniValue smsglocalkeys(const JSONRPCRequest &request)
                 const std::string address = CBitcoinAddress(keyID).ToString();
                 objM.pushKV("address", address);
                 objM.pushKV("public_key", sPublicKey);
-                objM.pushKV("chatkey", address + "-" + sPublicKey);
+                objM.pushKV("chatkey", sPublicKey);
                 objM.pushKV("receive", (it->fReceiveEnabled ? "1" : "0"));
                 objM.pushKV("anon", (it->fReceiveAnon ? "1" : "0"));
                 objM.pushKV("label", sLabel);
@@ -458,7 +461,7 @@ static UniValue smsglocalkeys(const JSONRPCRequest &request)
             const std::string publicKey = EncodeBase58(pk.begin(), pk.end());
             objM.pushKV("address", address);
             objM.pushKV("public_key", publicKey);
-            objM.pushKV("chatkey", address + "-" + publicKey);
+            objM.pushKV("chatkey", publicKey);
             objM.pushKV("receive", (key.nFlags & smsg::SMK_RECEIVE_ON ? "1" : "0"));
             objM.pushKV("anon", (key.nFlags & smsg::SMK_RECEIVE_ANON ? "1" : "0"));
             objM.pushKV("label", key.sLabel);
@@ -900,7 +903,7 @@ static UniValue smsggetpubkey(const JSONRPCRequest &request)
             "{\n"
             "  \"address\": \"...\"             (string) address of public key\n"
             "  \"publickey\": \"...\"           (string) public key of address\n"
-            "  \"chatkey\": \"...\"             (string) shareable address-public key line\n"
+            "  \"chatkey\": \"...\"             (string) complete QXchat1 messaging key\n"
             "}\n"
             "\nExamples:\n"
             + HelpExampleCli("smsggetpubkey", "\"myaddress\"") +
@@ -922,7 +925,7 @@ static UniValue smsggetpubkey(const JSONRPCRequest &request)
     UniValue result(UniValue::VOBJ);
     result.pushKV("address", address);
     result.pushKV("publickey", publicKey);
-    result.pushKV("chatkey", address + "-" + publicKey);
+    result.pushKV("chatkey", publicKey);
     result.pushKV("fingerprint", key.Fingerprint().GetHex());
     result.pushKV("encryption", "ECDH+ML-KEM-768/AES-256-GCM");
     result.pushKV("authentication", "ML-DSA-44");
@@ -956,7 +959,7 @@ static UniValue smsgnewaddress(const JSONRPCRequest& request)
     UniValue result(UniValue::VOBJ);
     result.pushKV("address", address);
     result.pushKV("publickey", encoded);
-    result.pushKV("chatkey", address + "-" + encoded);
+    result.pushKV("chatkey", encoded);
     result.pushKV("fingerprint", public_key.Fingerprint().GetHex());
     result.pushKV("encryption", "ECDH+ML-KEM-768/AES-256-GCM");
     result.pushKV("authentication", "ML-DSA-44");
@@ -971,7 +974,7 @@ static UniValue smsgsend(const JSONRPCRequest &request)
             "Send a paid secure message from \"address_from\" to \"address_to\".\n"
             "\nArguments:\n"
             "1. \"address_from\"       (string, required) The address of the sender.\n"
-            "2. \"address_to\"         (string, required) The recipient address or shared \"address-publickey\" chatkey line.\n"
+            "2. \"address_to\"         (string, required) The recipient's complete QXchat1 chatkey, or an address with a pinned PQ key.\n"
             "3. \"message\"            (string, required) The message.\n"
             "4. paid_msg             (bool, optional, default=true) Must be true; unpaid SMSG is disabled.\n"
             "5. days_retention       (int, optional, default=31) Days the message will be retained by network.\n"
@@ -1071,7 +1074,7 @@ static UniValue smsgsendanon(const JSONRPCRequest &request)
             "smsgsendanon \"address_to|shared_chatkey\" \"message\" ( days_retention )\n"
             "DEPRECATED. Send a paid anonymous encrypted message to addrTo.\n"
             "\nArguments:\n"
-            "1. \"address_to\"         (string, required) The recipient address or shared \"address-publickey\" chatkey line.\n"
+            "1. \"address_to\"         (string, required) The recipient's complete QXchat1 chatkey, or an address with a pinned PQ key.\n"
             "2. \"message\"            (string, required) The message.\n"
             "3. days_retention       (int, optional, default=31) Days the message will be retained by network.\n");
 

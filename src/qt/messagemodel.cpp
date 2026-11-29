@@ -132,20 +132,17 @@ static QString LabelOrChatkeyForAddress(WalletModel* walletModel, const QString&
     }
 
     QString resolvedAddress = address;
-    QString pubkey;
     CBitcoinAddress addressParsed(address.toStdString());
     if (addressParsed.IsValid()) {
         CKeyID destinationAddress;
-        CPubKey destinationKey;
-        addressParsed.GetKeyID(destinationAddress);
-        if (smsgModule.GetStoredKey(destinationAddress, destinationKey) == 0
-            || smsgModule.GetLocalKey(destinationAddress, destinationKey) == 0) {
-            resolvedAddress = QString::fromStdString(CBitcoinAddress(destinationAddress).ToString());
-            pubkey = QString::fromStdString(EncodeBase58(destinationKey.Raw()));
+        smsg::PQMessagingPublicKey destinationKey;
+        if (addressParsed.GetKeyID(destinationAddress) &&
+            smsgModule.GetPQPublicKey(destinationAddress, destinationKey) == smsg::SMSG_NO_ERROR) {
+            return QString::fromStdString(smsg::EncodePQChatKey(destinationKey));
         }
     }
 
-    return pubkey.isEmpty() ? resolvedAddress : resolvedAddress + QStringLiteral("-") + pubkey;
+    return resolvedAddress;
 }
 
  // Private implementation
@@ -394,8 +391,8 @@ bool MessageModel::getAddressOrPubkey(QString &address, QString &pubkey) const
      if(addressParsed.IsValid()) {
         CKeyID destinationAddress;
         smsg::PQMessagingPublicKey destinationKey;
-         addressParsed.GetKeyID(destinationAddress);
-         if (smsgModule.GetPQPublicKey(destinationAddress, destinationKey) != smsg::SMSG_NO_ERROR)
+         if (!addressParsed.GetKeyID(destinationAddress) ||
+             smsgModule.GetPQPublicKey(destinationAddress, destinationKey) != smsg::SMSG_NO_ERROR)
             return false;
          address = QString::fromStdString(CBitcoinAddress(destinationAddress).ToString());
         pubkey = QString::fromStdString(smsg::EncodePQChatKey(destinationKey));

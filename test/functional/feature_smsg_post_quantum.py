@@ -140,14 +140,15 @@ class PQMessagingTest(VergeTestFramework):
         a = alice.smsgnewaddress('Alice messaging')
         b = bob.smsgnewaddress('Bob messaging')
         for node, identity in ((alice, a), (bob, b)):
-            assert identity['publickey'].startswith('pq1')
+            assert identity['publickey'].startswith('QXchat1')
+            assert_equal(identity['chatkey'], identity['publickey'])
             assert_equal(len(identity['fingerprint']), 64)
             for _ in range(2):
                 public = node.smsggetpubkey(identity['address'])
                 assert_equal(public['chatkey'], identity['chatkey'])
                 assert_equal(public['fingerprint'], identity['fingerprint'])
-        assert 'added' in alice.smsgaddaddress(b['address'], b['publickey'])['result']
-        assert 'added' in bob.smsgaddaddress(a['address'], a['publickey'])['result']
+        assert_equal(alice.smsgaddaddress(b['address'], b['publickey'])['result'], 'Public key added to db.')
+        assert_equal(bob.smsgaddaddress(a['address'], a['publickey'])['result'], 'Public key added to db.')
         damaged = b['publickey'][:80] + ('A' if b['publickey'][80] != 'A' else 'B') + b['publickey'][81:]
         assert 'not added' in alice.smsgaddaddress(b['address'], damaged)['result']
 
@@ -157,13 +158,16 @@ class PQMessagingTest(VergeTestFramework):
         assert_equal(estimate['result'], 'Not Sent.')
         assert_equal(estimate['post_quantum'], True)
         assert_equal(set(alice.getrawmempool()), before)
+        combined = alice.smsgsend(a['address'], b['address'] + '-' + b['chatkey'], 'combined input', True, 31, True)
+        assert_equal(combined['result'], 'Not Sent.')
+        assert_equal(set(alice.getrawmempool()), before)
         missing = alice.smsgsend(a['address'], bob.getnewaddress('', 'legacy'), 'no fallback')
         assert_equal(missing['result'], 'Send failed.')
         assert 'PQ recipient chatkey' in missing['error']
         assert_equal(set(alice.getrawmempool()), before)
 
         self.log.info('Confirmed funding is required, and the relay cannot decrypt messages')
-        message = alice.smsgsend(a['address'], b['address'], 'PQ before activation')
+        message = alice.smsgsend(a['address'], b['chatkey'], 'PQ before activation')
         assert_equal(message['result'], 'Sent.')
         assert_equal(message['post_quantum'], True)
         assert not any(m.get('msgid') == message['msgid'] for m in self.messages(bob))

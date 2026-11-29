@@ -32,6 +32,7 @@ struct PQMessagingPublicKey {
 };
 
 bool PQMessagingAvailable();
+bool HasPQChatKeyPrefix(const std::string& encoded);
 std::string EncodePQChatKey(const PQMessagingPublicKey& key);
 bool DecodePQChatKey(const std::string& encoded, PQMessagingPublicKey& key);
 bool EncapsulateMLKEM768(const std::vector<unsigned char>& public_key,

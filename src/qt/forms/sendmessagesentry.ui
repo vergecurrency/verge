@@ -449,13 +449,13 @@
      <item>
       <widget class="QValidatedLineEdit" name="sendTo">
        <property name="toolTip">
-        <string>The address to send the payment to  (e.g. D6f2HnKGapfyWv9RqLXTvJV8qjDvRCqyLK)</string>
+        <string>Recipient's complete post-quantum chatkey</string>
        </property>
        <property name="styleSheet">
         <string notr="true">background: rgb(0,0,0); color: rgb(255,255,255); border: 1px inset white; border-radius: 3px; margin: 0px;</string>
        </property>
        <property name="maxLength">
-        <number>34</number>
+        <number>4328</number>
        </property>
       </widget>
      </item>
@@ -488,7 +488,7 @@
      <item>
       <widget class="QToolButton" name="pasteButton">
        <property name="toolTip">
-        <string>Paste address from clipboard</string>
+        <string>Paste chatkey from clipboard</string>
        </property>
        <property name="styleSheet">
         <string notr="true">background-color: rgb(42, 11, 68); color: rgb(243, 233, 255); border: 1px solid rgb(140, 57, 255); border-radius: 5px; padding: 3px;</string>
@@ -560,7 +560,7 @@ color: rgb(243, 233, 255);</string>
 color: rgb(243, 233, 255);</string>
      </property>
      <property name="text">
-      <string>Send &amp;To:</string>
+      <string>&amp;Chatkey:</string>
      </property>
      <property name="alignment">
       <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
@@ -613,27 +613,6 @@ color: rgb(243, 233, 255);</string>
      </property>
      <property name="buddy">
       <cstring>addAsLabel</cstring>
-     </property>
-    </widget>
-   </item>
-   <item row="5" column="0">
-   <widget class="QLabel" name="publicKeyLabel">
-     <property name="styleSheet">
-      <string notr="true">background: transparent;
-color: rgb(243, 233, 255);</string>
-     </property>
-     <property name="text">
-      <string>&amp;Chatkey:</string>
-     </property>
-     <property name="buddy">
-      <cstring>publicKey</cstring>
-     </property>
-    </widget>
-   </item>
-   <item row="5" column="2">
-    <widget class="QValidatedLineEdit" name="publicKey">
-     <property name="styleSheet">
-      <string notr="true">background: rgb(0,0,0); color: rgb(255,255,255); border: 1px inset white; border-radius: 3px; margin: 0px;</string>
      </property>
     </widget>
    </item>

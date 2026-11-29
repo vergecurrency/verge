@@ -16,41 +16,9 @@
 #include <QClipboard>
 #include <QLabel>
 #include <QPlainTextEdit>
-#include <QSignalBlocker>
-
-#include <vector>
 
 namespace {
 static constexpr int MAX_SHARED_CHATKEY_LEN = smsg::PQ_CHATKEY_MAX_SIZE + 128;
-
-bool LooksLikeCompressedChatkey(const QString& value)
-{
-    const QString key = value.trimmed();
-    if (key.startsWith(QStringLiteral("pq1"))) {
-        smsg::PQMessagingPublicKey public_key;
-        return smsg::DecodePQChatKey(key.toStdString(), public_key) &&
-            public_key.network == Params().GetConsensus().nPoSNetworkId;
-    }
-    if (key.size() == 66 && (key.startsWith(QStringLiteral("02")) || key.startsWith(QStringLiteral("03")))) {
-        bool hex = true;
-        for (const QChar ch : key) {
-            if (!ch.isDigit() && (ch.toLower() < QLatin1Char('a') || ch.toLower() > QLatin1Char('f'))) {
-                hex = false;
-                break;
-            }
-        }
-        if (hex) {
-            return true;
-        }
-    }
-
-    std::vector<uint8_t> decoded;
-    if (!DecodeBase58(key.toStdString(), decoded)) {
-        return false;
-    }
-    const CPubKey pubkey(decoded);
-    return pubkey.IsValid() && pubkey.IsCompressed();
-}
 } // namespace
 
 SendMessagesEntry::SendMessagesEntry(QWidget* parent) :
@@ -69,10 +37,9 @@ SendMessagesEntry::SendMessagesEntry(QWidget* parent) :
 #endif
 
     connect(ui->deleteButton, SIGNAL(clicked()), this, SLOT(deleteClicked()));
-    ui->sendTo->setPlaceholderText(tr("Recipient address or address-chatkey"));
-    ui->sendTo->setToolTip(tr("Paste a recipient address, or paste a shared address-chatkey line to fill the address and chatkey."));
-    ui->publicKey->setPlaceholderText(tr("Auto-fills if known, otherwise paste recipient chatkey"));
-    ui->publicKey->setToolTip(tr("Recipient chatkey. If this address is already known locally, the field fills automatically. Shared chatkey lines are also accepted."));
+    ui->sendTo->setMaxLength(MAX_SHARED_CHATKEY_LEN);
+    ui->sendTo->setPlaceholderText(tr("QXchat1 recipient chatkey"));
+    ui->sendTo->setToolTip(tr("Recipient's complete post-quantum chatkey"));
     ui->messageText->setPlaceholderText(tr("Type an encrypted message"));
     ui->addressBookButton->setFixedSize(28, 28);
     ui->pasteButton->setFixedSize(28, 28);
@@ -101,7 +68,7 @@ void SendMessagesEntry::clear()
 {
     ui->sendTo->clear();
     ui->addAsLabel->clear();
-    ui->publicKey->clear();
+    recipientError.clear();
     ui->messageText->clear();
     ui->messageText->setErrorText(tr("The message cannot be empty."));
     updateMessageCountdown();
@@ -110,44 +77,35 @@ void SendMessagesEntry::clear()
 bool SendMessagesEntry::validate()
 {
     if (!model) {
+        recipientError = tr("Wallet is not available.");
         return false;
     }
 
-    bool valid = true;
-    QString sendTo = ui->sendTo->text().trimmed();
-    QString publicKey = ui->publicKey->text().trimmed();
-
-    if (applyCombinedChatkey(sendTo) || applyCombinedChatkey(publicKey)) {
-        sendTo = ui->sendTo->text().trimmed();
-        publicKey = ui->publicKey->text().trimmed();
-    }
-
-    if (!model->getWalletModel()->validateAddress(sendTo)) {
-        ui->sendTo->setValid(false);
-        valid = false;
-    }
+    QString address, publicKey;
+    recipientError.clear();
+    bool valid = resolveRecipient(address, publicKey, recipientError);
+    ui->sendTo->setValid(valid);
 
     if (ui->messageText->toPlainText().trimmed().isEmpty()) {
         ui->messageText->setValid(false);
+        if (recipientError.isEmpty()) recipientError = tr("The message cannot be empty.");
         valid = false;
-    }
-
-    if (valid && publicKey.isEmpty()) {
-        if (!resolveKnownPublicKey(sendTo, true)) {
-            ui->publicKey->setValid(false);
-            valid = false;
-        }
     }
 
     return valid;
 }
 
+QString SendMessagesEntry::validationError() const
+{
+    return recipientError;
+}
+
 SendMessagesRecipient SendMessagesEntry::getValue()
 {
     SendMessagesRecipient recipient;
-    recipient.address = ui->sendTo->text().trimmed();
+    QString error;
+    resolveRecipient(recipient.address, recipient.pubkey, error);
     recipient.label = ui->addAsLabel->text().trimmed();
-    recipient.pubkey = ui->publicKey->text().trimmed();
     recipient.message = ui->messageText->toPlainText().trimmed();
     return recipient;
 }
@@ -155,15 +113,15 @@ SendMessagesRecipient SendMessagesEntry::getValue()
 bool SendMessagesEntry::isClear()
 {
     return ui->sendTo->text().trimmed().isEmpty()
-        && ui->publicKey->text().trimmed().isEmpty()
         && ui->messageText->toPlainText().trimmed().isEmpty();
 }
 
 void SendMessagesEntry::setValue(const SendMessagesRecipient& value)
 {
-    ui->sendTo->setText(value.address);
+    ui->sendTo->setText(value.pubkey.isEmpty() ? value.address :
+        value.address + QLatin1Char('-') + value.pubkey);
+    on_sendTo_editingFinished();
     ui->addAsLabel->setText(value.label);
-    ui->publicKey->setText(value.pubkey);
     static_cast<QPlainTextEdit*>(ui->messageText)->setPlainText(value.message);
     updateMessageCountdown();
 }
@@ -181,6 +139,7 @@ void SendMessagesEntry::loadRow(int row)
     const QString label = model->data(model->index(row, MessageModel::Label, QModelIndex()), Qt::DisplayRole).toString();
 
     ui->sendTo->setText(sendTo);
+    resolveKnownPublicKey(sendTo, true);
     if (!label.isEmpty() && label != tr("(no label)")) {
         ui->addAsLabel->setText(label);
     }
@@ -201,8 +160,7 @@ QWidget* SendMessagesEntry::setupTabChain(QWidget* prev)
 {
     QWidget::setTabOrder(prev, ui->sendTo);
     QWidget::setTabOrder(ui->sendTo, ui->addAsLabel);
-    QWidget::setTabOrder(ui->addAsLabel, ui->publicKey);
-    QWidget::setTabOrder(ui->publicKey, ui->messageText);
+    QWidget::setTabOrder(ui->addAsLabel, ui->messageText);
     QWidget::setTabOrder(ui->messageText, ui->addressBookButton);
     QWidget::setTabOrder(ui->addressBookButton, ui->pasteButton);
     QWidget::setTabOrder(ui->pasteButton, ui->deleteButton);
@@ -221,10 +179,8 @@ void SendMessagesEntry::deleteClicked()
 
 void SendMessagesEntry::on_pasteButton_clicked()
 {
-    const QString text = QApplication::clipboard()->text().trimmed();
-    if (!applyCombinedChatkey(text)) {
-        ui->sendTo->setText(text);
-    }
+    ui->sendTo->setText(QApplication::clipboard()->text().trimmed());
+    ui->sendTo->setCursorPosition(0);
 }
 
 void SendMessagesEntry::on_addressBookButton_clicked()
@@ -237,66 +193,73 @@ void SendMessagesEntry::on_addressBookButton_clicked()
     dlg.setModel(model->getWalletModel()->getAddressTableModel());
     if (dlg.exec()) {
         ui->sendTo->setText(dlg.getReturnValue());
+        on_sendTo_editingFinished();
         ui->messageText->setFocus();
     }
 }
 
 void SendMessagesEntry::on_sendTo_textChanged(const QString& address)
 {
-    if (applyCombinedChatkey(address)) {
-        return;
-    }
-    updateLabel(address);
-    resolveKnownPublicKey(address.trimmed(), true);
+    Q_UNUSED(address);
+    recipientError.clear();
+    QString resolved, pubkey, error;
+    if (resolveRecipient(resolved, pubkey, error)) updateLabel(resolved);
 }
 
-bool SendMessagesEntry::splitCombinedChatkey(const QString& text, QString& addressOut, QString& pubkeyOut) const
+void SendMessagesEntry::on_sendTo_editingFinished()
 {
-    if (!model || !model->getWalletModel()) {
-        return false;
+    QString address, pubkey, error;
+    if (resolveRecipient(address, pubkey, error)) {
+        ui->sendTo->setText(pubkey);
+        ui->sendTo->setCursorPosition(0);
     }
+}
 
-    const QString value = text.trimmed();
-    if (value.isEmpty()) {
-        return false;
-    }
-    if (value.size() > MAX_SHARED_CHATKEY_LEN) {
+bool SendMessagesEntry::resolveRecipient(QString& addressOut, QString& pubkeyOut, QString& error) const
+{
+    addressOut.clear();
+    pubkeyOut.clear();
+    const QString value = ui->sendTo->text().trimmed();
+    error = tr("Enter a complete QXchat1 chatkey, or select a contact with a saved PQ chatkey.");
+    if (value.isEmpty() || value.size() > MAX_SHARED_CHATKEY_LEN) {
         return false;
     }
 
     const int dashIndex = value.indexOf(QLatin1Char('-'));
-    if (dashIndex <= 0 || dashIndex != value.lastIndexOf(QLatin1Char('-'))) {
-        return false;
-    }
-
-    const QString candidateAddress = value.left(dashIndex).trimmed();
-    const QString candidatePubkey = value.mid(dashIndex + 1).trimmed();
-    if (model->getWalletModel()->validateAddress(candidateAddress) && LooksLikeCompressedChatkey(candidatePubkey)) {
-        addressOut = candidateAddress;
-        pubkeyOut = candidatePubkey;
-        return true;
-    }
-
-    return false;
-}
-
-bool SendMessagesEntry::applyCombinedChatkey(const QString& text)
-{
     QString address;
-    QString pubkey;
-    if (!splitCombinedChatkey(text, address, pubkey)) {
-        return false;
+    QString pubkey = value;
+    if (dashIndex >= 0) {
+        address = value.left(dashIndex).trimmed();
+        pubkey = value.mid(dashIndex + 1).trimmed();
+        if (address.isEmpty() || pubkey.isEmpty()) return false;
+    } else if (!smsg::HasPQChatKeyPrefix(value.toStdString())) {
+        CBitcoinAddress parsed(value.toStdString());
+        CKeyID id;
+        if (!parsed.IsValid() || !parsed.GetKeyID(id)) return false;
+        address = value;
+        if (!model || !model->getAddressOrPubkey(address, pubkey)) {
+            error = tr("This contact has no saved PQ chatkey. Ask the recipient for their complete QXchat1 chatkey.");
+            return false;
+        }
     }
 
-    if (ui->sendTo->text().trimmed() != address) {
-        const QSignalBlocker blocker(ui->sendTo);
-        ui->sendTo->setText(address);
+    smsg::PQMessagingPublicKey key;
+    if (!smsg::DecodePQChatKey(pubkey.toStdString(), key)) {
+        error = tr("A valid QXchat1 chatkey is required. Legacy chatkeys cannot be used for new messages.");
+        return false;
     }
-    if (ui->publicKey->text().trimmed() != pubkey) {
-        const QSignalBlocker blocker(ui->publicKey);
-        ui->publicKey->setText(pubkey);
+    if (key.network != Params().GetConsensus().nPoSNetworkId) {
+        error = tr("This chatkey belongs to a different network.");
+        return false;
     }
-    updateLabel(address);
+    const QString derived = QString::fromStdString(CBitcoinAddress(key.classical.GetID()).ToString());
+    if (!address.isEmpty() && address != derived) {
+        error = tr("The recipient address does not match the chatkey.");
+        return false;
+    }
+    addressOut = derived;
+    pubkeyOut = QString::fromStdString(smsg::EncodePQChatKey(key));
+    error.clear();
     return true;
 }
 
@@ -327,9 +290,8 @@ bool SendMessagesEntry::resolveKnownPublicKey(const QString& address, bool updat
         return false;
     }
 
-    if (updateField && ui->publicKey->text().trimmed() != resolvedPubKey) {
-        const QSignalBlocker blocker(ui->publicKey);
-        ui->publicKey->setText(resolvedPubKey);
+    if (updateField && ui->sendTo->text().trimmed() != resolvedPubKey) {
+        ui->sendTo->setText(resolvedPubKey);
     }
 
     return true;

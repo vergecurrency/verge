@@ -949,10 +949,19 @@ trust-on-first-use unless users compare full fingerprints through an
 independently authenticated channel; migrating an old address alone is not
 proof of the new PQ identity.
 
-The shareable chatkey is `pq1` followed by canonical uppercase, padded Base32
+The shareable chatkey is `QXchat1` followed by canonical uppercase, padded Base32
 of the bundle and a four-byte double-SHA256 checksum. Input is bounded to
 4,200 characters before decoding. Uppercase Base32 permits QR alphanumeric
 compaction. Sharing a public bundle does not reveal its private seeds.
+This is a messaging-bundle encoding, not a PQ coin address or Bech32m payload.
+The same prefix is used on every network; the embedded network ID is checked
+before importing or sending to a recipient. The routing address is derived
+from the bundled classical public key and need not be supplied separately.
+RPC identity responses and the Qt sharing/copy actions return the complete
+chatkey. Qt uses one recipient field with sufficient capacity for the entire
+bundle, rejects mismatched routing addresses and wrong-network keys, and can
+resolve an address-only reply or saved contact to its pinned PQ bundle.
+Classical-only chatkeys do not authorize new messages.
 
 Each message encapsulates a fresh ML-KEM-768 shared secret and creates a
 fresh secp256k1 ECDH ephemeral key. HKDF-SHA256 extracts from the two fixed
@@ -987,6 +996,11 @@ and full-envelope commitment to be confirmed on the active chain; unconfirmed
 or reorganized-away funding does not authorize relay. Legacy `SMSG3` funding
 remains readable. The short bucket/lookup identifiers are not PQ signatures
 or funding-authorization proofs.
+The encrypted message body is relayed and stored off-chain. The funding
+transaction and its inputs are public, and its appended transaction ID lets
+the recipient inspect those inputs. Message encryption does not conceal this
+payment link. Funding uses the wallet's ordinary spendable inputs, separately
+from the messaging identity, and cannot spend bonded or otherwise locked coins.
 
 Secret records and immutable contact pins are synchronously persisted in
 wallet.dat and included in full-wallet backups. Encrypted wallets encrypt the

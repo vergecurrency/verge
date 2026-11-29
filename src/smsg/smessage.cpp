@@ -3886,7 +3886,7 @@ int CSMSG::AddAddress(std::string &address, std::string &publicKey)
         return errorN(SMSG_INVALID_ADDRESS, "%s - coinAddress.GetKeyID failed: %s.", __func__, address);
     }
 
-    if (publicKey.compare(0, 3, "pq1") == 0) {
+    if (HasPQChatKeyPrefix(publicKey)) {
 #ifdef ENABLE_WALLET
         PQMessagingPublicKey key;
         if (!DecodePQChatKey(publicKey, key) || key.network != Params().GetConsensus().nPoSNetworkId ||

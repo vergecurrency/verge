@@ -21,12 +21,16 @@
 #include <qt/receiverequestdialog.h>
 #include <qt/recentrequeststablemodel.h>
 #include <qt/vergeamountfield.h>
+#include <qt/sendmessagesentry.h>
+#include <qt/messagemodel.h>
 #include <interfaces/node.h>
 #include <interfaces/wallet.h>
 #include <chainparams.h>
+#include <base58.h>
 #include <key_io.h>
 #include <pos/pqcrypto.h>
 #include <script/pq.h>
+#include <smsg/smessage.h>
 #include <validation.h>
 #include <clientversion.h>
 #include <streams.h>
@@ -52,10 +56,138 @@
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QTextEdit>
+#include <QPlainTextEdit>
+#include <QClipboard>
+#include <QLineEdit>
 #include <QStandardItemModel>
 
 #include <limits>
 #include <memory>
+
+void UIDisplayTests::pqChatkeyEntry()
+{
+    if (!smsg::PQMessagingAvailable()) QSKIP("PQ messaging backend is unavailable");
+    const std::string network = Params().NetworkIDString();
+    BasicTestingSetup setup(CBaseChainParams::REGTEST);
+    struct Restore {
+        std::string network;
+        std::shared_ptr<CWallet> wallet;
+        ~Restore() { smsgModule.pwallet = wallet; SelectParams(network); }
+    } restore{network, smsgModule.pwallet};
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    const fs::path directory = fs::path(temporary.path().toStdString()) / "wallet";
+    fs::create_directories(directory);
+    auto wallet = std::make_shared<CWallet>("pq-chatkey-ui-test", WalletDatabase::Create(directory));
+    bool first_run = false;
+    QVERIFY(wallet->LoadWallet(first_run) == DBErrors::LOAD_OK);
+    QVERIFY(wallet->SetMaxVersion(FEATURE_LATEST));
+    CPubKey routing_key;
+    {
+        LOCK(wallet->cs_wallet);
+        WalletBatch batch(wallet->GetDBHandle());
+        routing_key = wallet->GenerateNewKey(batch);
+    }
+    QVERIFY(routing_key.IsValid());
+    QVERIFY(wallet->GenerateSmsgPQKey(routing_key.GetID()));
+    smsgModule.pwallet = wallet;
+    const QString address = QString::fromStdString(CBitcoinAddress(routing_key.GetID()).ToString());
+    std::string exported;
+    QCOMPARE(smsgModule.GetLocalPublicKey(address.toStdString(), exported), smsg::SMSG_NO_ERROR);
+    const QString chatkey = QString::fromStdString(exported);
+    QVERIFY(chatkey.startsWith("QXchat1"));
+    QVERIFY(chatkey.size() > 4000);
+    // A locked model avoids opening a message database; input validation needs only public keys.
+    QVERIFY(wallet->EncryptWallet(SecureString{"pq-chatkey-ui-test"}));
+    QVERIFY(wallet->IsLocked());
+    auto node = interfaces::MakeNode();
+    OptionsModel options(*node);
+    std::unique_ptr<const PlatformStyle> style(PlatformStyle::instantiate("other"));
+    WalletModel wallet_model(interfaces::MakeWallet(wallet), *node, style.get(), &options);
+    MessageModel model(&wallet_model);
+    SendMessagesEntry entry;
+    entry.setModel(&model);
+    auto* field = entry.findChild<QLineEdit*>("sendTo");
+    auto* message = entry.findChild<QPlainTextEdit*>("messageText");
+    QVERIFY(field && message);
+    QVERIFY(!entry.findChild<QLineEdit*>("publicKey"));
+    QVERIFY(field->maxLength() >= chatkey.size());
+    message->setPlainText("PQ chatkey paste regression");
+
+    QApplication::clipboard()->setText(chatkey);
+    field->setFocus();
+    QTest::keyClick(field, Qt::Key_V, Qt::ControlModifier);
+    QCOMPARE(field->text(), chatkey);
+    QVERIFY(entry.validate());
+    QCOMPARE(entry.getValue().address, address);
+    QCOMPARE(entry.getValue().pubkey, chatkey);
+
+    entry.clear();
+    QApplication::clipboard()->setText("  " + chatkey + "\n");
+    QVERIFY(QMetaObject::invokeMethod(&entry, "on_pasteButton_clicked", Qt::DirectConnection));
+    QCOMPARE(field->text(), chatkey);
+    message->setPlainText("PQ chatkey paste regression");
+    QVERIFY(entry.validate());
+
+    const QString legacy = "oSGb3UJ1qtgTNHGHBVMmhqNCjsWBvYU6hk-287nyG5ZwqJTKA2r4EPCiNFymhoVsrEkSUGxysH4QiSgM";
+    field->setText(legacy);
+    QCOMPARE(field->text(), legacy);
+    QVERIFY(!entry.validate());
+    QVERIFY(entry.validationError().contains("Legacy chatkeys"));
+
+    smsg::PQMessagingPublicKey decoded;
+    QVERIFY(smsg::DecodePQChatKey(exported, decoded));
+    decoded.network = Params().GetConsensus().nPoSNetworkId + 1;
+    field->setText(QString::fromStdString(smsg::EncodePQChatKey(decoded)));
+    QVERIFY(!entry.validate());
+    QVERIFY(entry.validationError().contains("different network"));
+
+    QString damaged = chatkey;
+    damaged[150] = damaged[150] == QLatin1Char('A') ? QLatin1Char('B') : QLatin1Char('A');
+    field->setText(damaged);
+    QVERIFY(!entry.validate());
+    CKey other;
+    other.MakeNewKey(true);
+    const QString other_address = QString::fromStdString(CBitcoinAddress(other.GetPubKey().GetID()).ToString());
+    field->setText(other_address + '-' + chatkey);
+    QVERIFY(!entry.validate());
+    QVERIFY(entry.validationError().contains("does not match"));
+
+    SendMessagesRecipient recipient;
+    recipient.address = address;
+    recipient.pubkey = chatkey;
+    recipient.label = "PQ messaging";
+    recipient.message = "Restored recipient";
+    entry.setValue(recipient);
+    QCOMPARE(field->text(), chatkey);
+    QCOMPARE(field->cursorPosition(), 0);
+    QVERIFY(entry.validate());
+    QCOMPARE(entry.getValue().label, recipient.label);
+    QCOMPARE(entry.getValue().message, recipient.message);
+    field->setText(other_address);
+    QVERIFY(!entry.validate());
+    QVERIFY(entry.getValue().pubkey.isEmpty());
+    field->setText(address);
+    QVERIFY(QMetaObject::invokeMethod(&entry, "on_sendTo_editingFinished", Qt::DirectConnection));
+    QCOMPARE(field->text(), chatkey);
+    QVERIFY(entry.validate());
+
+    ReceiveRequestDialog share;
+    share.setModel(&wallet_model);
+    share.setInfo(SendCoinsRecipient(address, "PQ chatkey", 0, QString()), ReceiveRequestDialog::ChatkeyRequest);
+    QVERIFY(QMetaObject::invokeMethod(&share, "on_btnCopyAddress_clicked", Qt::DirectConnection));
+    QCOMPARE(QApplication::clipboard()->text(), chatkey);
+
+    entry.resize(729, 300);
+    entry.show();
+    QCoreApplication::processEvents();
+    QVERIFY(field->geometry().bottom() < message->geometry().top());
+    const QString screenshots = qEnvironmentVariable("VERGE_QT_TEST_SCREENSHOTS");
+    if (!screenshots.isEmpty()) QVERIFY(entry.grab().save(screenshots + "/pq-chatkey-entry.png"));
+    entry.clear();
+    QVERIFY(entry.isClear());
+    wallet->GetDBHandle().Flush(true);
+}
 
 void UIDisplayTests::saveFileDefaultDirectory()
 {

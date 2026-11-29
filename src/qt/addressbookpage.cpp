@@ -51,11 +51,6 @@ QString GetLocalChatkey(const QString& address)
     return QString::fromStdString(publicKey);
 }
 
-QString FormatShareChatkey(const QString& address, const QString& chatkey)
-{
-    return QStringLiteral("%1-%2").arg(address, chatkey);
-}
-
 bool ReceivingLabelExists(const AddressTableModel* model, const QString& label)
 {
     const QString trimmedLabel = label.trimmed();
@@ -102,7 +97,7 @@ public:
             const QString address = sourceModel()->data(sourceIndex, Qt::EditRole).toString();
             const QString chatkey = GetLocalChatkey(address);
             if (!chatkey.isEmpty()) {
-                return FormatShareChatkey(address, chatkey);
+                return chatkey;
             }
         }
         return QSortFilterProxyModel::data(index, role);
@@ -138,7 +133,7 @@ protected:
         }
 
         const QRegularExpression re = filterRegularExpression();
-        const QString combinedChatkey = chatkeyString.isEmpty() ? QString() : FormatShareChatkey(addressString, chatkeyString);
+        const QString combinedChatkey = chatkeyString;
         if (!re.match(addressString).hasMatch() &&
             !re.match(combinedChatkey).hasMatch() &&
             !re.match(model->data(label).toString()).hasMatch()) {
@@ -225,7 +220,7 @@ AddressBookPage::AddressBookPage(const PlatformStyle *platformStyle, Mode _mode,
         ui->deleteAddress->setVisible(false);
         ui->newAddress->setVisible(true);
         ui->newAddress->setText(tr("Make New Chatkey"));
-        ui->newAddress->setToolTip(tr("Create a new receiving address and add a chatkey to it"));
+        ui->newAddress->setToolTip(tr("Create a new post-quantum messaging identity"));
         ui->copyAddress->setText(tr("Copy Chatkey"));
         break;
     }

@@ -19,6 +19,7 @@ private Q_SLOTS:
     void pqOverviewBalances();
     void pqReceiveFlow();
     void pqMigrationAddresses();
+    void pqChatkeyEntry();
 };
 
 #endif // VERGE_QT_TEST_UIDISPLAYTESTS_H

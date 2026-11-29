@@ -23,6 +23,8 @@
 
 namespace smsg {
 namespace {
+const std::string CHATKEY_PREFIX = "QXchat1";
+
 const std::vector<unsigned char>& MessageContext()
 {
     static const std::string context = "Verge/SMSG/MLDSA44/v1";
@@ -99,6 +101,11 @@ bool PQMessagingAvailable()
 #endif
 }
 
+bool HasPQChatKeyPrefix(const std::string& encoded)
+{
+    return encoded.compare(0, CHATKEY_PREFIX.size(), CHATKEY_PREFIX) == 0;
+}
+
 std::string EncodePQChatKey(const PQMessagingPublicKey& key)
 {
     auto bytes = key.Encode();
@@ -107,15 +114,15 @@ std::string EncodePQChatKey(const PQMessagingPublicKey& key)
     bytes.insert(bytes.end(), checksum.begin(), checksum.begin() + 4);
     std::string encoded = EncodeBase32(bytes.data(), bytes.size());
     for (char& c : encoded) if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
-    return "pq1" + encoded;
+    return CHATKEY_PREFIX + encoded;
 }
 
 bool DecodePQChatKey(const std::string& encoded, PQMessagingPublicKey& key)
 {
     key = {};
-    if (encoded.size() > PQ_CHATKEY_MAX_SIZE || encoded.compare(0, 3, "pq1") != 0) return false;
+    if (encoded.size() > PQ_CHATKEY_MAX_SIZE || !HasPQChatKeyPrefix(encoded)) return false;
     bool invalid = false;
-    auto bytes = DecodeBase32(encoded.substr(3).c_str(), &invalid);
+    auto bytes = DecodeBase32(encoded.substr(CHATKEY_PREFIX.size()).c_str(), &invalid);
     if (invalid || bytes.size() != PQ_MESSAGING_PUBLIC_SIZE + 4) return false;
     const auto hash = Hash(bytes.begin(), bytes.end() - 4);
     if (!std::equal(bytes.end() - 4, bytes.end(), hash.begin())) return false;

@@ -65,6 +65,8 @@ BOOST_AUTO_TEST_CASE(independent_keys_canonical_chatkeys_and_fingerprints)
     if (!smsg::PQMessagingAvailable()) return;
     Identity owner;
     const auto encoded = smsg::EncodePQChatKey(owner.public_key);
+    BOOST_CHECK_EQUAL(encoded.substr(0, 7), "QXchat1");
+    BOOST_CHECK(smsg::HasPQChatKeyPrefix(encoded));
     BOOST_CHECK(encoded.size() <= smsg::PQ_CHATKEY_MAX_SIZE);
     smsg::PQMessagingPublicKey decoded;
     BOOST_REQUIRE(smsg::DecodePQChatKey(encoded, decoded));
@@ -74,6 +76,8 @@ BOOST_AUTO_TEST_CASE(independent_keys_canonical_chatkeys_and_fingerprints)
     corrupt[150] = corrupt[150] == 'A' ? 'B' : 'A';
     BOOST_CHECK(!smsg::DecodePQChatKey(corrupt, decoded));
     BOOST_CHECK(!smsg::DecodePQChatKey(encoded + "=", decoded));
+    BOOST_CHECK(!smsg::DecodePQChatKey("qxchat1" + encoded.substr(7), decoded));
+    BOOST_CHECK(!smsg::DecodePQChatKey(encoded.substr(0, encoded.size() - 1), decoded));
     BOOST_CHECK(!smsg::DecodePQChatKey(std::string(5000, 'A'), decoded));
     BOOST_CHECK(!smsg::PQMessagingPublicKey::Decode({}, decoded));
     auto truncated = owner.public_key.Encode();
