@@ -205,6 +205,12 @@ size_t VotePool::DynamicMemoryUsage() const
     return m_bytes;
 }
 
+PoolStats VotePool::GetStats() const
+{
+    LOCK(m_mutex);
+    return {m_votes.size(), m_bytes};
+}
+
 VotePoolResult VoteEvidencePool::Add(
     const VoteEquivocationEvidence& evidence)
 {
@@ -270,6 +276,12 @@ size_t VoteEvidencePool::Size() const
 {
     LOCK(m_mutex);
     return m_evidence.size();
+}
+
+PoolStats VoteEvidencePool::GetStats() const
+{
+    LOCK(m_mutex);
+    return {m_evidence.size(), m_bytes};
 }
 
 VotePoolResult BlockAuthorizationPool::Add(
@@ -411,6 +423,12 @@ size_t BlockEvidencePool::Size() const
 {
     LOCK(m_mutex);
     return m_evidence.size();
+}
+
+PoolStats BlockEvidencePool::GetStats() const
+{
+    LOCK(m_mutex);
+    return {m_evidence.size(), m_bytes};
 }
 
 } // namespace pos

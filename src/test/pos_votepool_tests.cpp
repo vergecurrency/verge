@@ -60,6 +60,8 @@ BOOST_AUTO_TEST_CASE(admission_and_replacement)
     BOOST_CHECK_EQUAL(GetSerializeSize(first, SER_NETWORK, 0),
                       pos::SERIALIZED_CHECKPOINT_VOTE_SIZE);
     BOOST_CHECK(pool.Add(first) == pos::VotePoolResult::ADDED);
+    BOOST_CHECK_EQUAL(pool.GetStats().entries, 1);
+    BOOST_CHECK_EQUAL(pool.GetStats().serialized_bytes, GetSerializeSize(first, SER_NETWORK, 0));
     BOOST_CHECK(pool.Add(first) == pos::VotePoolResult::DUPLICATE);
 
     pos::CheckpointVote stale = MakeVote(1, 3, 110);

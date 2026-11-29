@@ -252,6 +252,18 @@ bool ResetPoSStateForEmptyChain();
 // Reference is valid only while cs_main remains held; do not retain across callbacks.
 const pos::State& GetPoSStateView() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
+struct ChainObservationStats {
+    int64_t reset_time{0};
+    uint64_t disconnected_blocks{0};
+    uint64_t replacement_events{0};
+    uint64_t replacements_during_sync{0};
+    int max_replacement_depth{0};
+    int last_replacement_depth{0};
+    int64_t last_replacement_time{0};
+    uint256 last_old_tip, last_new_tip, last_fork;
+};
+ChainObservationStats GetChainObservationStats() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
 /**
  * Process incoming block headers.
  *

@@ -183,6 +183,7 @@ VERGE_CORE_H = \
   httpserver.h \
   index/base.h \
   index/txindex.h \
+  index/posutxo.h \
   indirectmap.h \
   init.h \
   interfaces/handler.h \
@@ -305,6 +306,7 @@ libverge_server_a_SOURCES = \
   httpserver.cpp \
   index/base.cpp \
   index/txindex.cpp \
+  index/posutxo.cpp \
   init.cpp \
   dbwrapper.cpp \
   merkleblock.cpp \

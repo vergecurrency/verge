@@ -20,6 +20,7 @@
 #include <flatfile.h>
 #include <hash.h>
 #include <index/txindex.h>
+#include <index/posutxo.h>
 #include <policy/fees.h>
 #include <policy/policy.h>
 #include <pos/consensus.h>
@@ -308,6 +309,13 @@ private:
 
 
 CCriticalSection cs_main;
+static ChainObservationStats g_chain_observations GUARDED_BY(cs_main);
+
+ChainObservationStats GetChainObservationStats()
+{
+    AssertLockHeld(cs_main);
+    return g_chain_observations;
+}
 
 BlockMap& mapBlockIndex = g_chainstate.mapBlockIndex;
 CChain& chainActive = g_chainstate.chainActive;
@@ -2607,6 +2615,7 @@ bool static FlushStateToDisk(const CChainParams& chainparams, CValidationState &
             // Flush the chainstate (which may refer to block index entries).
             if (!pcoinsTip->Flush())
                 return AbortNode(state, "Failed to write to coin database");
+            if (g_posutxoindex) g_posutxoindex->Commit(pcoinsdbview->GetBestBlock());
             nLastFlush = nNow;
             full_flush_completed = true;
         }
@@ -2751,6 +2760,7 @@ bool CChainState::DisconnectTip(CValidationState& state, const CChainParams& cha
             }
             next_pos_state = std::move(rebuilt);
         }
+        if (g_posutxoindex) g_posutxoindex->Apply(view, *pcoinsTip);
         bool flushed = view.Flush();
         assert(flushed);
     }
@@ -2784,6 +2794,7 @@ bool CChainState::DisconnectTip(CValidationState& state, const CChainParams& cha
     }
 
     chainActive.SetTip(pindexDelete->pprev);
+    ++g_chain_observations.disconnected_blocks;
 
     UpdateTip(pindexDelete->pprev, chainparams);
     // Let wallets know transactions went from 1-confirmed to
@@ -2931,6 +2942,7 @@ bool CChainState::ConnectTip(CValidationState& state, const CChainParams& chainp
     }
     // A rejected/failed state write must leave the shared UTXO cache at its
     // parent. Once state+undo commit, an interrupted cache flush is recoverable.
+    if (g_posutxoindex) g_posutxoindex->Apply(view, *pcoinsTip);
     const bool flushed = view.Flush();
     assert(flushed);
     m_pos_state = std::move(next_pos_state);
@@ -3495,6 +3507,19 @@ bool CChainState::ActivateBestChain(CValidationState &state, const CChainParams&
 
             const CBlockIndex* pindexFork = chainActive.FindFork(starting_tip);
             bool fInitialDownload = IsInitialBlockDownload();
+            if (starting_tip != nullptr && pindexFork != nullptr &&
+                pindexFork != starting_tip && pindexFork != pindexNewTip) {
+                auto& observations = g_chain_observations;
+                ++observations.replacement_events;
+                if (fInitialDownload) ++observations.replacements_during_sync;
+                observations.last_replacement_depth = starting_tip->nHeight - pindexFork->nHeight;
+                observations.max_replacement_depth = std::max(observations.max_replacement_depth,
+                                                               observations.last_replacement_depth);
+                observations.last_replacement_time = GetTime();
+                observations.last_old_tip = starting_tip->GetBlockHash();
+                observations.last_new_tip = pindexNewTip->GetBlockHash();
+                observations.last_fork = pindexFork->GetBlockHash();
+            }
 
             // Notify external listeners about the new tip.
             // Enqueue while holding cs_main to ensure that UpdatedBlockTip is called in the order in which blocks are connected
@@ -5675,6 +5700,8 @@ bool RewindBlockIndex(const CChainParams& params, bool fForceFullScan) {
 }
 
 void CChainState::UnloadBlockIndex() {
+    g_chain_observations = ChainObservationStats();
+    g_chain_observations.reset_time = GetTime();
     nBlockSequenceId = 1;
     m_pos_state = pos::State();
     m_pos_fork_cache.Clear();

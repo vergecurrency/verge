@@ -183,6 +183,9 @@ saved reserve; unbonding remains an explicit transaction.
 | `getstakinginfo` | `getstakinginfo` | `verge-cli getstakinginfo` |
 | `getposinfo` | `getposinfo` | `verge-cli getposinfo` |
 | `getposnetworkstats` | `getposnetworkstats` | `verge-cli getposnetworkstats` |
+| `getposutxostats` | `getposutxostats` | `verge-cli getposutxostats` |
+| `getposbonds` | `getposbonds ( count cursor )` | `verge-cli getposbonds 100` |
+| `getpospoolinfo` | `getpospoolinfo` | `verge-cli getpospoolinfo` |
 | `getbondinfo` | `getbondinfo "txid" vout` | `verge-cli getbondinfo <txid> 0` |
 | `listbonds` | `listbonds` | `verge-cli listbonds` |
 | `listunbondings` | `listunbondings` | `verge-cli listunbondings` |
@@ -259,12 +262,111 @@ and wall-clock slot health are refreshed on every request. The cache is bounded
 and rebuilt after a tip change or reorganization. The first call at a new tip
 walks current bonds/snapshot/votes, not historical blocks or the UTXO database.
 
-`bonds.mempool_included` and `bonds.unbonding_totals_available` are false:
-unconfirmed bonds are node-local mempool observations, and consensus state does
-not maintain a complete index of unspent withdrawal outputs. A collector that
-needs global unbonding totals must index confirmed unbond outputs and their
-spends using the block/transaction fields below. Do not substitute the
-wallet-specific `listbonds` or `listunbondings` RPCs for network totals.
+`bonds.mempool_included` is false. Unconfirmed bonds are node-local observations
+reported separately by `getmempoolinfo.staking`. With the optional UTXO index
+disabled or unavailable, `bonds.unbonding_totals_available` is false. When it is
+ready, that flag becomes true and `unbonding_locked`/`unbonding_unlocked` are
+added. These withdrawal totals are separate from the active-bond categories;
+they do not contribute to `bonds.total`. `utxo_index` contains index status and,
+when available, the balances also returned by `getposutxostats`. Do not
+substitute wallet-specific `listbonds` or `listunbondings` for network totals.
+
+### Optional Persistent UTXO Aggregates
+
+Enable the collector index in the daemon's configuration and restart:
+
+```ini
+posutxoindex=1
+```
+
+It is disabled by default. Ordinary nodes do not create an index database,
+scan the UTXO set, or maintain its per-block aggregates. Enabled nodes store
+only current totals and one bucket per distinct effective withdrawal height
+under the network data directory's `indexes/posutxo`. Individual UTXOs,
+addresses, transactions, and complete historical chart data are not duplicated.
+
+First enablement scans existing chainstate before network startup. Its cost
+depends on UTXO count and storage speed; a large mainnet database can take a
+substantial time. A matching checkpoint is reused on clean restart, avoiding
+that scan. Missing, stale, incompatible, or invalid checkpoints are rebuilt
+from current chainstate without requiring block-history reindexing, `txindex`,
+or downloading blocks again. Pruned nodes are supported.
+
+While running, only changed coins update in-memory totals and withdrawal
+buckets. Changed buckets plus a tagged totals record are committed atomically
+when their block hash matches durable chainstate. No full index rewrite occurs
+for each block. An unclean shutdown can require another scan if the two
+checkpoints differ. Index failures make statistics unavailable; they do not
+reject blocks, change fork choice, or prevent wallet operation.
+
+The index has a separate 2 MiB database cache. Aggregate heap use scales with
+distinct heights of unspent withdrawals, not total wallet transaction history.
+The default cap is 100,000 buckets; `posutxoindexmaxbuckets` can select 1 through
+1,000,000. Exceeding the cap disables index reporting until a restart with a
+suitable limit. The RPC reports bucket count/limit and estimated aggregate heap
+usage. Disk use includes normal LevelDB logs and compaction overhead; it is not
+a fixed size. Removing or disabling this derived index does not affect coins.
+
+`getposutxostats` returns `enabled`, `available`, `status`, the current and
+persisted block hashes, and whether startup reused a matching checkpoint
+(`loaded_checkpoint`). Ready results contain `height` and disjoint `balances`,
+each with `count` and XVG `amount`: `legacy_other`, `pq_payments`, `bonds`,
+`unbonding_locked`, `unbonding_unlocked`, and their `total`. PQ payments are
+native single-key or multisig payment outputs. Bonds/withdrawals respect the
+rules applicable at creation; unsupported or inactive formats remain
+`legacy_other`. Unbond outputs become unlocked at their effective unlock
+height, not merely at the height encoded by the sender.
+
+These are confirmed UTXO balances, not necessarily spendable balances:
+coinbase maturity, script restrictions and key ownership are not inferred for
+payment/other outputs. Mempool transactions are excluded. When disabled or
+unavailable the RPC does not return zero-filled balances that could be mistaken
+for real measurements.
+
+### Bond Inventory And Local Health
+
+`getposbonds` returns active public bond records without consulting a wallet.
+Pages are ordered by transaction outpoint; `count` defaults to 100 and is capped
+at 1,000. Return `next_cursor` unchanged as the second argument for the next
+page. A null cursor ends the inventory. Every page includes `height`,
+`bestblockhash`, and total active bond count. A tip-bound cursor is rejected if
+the chain changes, so clients must restart rather than combine inconsistent
+pages. No per-client full validator-set copies or historical snapshots are
+retained. For large continuously changing inventories, collectors should
+maintain their own reorg-aware index from block updates.
+
+`getmempoolinfo.staking` reports local pending bond/unbond transaction counts,
+output counts, gross XVG amounts, oldest admission time/age, and a process-local
+update sequence. Admission/removal/confirmation/replacement/eviction maintain
+the counters; polling does not rescan the mempool. Timestamp bookkeeping is
+included in mempool memory accounting. Amounts can double-count coins reused
+through dependent transactions: this is pending gross output activity, not net
+future bonded stake. An amount beyond the signed 64-bit reporting range is null
+with `amount_overflow: true`; removals can restore a reportable value. Empty
+categories have null oldest timestamps, not a fictitious age since 1970.
+
+`getpospoolinfo` returns node-local vote, vote-evidence, block-evidence and
+authorization-pool counts and limits. Vote/evidence byte counts and utilization
+refer to serialized payloads, not resident memory. Each pool is sampled under
+its own lock. These observations are not a globally synchronized queue and are
+not network-wide online-stake or participation measurements.
+
+`getposnetworkstats.monitoring` provides process start/counter-reset times,
+disconnected-block count, observed branch-replacement count, replacements during
+initial sync, maximum replacement depth and the last replacement's old/new/fork
+hashes. Counters are local and reset with process/chainstate initialization.
+Raw disconnections include manual invalidation and rollback; replacement events
+require an observed switch to a different branch. The current `getchaintips`
+inventory is not a historical replacement rate.
+
+`health` reports `scope: "local_observer"`, status (`ok`, `syncing`, `warning`),
+and reason-coded flags: `initial_sync`, `stale_tip`, `missing_snapshot`,
+`clock_behind_tip`, `finality_delayed`, `low_checkpoint_participation`, and
+`utxo_index_unavailable`. The response includes display thresholds: a stale
+tip after six slot intervals, finality lag above three epochs, and a half-epoch
+grace period before reporting low current-checkpoint support. Initial sync
+suppresses normal chain-health alarms. These monitoring thresholds are not
+consensus rules or proof that every observer sees the same network condition.
 
 ### Block And Transaction Collector Fields
 

@@ -37,6 +37,8 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "getnetworkhashps", 0, "nblocks" },
     { "getnetworkhashps", 1, "height" },
     { "getbondinfo", 1, "vout" },
+    { "getposbonds", 0, "count" },
+    { "getposbonds", 1, "cursor" },
     { "getallnetworkhashps", 0, "nblocks" },
     { "getallnetworkhashps", 1, "height" },
     { "sendtoaddress", 1, "amount" },

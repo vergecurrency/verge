@@ -40,6 +40,11 @@ enum class VotePoolResult {
     FULL,
 };
 
+struct PoolStats {
+    size_t entries{0};
+    size_t serialized_bytes{0};
+};
+
 class VotePool {
 public:
     VotePoolResult Add(const CheckpointVote& vote,
@@ -54,6 +59,7 @@ public:
     void Clear();
     size_t Size() const;
     size_t DynamicMemoryUsage() const;
+    PoolStats GetStats() const;
 
 private:
     struct Entry {
@@ -78,6 +84,7 @@ public:
     void Remove(const uint256& hash);
     void Clear();
     size_t Size() const;
+    PoolStats GetStats() const;
 
 private:
     struct Entry {
@@ -119,6 +126,7 @@ public:
     void Remove(const uint256& hash);
     void Clear();
     size_t Size() const;
+    PoolStats GetStats() const;
 
 private:
     struct Entry {

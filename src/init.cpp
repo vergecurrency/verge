@@ -22,6 +22,7 @@
 #include <httpserver.h>
 #include <httprpc.h>
 #include <index/txindex.h>
+#include <index/posutxo.h>
 #include <key.h>
 #include <validation.h>
 #include <pos/pqcrypto.h>
@@ -279,6 +280,7 @@ void Shutdown()
         pcoinscatcher.reset();
         pcoinsdbview.reset();
         pblocktree.reset();
+        g_posutxoindex.reset();
     }
     g_wallet_init_interface.Stop();
 
@@ -407,6 +409,8 @@ void SetupServerArgs()
     hidden_args.emplace_back("-sysperms");
 #endif
     gArgs.AddArg("-txindex", strprintf("Maintain a full transaction index, used by the getrawtransaction rpc call (default: %u)", DEFAULT_TXINDEX), false, OptionsCategory::OPTIONS);
+    gArgs.AddArg("-posutxoindex", "Maintain optional persistent PoS/PQ UTXO balance aggregates (default: 0). First enablement or recovery scans existing chainstate; no full block-history index is stored.", false, OptionsCategory::OPTIONS);
+    gArgs.AddArg("-posutxoindexmaxbuckets=<n>", "Maximum withdrawal-height buckets in the optional PoS UTXO index (default: 100000; range: 1..1000000). Exceeding the cap disables statistics, not consensus.", true, OptionsCategory::OPTIONS);
     gArgs.AddArg("-algo=<algorithm>", "Sets algorithm for mining, can be changed with cli/rpc later (default: scrypt)", false, OptionsCategory::OPTIONS);
 
 
@@ -1776,6 +1780,16 @@ bool AppInitMain()
     fFeeEstimatesInitialized = true;
 
     // ********************************************************* Step 8: start indexers
+    if (gArgs.GetBoolArg("-posutxoindex", false)) {
+        const int64_t limit = gArgs.GetArg("-posutxoindexmaxbuckets", 100000);
+        if (limit < 1 || limit > 1000000) return InitError("posutxoindexmaxbuckets must be between 1 and 1000000");
+        LOCK(cs_main);
+        uiInterface.InitMessage(_("Loading PoS UTXO statistics..."));
+        g_posutxoindex = MakeUnique<PoSUTXOIndex>(GetDataDir() / "indexes" / "posutxo",
+            chainparams.GetConsensus(), static_cast<size_t>(limit));
+        g_posutxoindex->Initialize(*pcoinsTip);
+        if (ShutdownRequested()) return false;
+    }
     if (gArgs.GetBoolArg("-txindex", DEFAULT_TXINDEX)) {
         g_txindex = MakeUnique<TxIndex>(nTxIndexCache, false, fReindex);
         g_txindex->Start();

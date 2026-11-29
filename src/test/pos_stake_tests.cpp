@@ -131,6 +131,32 @@ BOOST_AUTO_TEST_CASE(stake_script_rpc_metadata)
     BOOST_CHECK_EQUAL(ordinary["type"].get_str(), "pubkeyhash");
 }
 
+BOOST_AUTO_TEST_CASE(mempool_staking_counters_track_removal_and_clear)
+{
+    CTxMemPool pool;
+    pos::UnbondData unbond;
+    unbond.version = 2;
+    unbond.pq_withdrawal_key_id = uint256S("01");
+    unbond.unlock_height = 20160;
+    CMutableTransaction first;
+    first.vin.emplace_back(COutPoint(uint256S("02"), 0));
+    first.vout.emplace_back(1000 * COIN, pos::GetUnbondScript(unbond));
+    CMutableTransaction second = first;
+    second.vin[0].prevout.hash = uint256S("03");
+    TestMemPoolEntryHelper entry;
+    pool.addUnchecked(first.GetHash(), entry.Time(100).FromTx(first));
+    pool.addUnchecked(second.GetHash(), entry.Time(200).FromTx(second));
+    BOOST_CHECK_EQUAL(pool.GetStakeStats(true).transactions, 2);
+    BOOST_CHECK_EQUAL(pool.GetStakeStats(true).oldest_time, 100);
+    BOOST_CHECK_EQUAL(pool.GetStakeStats(true).amount.GetLow64(), uint64_t{2000 * COIN});
+    pool.removeRecursive(CTransaction(first), MemPoolRemovalReason::BLOCK);
+    BOOST_CHECK_EQUAL(pool.GetStakeStats(true).transactions, 1);
+    BOOST_CHECK_EQUAL(pool.GetStakeStats(true).oldest_time, 200);
+    pool.clear();
+    BOOST_CHECK_EQUAL(pool.GetStakeStats(true).outputs, 0);
+    BOOST_CHECK_EQUAL(pool.GetStakeStats(true).oldest_time, 0);
+}
+
 BOOST_AUTO_TEST_CASE(reject_invalid_stake_metadata)
 {
     pos::BondData bond;

@@ -15,6 +15,7 @@
 #include <validation.h>
 #include <core_io.h>
 #include <index/txindex.h>
+#include <index/posutxo.h>
 #include <key_io.h>
 #include <net.h>
 #include <net_processing.h>
@@ -25,6 +26,7 @@
 #include <pos/primitives.h>
 #include <pos/state.h>
 #include <pos/validation.h>
+#include <pos/votepool.h>
 #include <primitives/transaction.h>
 #include <rpc/server.h>
 #include <script/pq.h>
@@ -219,11 +221,10 @@ static void AddBlockStatistics(const CBlock& block, UniValue& result, int height
 static bool SnapshotContains(const pos::StakeSnapshot* snapshot,
                              const COutPoint& outpoint)
 {
-    return snapshot != nullptr && std::any_of(
-        snapshot->entries.begin(), snapshot->entries.end(),
-        [&outpoint](const pos::SnapshotEntry& entry) {
-            return entry.outpoint == outpoint;
-        });
+    if (snapshot == nullptr) return false;
+    const auto entry = std::lower_bound(snapshot->entries.begin(), snapshot->entries.end(), outpoint,
+        [](const pos::SnapshotEntry& item, const COutPoint& key) { return item.outpoint < key; });
+    return entry != snapshot->entries.end() && entry->outpoint == outpoint;
 }
 
 static UniValue BondToJSON(const COutPoint& outpoint,
@@ -2145,6 +2146,60 @@ static UniValue BuildPoSNetworkStats(const CBlockIndex* tip, const pos::State& s
     return result;
 }
 
+static void AddPoSNetworkHealth(UniValue& result, const CBlockIndex* tip,
+                                const Consensus::Params& params, int64_t now)
+{
+    const UniValue& production = result["production"];
+    const ChainObservationStats observations = GetChainObservationStats();
+    UniValue monitoring(UniValue::VOBJ);
+    monitoring.pushKV("local_only", true);
+    monitoring.pushKV("process_start_time", GetStartupTime());
+    monitoring.pushKV("counters_reset_time", observations.reset_time > 0 ? observations.reset_time : GetStartupTime());
+    monitoring.pushKV("disconnected_blocks", observations.disconnected_blocks);
+    monitoring.pushKV("replacement_events", observations.replacement_events);
+    monitoring.pushKV("replacements_during_sync", observations.replacements_during_sync);
+    monitoring.pushKV("max_replacement_depth", observations.max_replacement_depth);
+    if (observations.replacement_events > 0) {
+        UniValue last(UniValue::VOBJ);
+        last.pushKV("time", observations.last_replacement_time);
+        last.pushKV("depth", observations.last_replacement_depth);
+        last.pushKV("old_tip", observations.last_old_tip.GetHex());
+        last.pushKV("new_tip", observations.last_new_tip.GetHex());
+        last.pushKV("fork", observations.last_fork.GetHex());
+        monitoring.pushKV("last_replacement", last);
+    }
+    result.pushKV("monitoring", monitoring);
+    UniValue flags(UniValue::VARR), thresholds(UniValue::VOBJ), health(UniValue::VOBJ);
+    const int64_t stale_seconds = static_cast<int64_t>(params.nPoSSlotSeconds) * 6;
+    thresholds.pushKV("stale_tip_seconds", stale_seconds);
+    thresholds.pushKV("finality_lag_epochs", 3);
+    thresholds.pushKV("participation_grace_slots", static_cast<uint64_t>(params.nPoSEpochSlots / 2));
+    const bool syncing = result["initial_block_download"].get_bool();
+    if (syncing) {
+        flags.push_back("initial_sync");
+    } else {
+        if (params.IsPoSActive(tip->nHeight) && now - tip->nTime > stale_seconds) flags.push_back("stale_tip");
+        if (params.IsPoSActive(tip->nHeight + 1) && !result["eligible_snapshot"]["available"].get_bool()) flags.push_back("missing_snapshot");
+        if (!production["clock_behind_tip"].isNull() && production["clock_behind_tip"].get_bool()) flags.push_back("clock_behind_tip");
+        const UniValue& lag = result["finality"]["wallclock_lag_epochs"];
+        if (!lag.isNull() && lag.get_int64() > 3) flags.push_back("finality_delayed");
+        const UniValue& voting = result["voting"];
+        if (voting["available"].get_bool() && !voting["target_justified"].get_bool() &&
+            !voting["quorum_reached"].get_bool() && !production["clock_epoch"].isNull() &&
+            production["clock_epoch"].get_int64() == voting["target"]["epoch"].get_int64() &&
+            production["clock_slot_in_epoch"].get_int64() >= params.nPoSEpochSlots / 2) {
+            flags.push_back("low_checkpoint_participation");
+        }
+        const UniValue& index = result["utxo_index"];
+        if (index["enabled"].get_bool() && !index["available"].get_bool()) flags.push_back("utxo_index_unavailable");
+    }
+    health.pushKV("scope", "local_observer");
+    health.pushKV("status", syncing ? "syncing" : (flags.empty() ? "ok" : "warning"));
+    health.pushKV("flags", flags);
+    health.pushKV("thresholds", thresholds);
+    result.pushKV("health", health);
+}
+
 static UniValue getposnetworkstats(const JSONRPCRequest& request)
 {
     if (request.fHelp || !request.params.empty()) {
@@ -2216,6 +2271,143 @@ static UniValue getposnetworkstats(const JSONRPCRequest& request)
         result.pushKV("finality", finality);
     }
     result.pushKV("production", production);
+    UniValue index(UniValue::VOBJ);
+    if (g_posutxoindex) {
+        index = g_posutxoindex->GetInfo(tip->nHeight, tip->GetBlockHash());
+    } else {
+        index.pushKV("enabled", false);
+        index.pushKV("available", false);
+        index.pushKV("status", "disabled");
+    }
+    if (index["available"].get_bool()) {
+        UniValue bonds = result["bonds"];
+        bonds.pushKV("unbonding_totals_available", true);
+        bonds.pushKV("unbonding_locked", index["balances"]["unbonding_locked"]);
+        bonds.pushKV("unbonding_unlocked", index["balances"]["unbonding_unlocked"]);
+        result.pushKV("bonds", bonds);
+    }
+    result.pushKV("utxo_index", index);
+    AddPoSNetworkHealth(result, tip, params, now);
+    return result;
+}
+
+static UniValue getposutxostats(const JSONRPCRequest& request)
+{
+    if (request.fHelp || !request.params.empty()) {
+        throw std::runtime_error(
+            "getposutxostats\n"
+            "Returns exact wallet-independent UTXO balance aggregates when -posutxoindex=1.\n"
+            "The optional index is disabled by default. It stores totals and withdrawal-height buckets, not individual UTXOs.\n"
+            "A matching checkpoint is reused at startup; missing/stale checkpoints are rebuilt from existing chainstate.\n"
+            "Balances are disjoint UTXO categories, not necessarily spendable balances; mempool is excluded.\n"
+            + HelpExampleCli("getposutxostats", "")
+            + HelpExampleRpc("getposutxostats", ""));
+    }
+    LOCK(cs_main);
+    if (!g_posutxoindex) {
+        UniValue result(UniValue::VOBJ);
+        result.pushKV("enabled", false);
+        result.pushKV("available", false);
+        result.pushKV("status", "disabled");
+        return result;
+    }
+    const CBlockIndex* tip = chainActive.Tip();
+    if (tip == nullptr) throw JSONRPCError(RPC_CLIENT_IN_INITIAL_DOWNLOAD, "Block chain is not initialized");
+    UniValue result = g_posutxoindex->GetInfo(tip->nHeight, tip->GetBlockHash());
+    result.pushKV("network", Params().NetworkIDString());
+    result.pushKV("observed_time", GetTime());
+    result.pushKV("mempool_included", false);
+    return result;
+}
+
+static UniValue getposbonds(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() > 2) {
+        throw std::runtime_error(
+            "getposbonds ( count cursor )\n"
+            "Returns a wallet-independent page of active bonds, ordered by outpoint.\n"
+            "count defaults to 100 and must be between 1 and 1000.\n"
+            "Pass the returned next_cursor object unchanged for the next page.\n"
+            "A cursor is bound to bestblockhash; restart pagination if the tip changes.\n"
+            + HelpExampleCli("getposbonds", "100")
+            + HelpExampleRpc("getposbonds", "100"));
+    }
+    RPCTypeCheck(request.params, {UniValue::VNUM, UniValue::VOBJ}, true);
+    const int64_t count = request.params[0].isNull() ? 100 : request.params[0].get_int64();
+    if (count < 1 || count > 1000) throw JSONRPCError(RPC_INVALID_PARAMETER, "count must be between 1 and 1000");
+    LOCK(cs_main);
+    const CBlockIndex* tip = chainActive.Tip();
+    if (tip == nullptr) throw JSONRPCError(RPC_CLIENT_IN_INITIAL_DOWNLOAD, "Block chain is not initialized");
+    const pos::State& state = GetPoSStateView();
+    const auto& bonds = state.Bonds();
+    auto entry = bonds.begin();
+    if (!request.params[1].isNull()) {
+        const UniValue& cursor = request.params[1];
+        RPCTypeCheckObj(cursor, {{"bestblockhash", UniValue::VSTR}, {"txid", UniValue::VSTR}, {"vout", UniValue::VNUM}}, false, true);
+        if (ParseHashV(cursor["bestblockhash"], "bestblockhash") != tip->GetBlockHash()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Chain tip changed; restart pagination");
+        }
+        const int64_t vout = cursor["vout"].get_int64();
+        if (vout < 0 || vout > std::numeric_limits<uint32_t>::max()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "cursor vout is out of range");
+        }
+        entry = bonds.upper_bound(COutPoint(ParseHashV(cursor["txid"], "txid"), static_cast<uint32_t>(vout)));
+    }
+    const Consensus::Params& params = Params().GetConsensus();
+    uint64_t epoch = 0;
+    const pos::StakeSnapshot* snapshot = GetReportingSnapshot(state, params, epoch);
+    UniValue page(UniValue::VARR), cursor;
+    for (int64_t i = 0; i < count && entry != bonds.end(); ++i) {
+        const auto current = entry++;
+        page.push_back(BondToJSON(current->first, current->second, state, params, tip->nHeight, snapshot, epoch, true));
+        if (entry != bonds.end()) {
+            cursor.setObject();
+            cursor.pushKV("bestblockhash", tip->GetBlockHash().GetHex());
+            cursor.pushKV("txid", current->first.hash.GetHex());
+            cursor.pushKV("vout", static_cast<uint64_t>(current->first.n));
+        } else {
+            cursor = UniValue();
+        }
+    }
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("height", tip->nHeight);
+    result.pushKV("bestblockhash", tip->GetBlockHash().GetHex());
+    result.pushKV("total", static_cast<uint64_t>(bonds.size()));
+    result.pushKV("bonds", page);
+    result.pushKV("next_cursor", cursor);
+    return result;
+}
+
+static UniValue getpospoolinfo(const JSONRPCRequest& request)
+{
+    if (request.fHelp || !request.params.empty()) {
+        throw std::runtime_error(
+            "getpospoolinfo\n"
+            "Returns node-local pending PoS vote and evidence pool usage and limits.\n"
+            "Byte counts are serialized payload bytes, not total process memory.\n"
+            "Each pool is sampled atomically; this is not network-wide participation.\n"
+            + HelpExampleCli("getpospoolinfo", "")
+            + HelpExampleRpc("getpospoolinfo", ""));
+    }
+    auto pool_json = [](const pos::PoolStats& stats, size_t entries, size_t bytes) {
+        UniValue pool(UniValue::VOBJ);
+        pool.pushKV("entries", static_cast<uint64_t>(stats.entries));
+        pool.pushKV("serialized_bytes", static_cast<uint64_t>(stats.serialized_bytes));
+        pool.pushKV("max_entries", static_cast<uint64_t>(entries));
+        pool.pushKV("max_serialized_bytes", static_cast<uint64_t>(bytes));
+        pool.pushKV("byte_utilization_percent", bytes > 0 ? 100.0 * stats.serialized_bytes / bytes : 0.0);
+        return pool;
+    };
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("local_only", true);
+    result.pushKV("observed_time", GetTime());
+    result.pushKV("votes", pool_json(pos::GetVotePool().GetStats(), pos::MAX_VOTE_POOL_ENTRIES, pos::MAX_VOTE_POOL_BYTES));
+    result.pushKV("vote_evidence", pool_json(pos::GetVoteEvidencePool().GetStats(), pos::MAX_VOTE_EVIDENCE_POOL_ENTRIES, pos::MAX_VOTE_EVIDENCE_POOL_BYTES));
+    result.pushKV("block_evidence", pool_json(pos::GetBlockEvidencePool().GetStats(), pos::MAX_BLOCK_EVIDENCE_POOL_ENTRIES, pos::MAX_BLOCK_EVIDENCE_POOL_BYTES));
+    UniValue authorizations(UniValue::VOBJ);
+    authorizations.pushKV("entries", static_cast<uint64_t>(pos::GetBlockAuthorizationPool().Size()));
+    authorizations.pushKV("max_entries", static_cast<uint64_t>(pos::MAX_BLOCK_AUTHORIZATION_POOL_ENTRIES));
+    result.pushKV("block_authorizations", authorizations);
     return result;
 }
 
@@ -2381,6 +2573,7 @@ static UniValue getchaintips(const JSONRPCRequest& request)
 
 UniValue mempoolInfoToJSON()
 {
+    LOCK(mempool.cs);
     UniValue ret(UniValue::VOBJ);
     ret.pushKV("size", (int64_t) mempool.size());
     ret.pushKV("bytes", (int64_t) mempool.GetTotalTxSize());
@@ -2389,6 +2582,24 @@ UniValue mempoolInfoToJSON()
     ret.pushKV("maxmempool", (int64_t) maxmempool);
     ret.pushKV("mempoolminfee", ValueFromAmount(std::max(mempool.GetMinFee(maxmempool), ::minRelayTxFee).GetFeePerK()));
     ret.pushKV("minrelaytxfee", ValueFromAmount(::minRelayTxFee.GetFeePerK()));
+    UniValue staking(UniValue::VOBJ);
+    staking.pushKV("local_only", true);
+    staking.pushKV("gross_outputs", true);
+    staking.pushKV("sequence", static_cast<uint64_t>(mempool.GetTransactionsUpdated()));
+    for (bool unbond : {false, true}) {
+        const MempoolStakeStats stats = mempool.GetStakeStats(unbond);
+        UniValue category(UniValue::VOBJ);
+        category.pushKV("transactions", stats.transactions);
+        category.pushKV("outputs", stats.outputs);
+        const bool overflow = stats.amount > arith_uint256(static_cast<uint64_t>(std::numeric_limits<CAmount>::max()));
+        category.pushKV("amount", overflow ? UniValue() : ValueFromAmount(static_cast<CAmount>(stats.amount.GetLow64())));
+        category.pushKV("amount_overflow", overflow);
+        category.pushKV("oldest_time", stats.transactions > 0 ? UniValue(stats.oldest_time) : UniValue());
+        category.pushKV("oldest_age", stats.transactions > 0
+            ? UniValue(std::max<int64_t>(0, GetTime() - stats.oldest_time)) : UniValue());
+        staking.pushKV(unbond ? "unbondings" : "bonds", category);
+    }
+    ret.pushKV("staking", staking);
 
     return ret;
 }
@@ -2407,6 +2618,7 @@ static UniValue getmempoolinfo(const JSONRPCRequest& request)
             "  \"maxmempool\": xxxxx,         (numeric) Maximum memory usage for the mempool\n"
             "  \"mempoolminfee\": xxxxx       (numeric) Minimum fee rate in " + CURRENCY_UNIT + "/kB for tx to be accepted. Is the maximum of minrelaytxfee and minimum mempool fee\n"
             "  \"minrelaytxfee\": xxxxx       (numeric) Current minimum relay fee for transactions\n"
+            "  \"staking\": {},              (object) Node-local pending bond/unbond gross output counts, XVG amounts and oldest admission times\n"
             "}\n"
             "\nExamples:\n"
             + HelpExampleCli("getmempoolinfo", "")
@@ -2913,6 +3125,9 @@ static const CRPCCommand commands[] =
     { "blockchain",         "getblockchaininfo",      &getblockchaininfo,      {} },
     { "blockchain",         "getposinfo",             &getposinfo,             {} },
     { "blockchain",         "getposnetworkstats",     &getposnetworkstats,     {} },
+    { "blockchain",         "getposbonds",            &getposbonds,            {"count", "cursor"} },
+    { "blockchain",         "getpospoolinfo",         &getpospoolinfo,         {} },
+    { "blockchain",         "getposutxostats",        &getposutxostats,        {} },
     { "blockchain",         "getbondinfo",            &getbondinfo,            {"txid", "vout"} },
     { "blockchain",         "getchaintxstats",        &getchaintxstats,        {"nblocks", "blockhash"} },
     { "blockchain",         "getblockstats",          &getblockstats,          {"hash_or_height", "stats"} },

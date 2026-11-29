@@ -7,11 +7,14 @@
 #include <chainparams.h>
 #include <coins.h>
 #include <hash.h>
+#include <index/posutxo.h>
 #include <pos/crypto.h>
 #include <pos/vrf.h>
 #include <primitives/block.h>
 #include <test/setup_common.h>
 #include <txdb.h>
+#include <script/pq.h>
+#include <univalue.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -326,6 +329,95 @@ BOOST_AUTO_TEST_CASE(disk_backed_delta_cost_and_recovery_stress)
             << " max_delta_bytes=" << maximum_delta << " delta_bytes_64_blocks=" << total_delta
             << " durable_write_us=" << write_us);
     }
+}
+
+BOOST_AUTO_TEST_CASE(optional_utxo_aggregate_checkpoint_and_rollback)
+{
+    Consensus::Params params = Params().GetConsensus();
+    params.fPoSPostQuantum = true;
+    CCoinsViewDB database(1 << 20, true);
+    CCoinsViewCache parent(&database);
+    const COutPoint legacy(Number(100), 0), pq(Number(101), 0), bond(Number(102), 0), unbond(Number(103), 0);
+    const Coin legacy_coin(CTxOut(5 * COIN, CScript() << OP_TRUE), 10, false, 1);
+    parent.AddCoin(legacy, Coin(legacy_coin), false);
+    parent.AddCoin(pq, Coin(CTxOut(6 * COIN, GetPQScript(Number(10))), 10, false, 1), false);
+    parent.AddCoin(bond, Coin(CTxOut(1000 * COIN, pos::GetBondScript(Bond())), 10, false, 1), false);
+    pos::UnbondData withdrawal;
+    withdrawal.version = 2;
+    withdrawal.pq_withdrawal_key_id = Number(11);
+    withdrawal.unlock_height = 11 + params.nPoSUnbondingBlocks;
+    parent.AddCoin(unbond, Coin(CTxOut(1000 * COIN, pos::GetUnbondScript(withdrawal)), 10, false, 1), false);
+    parent.SetBestBlock(Number(1));
+    BOOST_REQUIRE(parent.Flush());
+    const fs::path path = GetDataDir() / "aggregate-index";
+    {
+        PoSUTXOIndex index(path, params);
+        BOOST_REQUIRE(index.Initialize(parent));
+        const UniValue initial = index.GetInfo(10, Number(1));
+        BOOST_CHECK(!initial["loaded_checkpoint"].get_bool());
+        BOOST_CHECK_EQUAL(initial["balances"]["total"]["amount"].get_real(), 2011.0);
+        BOOST_CHECK_EQUAL(initial["balances"]["pq_payments"]["amount"].get_real(), 6.0);
+        BOOST_CHECK_EQUAL(initial["balances"]["unbonding_locked"]["count"].get_int64(), 1);
+        BOOST_CHECK_EQUAL(index.GetInfo(withdrawal.unlock_height, Number(1))["balances"]["unbonding_unlocked"]["count"].get_int64(), 1);
+    }
+    const COutPoint replacement(Number(104), 0);
+    {
+        PoSUTXOIndex index(path, params);
+        BOOST_REQUIRE(index.Initialize(parent));
+        BOOST_CHECK(index.GetInfo(10, Number(1))["loaded_checkpoint"].get_bool());
+        CCoinsViewCache next(&parent);
+        BOOST_REQUIRE(next.SpendCoin(legacy));
+        next.AddCoin(replacement, Coin(CTxOut(4 * COIN, GetPQScript(Number(12))), 11, false, 1), false);
+        next.SetBestBlock(Number(2));
+        index.Apply(next, parent);
+        BOOST_REQUIRE(next.Flush());
+        BOOST_REQUIRE(parent.Flush());
+        BOOST_CHECK_EQUAL(index.GetInfo(11, Number(2))["balances"]["total"]["amount"].get_real(), 2010.0);
+        // Simulate a crash after durable chainstate, before its aggregate checkpoint.
+    }
+    {
+        PoSUTXOIndex index(path, params);
+        BOOST_REQUIRE(index.Initialize(parent));
+        BOOST_CHECK(!index.GetInfo(11, Number(2))["loaded_checkpoint"].get_bool());
+        CCoinsViewCache rollback(&parent);
+        BOOST_REQUIRE(rollback.SpendCoin(replacement));
+        rollback.AddCoin(legacy, Coin(legacy_coin), false);
+        rollback.SetBestBlock(Number(1));
+        index.Apply(rollback, parent);
+        BOOST_REQUIRE(rollback.Flush());
+        BOOST_REQUIRE(parent.Flush());
+        index.Commit(parent.GetBestBlock());
+        BOOST_CHECK_EQUAL(index.GetInfo(10, Number(1))["balances"]["total"]["amount"].get_real(), 2011.0);
+        BOOST_CHECK(!index.GetInfo(10, Number(2))["available"].get_bool());
+    }
+    {
+        PoSUTXOIndex index(path, params);
+        BOOST_REQUIRE(index.Initialize(parent));
+        BOOST_CHECK(index.GetInfo(10, Number(1))["loaded_checkpoint"].get_bool());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(optional_utxo_aggregate_bucket_cap_fails_closed)
+{
+    const auto& params = Params().GetConsensus();
+    CCoinsViewDB database(1 << 20, true);
+    CCoinsViewCache coins(&database);
+    for (uint32_t i = 1; i <= 2; ++i) {
+        pos::UnbondData unbond;
+        unbond.version = 2;
+        unbond.pq_withdrawal_key_id = Number(i);
+        unbond.unlock_height = params.nPoSUnbondingBlocks + i;
+        coins.AddCoin(COutPoint(Number(i), 0), Coin(CTxOut(1000 * COIN,
+            pos::GetUnbondScript(unbond)), i, false, 1), false);
+    }
+    coins.SetBestBlock(Number(3));
+    BOOST_REQUIRE(coins.Flush());
+    PoSUTXOIndex index(GetDataDir() / "capped-index", params, 1);
+    BOOST_CHECK(!index.Initialize(coins));
+    const UniValue info = index.GetInfo(3, Number(3));
+    BOOST_CHECK(!info["available"].get_bool());
+    BOOST_CHECK(info["balances"].isNull());
+    BOOST_CHECK(coins.GetBestBlock() == Number(3));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

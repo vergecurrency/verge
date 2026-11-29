@@ -150,6 +150,7 @@ BASE_SCRIPTS = [
     'rpc_decodescript.py',
     'rpc_blockchain.py',
     'rpc_pos_info.py',
+    'rpc_pos_observability.py',
     'rpc_deprecated.py',
     'wallet_disable.py',
     'rpc_net.py',
