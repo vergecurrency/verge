@@ -37,7 +37,7 @@ The reference implementation of the Verge blockchain, building the next chapter 
 > [!IMPORTANT]
 > **This is the `regtest` development branch, not a declaration of mainnet activation.** Public testnet and local regtest enable the PQ feature set. Mainnet still uses its existing PoW rules today; its PQ spending and public-eligibility/hybrid-staking flags are not enabled in this branch's mainnet configuration. A production transition requires a coordinated activation release.
 
-| Network | PQ spending / bond rules | PoS transition | Purpose |
+| ![Network][table-network] | ![PQ spending / bond rules][table-bond-rules] | ![PoS transition][table-pos-transition] | ![Purpose][table-purpose] |
 | :-- | :-- | :-- | :-- |
 | **Mainnet** | PQ spending disabled; provisional bond-rule height **14,979,120** | Provisional height **15,000,000** | Existing XVG network; provisional heights are not a launch announcement |
 | **Testnet** | Active from height **1** | Height **5,000** | Public PoW-to-PoS transition and PQ testing |
@@ -57,7 +57,7 @@ The implementation and activation parameters are defined in [chainparams.cpp](sr
   <img src="https://img.shields.io/badge/PQ%20messaging-ML--KEM--768-9D4EDD?style=for-the-badge&amp;labelColor=0D0221" alt="PQ messaging using ML-KEM-768">
 </p>
 
-| Layer | What this branch adds |
+| ![Layer][table-layer] | ![What this branch adds][table-features] |
 | :-- | :-- |
 | **Payments** | Native PQ outputs, ML-DSA-44 spending, PQ receiving and change, and native PQ multisig |
 | **Staking** | Bonded, stake-weighted public eligibility with hybrid Schnorr + ML-DSA-44 block and vote authentication |
@@ -75,7 +75,7 @@ Post-quantum cryptography protects the operations that actually use it. Legacy c
 
 PQ coin addresses use **Bech32m** encoding with network-specific prefixes:
 
-| Network | PQ coin address starts with |
+| ![Network][table-network] | ![PQ coin address starts with][table-pq-prefix] |
 | :-- | :-- |
 | Mainnet | `vergeqx1` |
 | Testnet | `vergeqxtest1` |
@@ -102,7 +102,7 @@ There is no centrally approved validator list. Anyone who satisfies the bond and
 
 The PQ mode uses public, deterministic stake-weighted eligibility instead of an elliptic-curve VRF. This avoids that classical cryptographic dependency, but the resulting producer schedule is publicly predictable. Block authorizations and checkpoint votes require both Schnorr and ML-DSA-44 signatures.
 
-| Parameter | Current testnet / regtest setting |
+| ![Parameter][table-parameter] | ![Current testnet / regtest setting][table-setting] |
 | :-- | :-- |
 | Minimum bond | **1,000 XVG** |
 | Bond maturity | **720 blocks** |
@@ -117,7 +117,7 @@ The PQ mode uses public, deterministic stake-weighted eligibility instead of an 
 
 **Manual control:** `createbond` creates and broadcasts a bond even while automatic staking is disabled. It is not a queued transaction waiting for the staking toggle.
 
-| RPC | Purpose |
+| ![RPC][table-rpc] | ![Purpose][table-purpose] |
 | :-- | :-- |
 | `getposinfo` | Network stake, snapshots, slot occupancy, peers, justification, and finality |
 | `getstakinginfo` | This wallet's staking policy, owned bonds, and eligible value |
@@ -139,7 +139,7 @@ QXchat1...
 
 The send dialog has **one recipient field for the complete chatkey**. It contains the public identity and network information needed to derive the routing address; users do not need to split it into an address and a public key. A messaging chatkey is distinct from a `vergeqx1` PQ coin address.
 
-| Protection | Implementation |
+| ![Protection][table-protection] | ![Implementation][table-implementation] |
 | :-- | :-- |
 | Key establishment | **ML-KEM-768 + ephemeral secp256k1 ECDH** |
 | Message encryption | **HKDF-SHA256 + AES-256-GCM** |
@@ -187,7 +187,7 @@ The values in capitals and the backup path are placeholders. See the [RPC refere
 
 **Download only from the [official releases](https://github.com/vergecurrency/verge/releases) or [official website](https://vergecurrency.com).** Use the release and network intended for your deployment; a development branch is not a substitute for the current mainnet release.
 
-| Program | Role |
+| ![Program][table-program] | ![Role][table-role] |
 | :-- | :-- |
 | `verge-qt` | Desktop wallet, balances, receiving, migration, staking, messaging, and RPC console |
 | `verged` | Headless full node for operators and services |
@@ -212,7 +212,7 @@ On macOS, install the application from its DMG into Applications before launchin
 
 Testnet uses a separate `testnet3` data directory. Regtest uses `regtest`. Use a dedicated `-datadir` when running separate instances; do not open one wallet or data directory in multiple processes. Testnet coins have no mainnet value.
 
-| Network | Default P2P | Default RPC |
+| ![Network][table-network] | ![Default P2P][table-p2p] | ![Default RPC][table-rpc-port] |
 | :-- | --: | --: |
 | Mainnet | `21102` | `20102` |
 | Testnet | `21104` | `20104` |
@@ -224,7 +224,7 @@ Local RPC clients use cookie authentication. For remote access, use [`rpcauth`](
 
 The main node uses **Autotools + Make**. Use the platform instructions and CI recipes for the selected architecture; there is no top-level CMake build for Verge Core.
 
-| Build target in CI | Architecture | Instructions |
+| ![Build target in CI][table-build-target] | ![Architecture][table-architecture] | ![Instructions][table-instructions] |
 | :-- | :-- | :-- |
 | Ubuntu 24.04 / 26.04 | x86_64 | [Unix](doc/build-unix.md) |
 | Raspberry Pi / Ubuntu ARM | aarch64 | [ARM64](doc/build-pi-aarch64.md) |
@@ -282,7 +282,7 @@ For the detailed historical subsidy schedule, see [GetBlockSubsidy](src/validati
 
 ## Documentation And Infrastructure
 
-| Resource | Link |
+| ![Resource][table-resource] | ![Link][table-link] |
 | :-- | :-- |
 | PoS / PQ protocol | [Consensus draft](doc/pos-consensus-draft.md) |
 | Node and wallet commands | [RPC reference](RPC.md) |
@@ -312,7 +312,7 @@ Verge is community-driven and open source. Read the [contribution guide](CONTRIB
 
 Donations support the open-source development effort:
 
-| Network | Donation address |
+| ![Network][table-network] | ![Donation address][table-donation] |
 | :-- | :-- |
 | Verge / XVG | `DDd1pVWr8PPAw1z7DRwoUW6maWh5SsnCcp` |
 | Bitcoin / BTC | `142r3vCAH3AzABiQjFPmcrSCp6TDzEDuB1` |
@@ -325,3 +325,27 @@ Thanks to Sunerok, CryptoRekt, MKinney, BearSylla, Hypermist, Pallas1, FuzzBawls
 <a href="LICENSE">MIT License</a> &nbsp;&middot;&nbsp; <a href="https://github.com/vergecurrency/verge/graphs/contributors">Contributors</a> &nbsp;&middot;&nbsp; <a href="https://github.com/orgs/vergecurrency/repositories">Explore the ecosystem</a></p>
 
 <p align="center"><img src="https://raw.githubusercontent.com/vergecurrency/.github/main/profile/assets/footer.svg" alt="Independent, decentralized, and open source since 2014" width="100%"></p>
+
+<!-- Retrowave table headers; table contents remain native Markdown. -->
+[table-network]: https://img.shields.io/badge/NETWORK-007F8B?style=flat-square
+[table-bond-rules]: https://img.shields.io/badge/PQ%20SPENDING%20%2F%20BOND%20RULES-7B2CBF?style=flat-square
+[table-pos-transition]: https://img.shields.io/badge/POS%20TRANSITION-B51756?style=flat-square
+[table-purpose]: https://img.shields.io/badge/PURPOSE-0D0221?style=flat-square
+[table-layer]: https://img.shields.io/badge/LAYER-B51756?style=flat-square
+[table-features]: https://img.shields.io/badge/WHAT%20THIS%20BRANCH%20ADDS-007F8B?style=flat-square
+[table-pq-prefix]: https://img.shields.io/badge/PQ%20COIN%20ADDRESS%20STARTS%20WITH-7B2CBF?style=flat-square
+[table-parameter]: https://img.shields.io/badge/PARAMETER-B51756?style=flat-square
+[table-setting]: https://img.shields.io/badge/CURRENT%20TESTNET%20%2F%20REGTEST%20SETTING-007F8B?style=flat-square
+[table-rpc]: https://img.shields.io/badge/RPC-7B2CBF?style=flat-square
+[table-protection]: https://img.shields.io/badge/PROTECTION-B51756?style=flat-square
+[table-implementation]: https://img.shields.io/badge/IMPLEMENTATION-007F8B?style=flat-square
+[table-program]: https://img.shields.io/badge/PROGRAM-7B2CBF?style=flat-square
+[table-role]: https://img.shields.io/badge/ROLE-007F8B?style=flat-square
+[table-p2p]: https://img.shields.io/badge/DEFAULT%20P2P-7B2CBF?style=flat-square
+[table-rpc-port]: https://img.shields.io/badge/DEFAULT%20RPC-B51756?style=flat-square
+[table-build-target]: https://img.shields.io/badge/BUILD%20TARGET%20IN%20CI-B51756?style=flat-square
+[table-architecture]: https://img.shields.io/badge/ARCHITECTURE-7B2CBF?style=flat-square
+[table-instructions]: https://img.shields.io/badge/INSTRUCTIONS-007F8B?style=flat-square
+[table-resource]: https://img.shields.io/badge/RESOURCE-7B2CBF?style=flat-square
+[table-link]: https://img.shields.io/badge/LINK-007F8B?style=flat-square
+[table-donation]: https://img.shields.io/badge/DONATION%20ADDRESS-B51756?style=flat-square
