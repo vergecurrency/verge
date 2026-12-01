@@ -39,7 +39,7 @@ The reference implementation of the Verge blockchain, building the next chapter 
 
 | ![Network][table-network] | ![PQ spending / bond rules][table-bond-rules] | ![PoS transition][table-pos-transition] | ![Purpose][table-purpose] |
 | :-- | :-- | :-- | :-- |
-| **Mainnet** | PQ spending disabled; provisional bond-rule height **14,979,120** | Provisional height **15,000,000** | Existing XVG network; provisional heights are not a launch announcement |
+| **Mainnet** | PQ spending disabled; bond-rule height **9,759,120** | Height **9,780,000** | Mainnet PoW-to-PoS schedule; PQ modes still disabled |
 | **Testnet** | Active from height **1** | Height **5,000** | Public PoW-to-PoS transition and PQ testing |
 | **Regtest** | Active from height **1** | Explicitly configured with `-posactivationheight` | Isolated development and functional tests |
 

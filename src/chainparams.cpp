@@ -95,8 +95,8 @@ consensus.STEALTH_TX_SWITCH_BLOCK = 1824150;
 consensus.FlexibleMiningAlgorithms = 2042000;
 consensus.CLOCK_DRIFT_FORK = 2218500;
 consensus.nPoSNetworkId = 1;
-// Provisional configuration; a production activation height is not approved yet.
-consensus.nPoSActivationHeight = 15000000;
+// Mainnet activation height for the PoW-to-PoS transition.
+consensus.nPoSActivationHeight = 9780000;
 consensus.nPoSMinStake = 1000 * COIN;
 consensus.nPoSStakeMaturity = 720;
 consensus.nPoSSlotSeconds = 30;

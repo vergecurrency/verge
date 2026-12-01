@@ -2,7 +2,7 @@
 
 # Verge PoS-Only Consensus Draft
 
-Status: Public testnet validation on the `regtest` branch. This document defines the PoS consensus rules intended for mainnet activation after successful testnet validation, independent review, release-readiness approval, and confirmation of the production activation height.
+Status: Public testnet validation on the `regtest` branch. Mainnet PoS activation is scheduled at height 9,780,000. This document defines the consensus rules intended for production deployment after successful testnet validation, independent review, and release-readiness approval.
 
 ## Scope
 
@@ -29,8 +29,8 @@ This transition does not mint new XVG. A valid PoS block may claim at most the t
 | Unbonding lock | 20,160 accepted blocks |
 | Initial epoch seed | Tagged hash of network ID, activation height, genesis hash, and post-snapshot PoW entropy |
 | Post-activation PoW fallback | None |
-| Mainnet activation height | 15,000,000 (provisional, not approved for release) |
-| Mainnet bond-rules height | Derived from activation minus unbonding and stake maturity; currently 14,979,120 |
+| Mainnet activation height | 9,780,000 |
+| Mainnet bond-rules height | Derived from activation minus unbonding and stake maturity; 9,759,120 |
 | Testnet activation height | 5,000 |
 | Testnet pre-activation PoW subsidy | 500,000 test XVG per block |
 | Testnet bond-rules height | 1 |
@@ -47,14 +47,18 @@ consensus only at and after the bond-rules height, which provides a deliberate
 upgrade boundary instead of changing the meaning of scripts for legacy miners
 immediately. Public testnet activates bond rules at
 height 1 and PoS at height 5,000. Mainnet schedules bond rules at height
-14,979,120 and PoS at height 15,000,000 in the current configuration. The owner
-will choose a different production activation height after testing, targeting
-2027; no replacement height is approved yet. These provisional values are real
-consensus settings, not a disabled mainnet deployment. Do not ship this branch
-as the mainnet activation release until the chosen height and release gates are
-approved. The mainnet bond-rules height is derived from the activation height
+9,759,120 and PoS at height 9,780,000. These are real consensus settings, not a
+disabled mainnet deployment. Do not ship this branch as the mainnet activation
+release until the release gates are approved. Selecting the height does not
+enable the mainnet PQ or public-eligibility flags. The mainnet bond-rules height
+is derived from the activation height
 minus the configured unbonding window and stake maturity, so changing the
 activation constant keeps the pre-bonding window aligned.
+
+On mainnet, the initial stake snapshot is recorded at height 9,779,760. A bond
+must be created by height 9,779,280 to satisfy stake maturity at activation and
+must remain unspent through the snapshot. Block 9,779,999 is the last valid
+PoW block; block 9,780,000 must be produced by an eligible PoS bond.
 
 On testnet, the initial stake snapshot is recorded at height 4,760. A bond
 must be created by height 4,280 to satisfy stake maturity at activation and
@@ -77,7 +81,7 @@ Regtest activation is disabled by default and requires `-posactivationheight=<he
 
 The same PoS implementation serves regtest, public testnet, and mainnet. Network parameters select activation heights, slot duration, maturity, minimum stake, checkpoint intervals and eligibility/authentication modes; consensus behavior must follow these reviewed parameters rather than special-cased network names.
 
-Regtest may expose deterministic test controls and an activation-height override, but those controls must be unavailable on public networks. Promotion follows regtest to public testnet to mainnet by changing reviewed network parameters, not by copying or rewriting the implementation. Mainnet release approval and the final activation height remain subject to the release gates below; the currently configured height is not a disabled deployment.
+Regtest may expose deterministic test controls and an activation-height override, but those controls must be unavailable on public networks. Promotion follows regtest to public testnet to mainnet by changing reviewed network parameters, not by copying or rewriting the implementation. Mainnet release approval remains subject to the release gates below; the selected activation height is not a disabled deployment.
 
 Database records, block serialization, wallet staking records, RPC schemas, and P2P messages must be forward-compatible across those environments so testnet exercises the actual production format. A node must log the configured activation height and reject ambiguous or conflicting activation settings at startup.
 
@@ -200,7 +204,9 @@ release's chain parameters; signatures are intentionally invalid on a network
 or activation schedule other than the one to which they commit.
 
 The fixed transaction signature-hash vector in
-`src/test/pos_crypto_tests.cpp` uses these inputs:
+`src/test/pos_crypto_tests.cpp` uses these inputs. Its synthetic activation
+height of 15,000,000 is fixed independently of the mainnet activation schedule
+so that this published cryptographic vector remains stable:
 
 | Parameter | Value |
 | --- | --- |
@@ -455,8 +461,8 @@ epoch randomness with network-selected eligibility:
    winner per slot using the authenticated snapshot and epoch seed. Testnet
    and regtest use this mode; it has no elliptic-curve VRF dependency.
 2. Classical eligibility uses RFC 9381 `ECVRF-P256-SHA256-SSWU` with a separate
-   delegated VRF key and verifiable private slot proofs. The provisional
-   mainnet configuration still selects this mode.
+   delegated VRF key and verifiable private slot proofs. The mainnet
+   configuration still selects this mode.
 3. Snapshots are fixed two epochs before use and committed by a canonical root,
    preventing stake movement after learning the target epoch's randomness.
 4. Each later seed commits to the previous seed, next epoch, delayed snapshot
@@ -524,7 +530,7 @@ PQ spending and version-2 bond creation activate at their height-1 bond-rules
 boundary. At PoS activation, these networks require public eligibility and
 hybrid Schnorr/ML-DSA-44 authentication for producers, votes and evidence.
 
-Mainnet currently enables neither flag. Its provisional PoS activation height
+Mainnet currently enables neither flag. Its selected PoS activation height
 does not by itself enable PQ rules: production deployment must explicitly
 schedule these modes and their registration window. This specification is not
 an independent audit or a mainnet-readiness certification.

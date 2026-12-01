@@ -24,6 +24,8 @@ BOOST_AUTO_TEST_CASE(network_activation_and_prebonding_parameters)
     const auto main = CreateChainParams(CBaseChainParams::MAIN);
     const auto test = CreateChainParams(CBaseChainParams::TESTNET);
     const auto& params = main->GetConsensus();
+    BOOST_CHECK_EQUAL(params.nPoSActivationHeight, 9780000);
+    BOOST_CHECK_EQUAL(params.nPoSBondRulesHeight, 9759120);
     BOOST_CHECK_EQUAL(params.nPoSBondRulesHeight,
                       params.nPoSActivationHeight - params.nPoSUnbondingBlocks - params.nPoSStakeMaturity);
     BOOST_CHECK_EQUAL(test->GetConsensus().nPoSActivationHeight, 5000);
@@ -32,6 +34,23 @@ BOOST_AUTO_TEST_CASE(network_activation_and_prebonding_parameters)
     BOOST_CHECK_EQUAL(test->MessageStart()[1], 0x7a);
     BOOST_CHECK_EQUAL(test->MessageStart()[2], 0x5a);
     BOOST_CHECK_EQUAL(test->MessageStart()[3], 0x6e);
+}
+
+BOOST_AUTO_TEST_CASE(mainnet_activation_boundaries)
+{
+    const auto main = CreateChainParams(CBaseChainParams::MAIN);
+    const auto& params = main->GetConsensus();
+    BOOST_CHECK(!params.ArePoSBondRulesActive(9759119));
+    BOOST_CHECK(params.ArePoSBondRulesActive(9759120));
+    BOOST_CHECK(!params.IsPoSActive(9779999));
+    BOOST_CHECK(params.IsPoSActive(9780000));
+    BOOST_CHECK(params.IsPoSActive(9780001));
+    BOOST_CHECK_EQUAL(pos::GetInitialStakeSnapshotHeight(params), 9779760);
+    BOOST_CHECK_EQUAL(params.nPoSActivationHeight - params.nPoSStakeMaturity, 9779280);
+    BOOST_CHECK_EQUAL(GetMaxBlockWeight(params.IsPoSActive(9779999)), 4000000U);
+    BOOST_CHECK_EQUAL(GetMaxBlockWeight(params.IsPoSActive(9780000)), 32000000U);
+    BOOST_CHECK_EQUAL(GetBlockSubsidy(9779999, params), 0);
+    BOOST_CHECK_EQUAL(GetBlockSubsidy(9780000, params), 0);
 }
 
 BOOST_AUTO_TEST_CASE(public_testnet_bootstrap_subsidy_is_network_scoped)

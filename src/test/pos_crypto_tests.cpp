@@ -112,6 +112,7 @@ BOOST_AUTO_TEST_CASE(transaction_replay_protection)
         COutPoint(uint256S("01"), 0), CScript(), CTxIn::SEQUENCE_FINAL);
     spend.vout.emplace_back(amount - CENT, CScript() << OP_TRUE);
 
+    // Keep the fixed hash vector independent of the configured activation height.
     const ReplayProtectionContext mainnet_context(1, 15000000);
     const ReplayProtectionContext testnet_context(2, 3500);
     const unsigned int legacy_flags = STANDARD_SCRIPT_VERIFY_FLAGS;

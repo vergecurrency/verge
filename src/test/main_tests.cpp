@@ -119,7 +119,7 @@ BOOST_AUTO_TEST_CASE(pos_consensus_parameters)
     BOOST_CHECK_EQUAL(mainParams->GetConsensus().nPoSNetworkId, 1U);
     BOOST_CHECK_EQUAL(testParams->GetConsensus().nPoSNetworkId, 2U);
     BOOST_CHECK_EQUAL(regtestParams->GetConsensus().nPoSNetworkId, 3U);
-    BOOST_CHECK_EQUAL(mainParams->GetConsensus().nPoSActivationHeight, 15000000);
+    BOOST_CHECK_EQUAL(mainParams->GetConsensus().nPoSActivationHeight, 9780000);
     BOOST_CHECK_EQUAL(testParams->GetConsensus().nPoSActivationHeight, 5000);
     BOOST_CHECK_EQUAL(regtestParams->GetConsensus().nPoSActivationHeight, std::numeric_limits<int>::max());
     BOOST_CHECK_EQUAL(testParams->MessageStart()[0], 0xd6);
@@ -144,7 +144,7 @@ BOOST_AUTO_TEST_CASE(pos_consensus_parameters)
 
     const Consensus::Params& pos = mainParams->GetConsensus();
     BOOST_CHECK_EQUAL(pos.nPoSMinStake, 1000 * COIN);
-    BOOST_CHECK_EQUAL(pos.nPoSBondRulesHeight, 14979120);
+    BOOST_CHECK_EQUAL(pos.nPoSBondRulesHeight, 9759120);
     BOOST_CHECK_EQUAL(pos.nPoSStakeMaturity, 720U);
     BOOST_CHECK_EQUAL(pos.nPoSSlotSeconds, 30U);
     BOOST_CHECK_EQUAL(pos.nPoSEpochSlots, 120U);
@@ -157,11 +157,11 @@ BOOST_AUTO_TEST_CASE(pos_consensus_parameters)
                           static_cast<int>(pos.nPoSStakeMaturity) -
                           pos.nPoSBondRulesHeight,
                       20160);
-    BOOST_CHECK(!pos.IsPoSActive(14999999));
-    BOOST_CHECK(pos.IsPoSActive(15000000));
+    BOOST_CHECK(!pos.IsPoSActive(9779999));
+    BOOST_CHECK(pos.IsPoSActive(9780000));
     const Consensus::Params& test_pos = testParams->GetConsensus();
-    BOOST_CHECK(!test_pos.IsPoSActive(2999));
-    BOOST_CHECK(test_pos.IsPoSActive(3000));
+    BOOST_CHECK(!test_pos.IsPoSActive(4999));
+    BOOST_CHECK(test_pos.IsPoSActive(5000));
 }
 static bool ReturnFalse() { return false; }
 static bool ReturnTrue() { return true; }
