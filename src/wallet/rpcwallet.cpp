@@ -23,7 +23,6 @@
 #include <pos/crypto.h>
 #include <pos/pqcrypto.h>
 #include <pos/stake.h>
-#include <pos/vrf.h>
 #include <pos/validation.h>
 #include <primitives/block.h>
 #include <rpc/mining.h>
@@ -3177,8 +3176,7 @@ static UniValue getwalletinfo(const JSONRPCRequest& request)
     obj.pushKV("keypoolsize", (int64_t)kpExternalSize);
     obj.pushKV("pq_internal_keypool_size", static_cast<int64_t>(pwallet->GetPQKeyPoolSize()));
     obj.pushKV("pq_backed_up_internal_keys", static_cast<int64_t>(pwallet->GetPQKeyPoolSize(true)));
-    obj.pushKV("pq_backup_required", (pwallet->HasPQKeys() ||
-        Params().GetConsensus().fPoSPostQuantum) && pwallet->GetPQKeyPoolSize(true) == 0);
+    obj.pushKV("pq_backup_required", pwallet->GetPQKeyPoolSize(true) == 0);
     CKeyID seed_id = pwallet->GetHDChain().seed_id;
     if (!seed_id.IsNull() && pwallet->CanSupportFeature(FEATURE_HD_SPLIT)) {
         obj.pushKV("keypoolsize_hd_internal",   (int64_t)(pwallet->GetKeyPoolSize() - kpExternalSize));
@@ -4895,19 +4893,6 @@ extern UniValue removeprunedfunds(const JSONRPCRequest& request);
 extern UniValue importmulti(const JSONRPCRequest& request);
 extern UniValue rescanblockchain(const JSONRPCRequest& request);
 
-static CKeyID ParseStakingDestination(const UniValue& value,
-                                      const char* argument)
-{
-    const CTxDestination destination = DecodeDestination(value.get_str());
-    if (!IsValidDestination(destination) ||
-        destination.type() != typeid(CKeyID)) {
-        throw JSONRPCError(
-            RPC_INVALID_ADDRESS_OR_KEY,
-            strprintf("%s must be a legacy key-hash address", argument));
-    }
-    return boost::get<CKeyID>(destination);
-}
-
 static UniValue getnewpqaddress(const JSONRPCRequest& request)
 {
     const auto wallet = GetWalletForJSONRPCRequest(request);
@@ -4990,38 +4975,14 @@ static UniValue createbond(const JSONRPCRequest& request)
                            "Failed to retrieve delegated staking key");
     }
 
-    auto owner_key = [&](size_t parameter, const char* label) {
-        if (request.params.size() > parameter &&
-            !request.params[parameter].isNull()) {
-            const CKeyID key_id = ParseStakingDestination(
-                request.params[parameter], label);
-            if (!pwallet->HaveKey(key_id)) {
-                throw JSONRPCError(
-                    RPC_WALLET_ERROR,
-                    strprintf("%s must be controlled by this wallet", label));
-            }
-            return key_id;
-        }
-        const CPubKey key = pwallet->GenerateNewKey(batch);
-        const CTxDestination destination = GetDestinationForKey(
-            key, OutputType::LEGACY);
-        pwallet->SetAddressBook(destination, label, "receive");
-        return key.GetID();
-    };
-
     pos::BondData bond;
-    unsigned char vrf_secret[32]{};
-    const bool keys_ok =
-        pos::GetSchnorrPublicKey(staking_key.begin(),
-                                 bond.signing_public_key) &&
-        (params.fPoSPostQuantum || pos::DeriveVrfKey(staking_key.begin(), vrf_secret, bond.vrf_public_key));
-    memory_cleanse(vrf_secret, sizeof(vrf_secret));
+    const bool keys_ok = pos::GetSchnorrPublicKey(staking_key.begin(), bond.signing_public_key);
     if (!keys_ok) {
         throw JSONRPCError(RPC_WALLET_ERROR,
                            "Failed to derive delegated staking credentials");
     }
     CReserveKey pq_signing(pwallet), pq_reward(pwallet), pq_withdrawal(pwallet);
-    if (params.fPoSPostQuantum) {
+    {
         bond.version = 2;
         if (!pq_signing.GetReservedPQKey(bond.pq_signing_key_id)) {
             throw JSONRPCError(RPC_WALLET_ERROR, "PQ internal key pool needs a backup: unlock the wallet and save a new complete wallet backup before bonding");
@@ -5039,9 +5000,6 @@ static UniValue createbond(const JSONRPCRequest& request)
         };
         bond.pq_reward_key_id = owner_pq(1, "staking rewards", pq_reward);
         bond.pq_withdrawal_key_id = owner_pq(2, "staking withdrawal", pq_withdrawal);
-    } else {
-        bond.reward_key_id = owner_key(1, "staking rewards");
-        bond.withdrawal_key_id = owner_key(2, "staking withdrawal");
     }
     if (!pos::IsValid(bond)) {
         throw JSONRPCError(RPC_WALLET_ERROR, "Generated invalid bond data");
@@ -5086,9 +5044,9 @@ static UniValue createbond(const JSONRPCRequest& request)
     }
     result.pushKV("amount", ValueFromAmount(amount));
     result.pushKV("reward_address",
-                  EncodeDestination(bond.version == 2 ? CTxDestination(PQKeyHash(bond.pq_reward_key_id)) : CTxDestination(CKeyID(bond.reward_key_id))));
+                  EncodeDestination(PQKeyHash(bond.pq_reward_key_id)));
     result.pushKV("withdrawal_address",
-                  EncodeDestination(bond.version == 2 ? CTxDestination(PQKeyHash(bond.pq_withdrawal_key_id)) : CTxDestination(CKeyID(bond.withdrawal_key_id))));
+                  EncodeDestination(PQKeyHash(bond.pq_withdrawal_key_id)));
     return result;
 }
 

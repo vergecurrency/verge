@@ -521,6 +521,12 @@ bool CWallet::HasPQKeys() const
     return !mapPQKeys.empty() || !mapCryptedPQKeys.empty() || !mapPQMultisigPolicies.empty();
 }
 
+bool CWallet::HasSmsgPQData() const
+{
+    LOCK(cs_wallet);
+    return !m_smsg_pq_keys.empty() || !m_smsg_pq_contacts.empty();
+}
+
 bool CWallet::GenerateSmsgPQKey(const CKeyID& address)
 {
     LOCK(cs_wallet);
@@ -5794,8 +5800,7 @@ void CWallet::postInitProcess()
 bool CWallet::BackupWallet(const std::string& strDest)
 {
     LOCK(cs_wallet);
-    if ((HasPQKeys() || Params().GetConsensus().fPoSPostQuantum) &&
-        !IsLocked() && !TopUpPQKeyPool()) return false;
+    if (!IsLocked() && !TopUpPQKeyPool()) return false;
     if (!database->Backup(strDest)) return false;
     if (m_pq_internal_pool.empty()) return true;
     // Only keys already present in the successful full backup become eligible.

@@ -1686,9 +1686,8 @@ static UniValue getposinfo(const JSONRPCRequest& request)
     result.pushKV("bond_maturity", static_cast<uint64_t>(params.nPoSStakeMaturity));
     result.pushKV("unbonding_blocks", static_cast<uint64_t>(params.nPoSUnbondingBlocks));
     result.pushKV("slot_seconds", static_cast<uint64_t>(params.nPoSSlotSeconds));
-    result.pushKV("eligibility_scheme", params.fPoSPublicEligibility
-        ? "public-stake-weighted-v1" : "p256-vrf");
-    result.pushKV("authentication_scheme", params.fPoSPostQuantum ? "schnorr-mldsa44-v2" : "schnorr-v1");
+    result.pushKV("eligibility_scheme", "public-stake-weighted-v1");
+    result.pushKV("authentication_scheme", "schnorr-mldsa44-v2");
     result.pushKV("pq_spending_active", params.ArePQRulesActive(current_height + 1));
     result.pushKV("epoch_slots", static_cast<uint64_t>(params.nPoSEpochSlots));
     result.pushKV("snapshot_delay_epochs",
@@ -1980,8 +1979,8 @@ static UniValue BuildPoSNetworkStats(const CBlockIndex* tip, const pos::State& s
     result.pushKV("next_block_proof", next_pos ? "pos" : "pow");
     result.pushKV("bond_rules_active", params.ArePoSBondRulesActive(tip->nHeight + 1));
     result.pushKV("pq_spending_active", params.ArePQRulesActive(tip->nHeight + 1));
-    result.pushKV("eligibility_scheme", params.fPoSPublicEligibility ? "public-stake-weighted-v1" : "p256-vrf");
-    result.pushKV("authentication_scheme", params.fPoSPostQuantum ? "schnorr-mldsa44-v2" : "schnorr-v1");
+    result.pushKV("eligibility_scheme", "public-stake-weighted-v1");
+    result.pushKV("authentication_scheme", "schnorr-mldsa44-v2");
 
     UniValue rules(UniValue::VOBJ);
     rules.pushKV("activation_height", params.nPoSActivationHeight);
@@ -1995,7 +1994,7 @@ static UniValue BuildPoSNetworkStats(const CBlockIndex* tip, const pos::State& s
     rules.pushKV("next_block_max_weight", static_cast<uint64_t>(GetMaxBlockWeight(next_pos)));
     rules.pushKV("next_block_max_bytes", static_cast<uint64_t>(GetMaxBlockWeight(next_pos) / WITNESS_SCALE_FACTOR));
     rules.pushKV("max_votes_per_pos_block", static_cast<uint64_t>(pos::MaximumVotesForVersion(
-        params.fPoSPostQuantum ? pos::HYBRID_POS_OBJECT_VERSION : pos::POS_OBJECT_VERSION)));
+        pos::HYBRID_POS_OBJECT_VERSION)));
     rules.pushKV("max_evidence_per_pos_block", static_cast<uint64_t>(pos::MAX_EVIDENCE_PER_BLOCK));
     result.pushKV("rules", rules);
 

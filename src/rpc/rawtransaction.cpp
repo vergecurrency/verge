@@ -886,7 +886,7 @@ UniValue SignTransaction(CMutableTransaction& mtx, const UniValue& prevTxsUnival
     bool fHashSingle = ((nHashType &
         ~(SIGHASH_ANYONECANPAY | SIGHASH_POS_FORKID)) == SIGHASH_SINGLE);
     const unsigned int script_flags = STANDARD_SCRIPT_VERIFY_FLAGS |
-        ((Params().GetConsensus().fPoSPostQuantum && replay_context.network_id != 0) ? SCRIPT_VERIFY_PQ : 0) |
+        ((replay_context.network_id != 0) ? SCRIPT_VERIFY_PQ : 0) |
         (replay_context.IsEnabled()
              ? SCRIPT_VERIFY_POS_REPLAY_PROTECTION
              : SCRIPT_VERIFY_NONE);

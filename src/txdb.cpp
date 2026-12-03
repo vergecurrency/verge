@@ -259,6 +259,13 @@ bool CBlockTreeDB::ReadPoSState(pos::State& state)
     return pos::StateStorage::Read(*this, state);
 }
 
+bool CBlockTreeDB::UpgradePreActivationPoSState(const uint256& verified_tip,
+    int32_t verified_height, const Consensus::Params& params)
+{
+    return pos::StateStorage::UpgradePreActivation(*this, verified_tip,
+                                                 verified_height, params);
+}
+
 bool CBlockTreeDB::WritePoSUndo(const uint256& block_hash,
                                 const pos::StateUndo& undo)
 {
@@ -282,7 +289,6 @@ bool CBlockTreeDB::WritePoSStateTransition(const pos::State& state,
                                            bool save_undo)
 try {
     if (state.BestBlock() != block_hash || undo.previous_best_block == block_hash) return false;
-    const bool migrating = Exists(pos::LEGACY_STATE_DB_KEY);
     CDBBatch batch(*this);
     pos::StateChanges changes;
     changes.AddUndo(undo);
@@ -293,12 +299,7 @@ try {
              block_hash.ToString(), batch.SizeEstimate(), save_undo);
     // Before the bootstrap snapshot the state can be reconstructed from UTXOs.
     // After it, retain the existing durable state/undo commit ordering.
-    const bool written = WriteBatch(batch, save_undo);
-    if (written && migrating) {
-        LogPrintf("Migrated PoS state to record database version %u at %s\n",
-                  pos::STATE_DB_VERSION, block_hash.ToString());
-    }
-    return written;
+    return WriteBatch(batch, save_undo);
 } catch (const dbwrapper_error& e) {
     return error("WritePoSStateTransition: %s", e.what());
 }

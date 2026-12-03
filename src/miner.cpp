@@ -276,9 +276,10 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewPoSBlock(
     pblock->posExtension.votes = votes;
     pblock->posExtension.block_evidence = block_evidence;
     pblock->posExtension.vote_evidence = vote_evidence;
-    if (consensus.fPoSPostQuantum) {
+    {
         auto& authorization = pblock->posExtension.authorization;
-        if (bond.data.version != 2 || pq_key == nullptr ||
+        if (bond.data.version != pos::HYBRID_POS_OBJECT_VERSION ||
+            proof.version != pos::PUBLIC_STAKE_PROOF_VERSION || pq_key == nullptr ||
             !pq_key->GetPublicKey(authorization.pq_public_key) ||
             pos::experimental::GetMLDSA44KeyId(authorization.pq_public_key) != bond.data.pq_signing_key_id) return nullptr;
         pblock->posExtension.version = 2;
@@ -293,7 +294,7 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewPoSBlock(
     reward.vin[0].prevout.SetNull();
     reward.vin[0].scriptSig = CScript() << nHeight << OP_0;
     reward.vout.emplace_back(
-        nFees, GetScriptForDestination(bond.data.version == 2 ? CTxDestination(PQKeyHash(bond.data.pq_reward_key_id)) : CTxDestination(CKeyID(bond.data.reward_key_id))));
+        nFees, GetScriptForDestination(PQKeyHash(bond.data.pq_reward_key_id)));
     reward.vout.emplace_back(
         0, pos::GetBlockCommitmentScript(
                pos::GetBlockCommitment(pblock->posExtension)));
@@ -335,21 +336,15 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewPoSBlock(
     unsigned char auxiliary[32];
     GetRandBytes(auxiliary, sizeof(auxiliary));
     unsigned char signing_public_key[pos::SCHNORR_PUBLIC_KEY_SIZE];
-    bool signed_block;
-    if (consensus.fPoSPostQuantum) {
-        pos::experimental::HybridPublicKey key;
-        pos::experimental::HybridSignature signature;
-        signed_block = pos::experimental::SignHybrid(signing_secret, auxiliary, *pq_key,
-            consensus.nPoSNetworkId, pos::experimental::HybridPurpose::BLOCK,
-            pos::GetBlockSigningHash(authorization), key, signature);
-        std::copy(key.schnorr.begin(), key.schnorr.end(), signing_public_key);
-        std::copy(signature.schnorr.begin(), signature.schnorr.end(), authorization.signature);
-        authorization.pq_public_key = std::move(key.mldsa);
-        authorization.pq_signature = std::move(signature.mldsa);
-    } else {
-        signed_block = pos::SignSchnorr(signing_secret, pos::GetBlockSigningHash(authorization), auxiliary,
-            authorization.signature, signing_public_key);
-    }
+    pos::experimental::HybridPublicKey key;
+    pos::experimental::HybridSignature signature;
+    const bool signed_block = pos::experimental::SignHybrid(signing_secret, auxiliary, *pq_key,
+        consensus.nPoSNetworkId, pos::experimental::HybridPurpose::BLOCK,
+        pos::GetBlockSigningHash(authorization), key, signature);
+    std::copy(key.schnorr.begin(), key.schnorr.end(), signing_public_key);
+    std::copy(signature.schnorr.begin(), signature.schnorr.end(), authorization.signature);
+    authorization.pq_public_key = std::move(key.mldsa);
+    authorization.pq_signature = std::move(signature.mldsa);
     memory_cleanse(auxiliary, sizeof(auxiliary));
     if (!signed_block ||
         !std::equal(signing_public_key,

@@ -99,6 +99,8 @@ public:
     bool ReadFlag(const std::string &name, bool &fValue);
     bool WritePoSState(const pos::State& state);
     bool ReadPoSState(pos::State& state);
+    bool UpgradePreActivationPoSState(const uint256& verified_tip,
+        int32_t verified_height, const Consensus::Params& params);
     bool WritePoSUndo(const uint256& block_hash, const pos::StateUndo& undo);
     bool ReadPoSUndo(const uint256& block_hash, pos::StateUndo& undo);
     bool ErasePoSUndo(const uint256& block_hash);

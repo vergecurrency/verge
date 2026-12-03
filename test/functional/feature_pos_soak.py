@@ -24,6 +24,8 @@ class PoSSoakTest(VergeTestFramework):
         parser.add_argument("--duration", type=int, default=0,
                             help="Minimum steady-state wall-clock seconds, in addition to --rounds")
         parser.add_argument("--bonds-per-node", type=int, default=16)
+        parser.add_argument("--large-wallet-bonds", type=int, default=0,
+                            help="Run isolated checkpoint-coverage regression with 600-1000 bonds")
         parser.add_argument("--soak-seed", type=int, default=20261104)
 
     def set_test_params(self):
@@ -31,7 +33,15 @@ class PoSSoakTest(VergeTestFramework):
         self.setup_clean_chain = True
         self.rpc_timewait = 120
         self.extra_args = [["-posactivationheight={}".format(self.ACTIVATION_HEIGHT),
-                            "-without-tor"] for _ in range(4)]
+                            "-without-tor"] for _ in range(self.num_nodes)]
+
+    def setup_chain(self):
+        if self.options.large_wallet_bonds:
+            assert 600 <= self.options.large_wallet_bonds <= 1000
+            self.num_nodes = 1
+            self.ACTIVATION_HEIGHT = 5000
+            self.extra_args = [["-posactivationheight=5000", "-without-tor"]]
+        super().setup_chain()
 
     @staticmethod
     def mine(node, count, address):
@@ -133,6 +143,9 @@ class PoSSoakTest(VergeTestFramework):
                       self.metrics["elapsed_seconds"], self.metrics["peak_observed_total_rss_bytes"] // (1024 * 1024))
 
     def run_test(self):
+        if self.options.large_wallet_bonds:
+            self.large_wallet_checkpoint_coverage()
+            return
         for i, wallet in enumerate(self.nodes):
             wallet.backupwallet(self.options.tmpdir + "/pq-keypool-{}.dat".format(i))
         assert self.options.rounds >= 1 and self.options.duration >= 0
@@ -204,6 +217,39 @@ class PoSSoakTest(VergeTestFramework):
                     assert "Misbehaving:" not in line, line
         self.metrics["status"] = "passed"
         self.report(started)
+
+    def large_wallet_checkpoint_coverage(self):
+        node = self.nodes[0]
+        count = self.options.large_wallet_bonds
+        node.setstaking(False)
+        mining = node.getnewaddress("mining", "legacy")
+        owner = node.getnewpqaddress("bond owner")
+        self.mine(node, count + 720, mining)
+        for index in range(count):
+            if index % 200 == 0:
+                node.backupwallet(str(Path(self.options.tmpdir) / "large-wallet-{}.dat".format(index)))
+            node.createbond(1000, owner, owner)
+        self.mine(node, self.ACTIVATION_HEIGHT - 1 - node.getblockcount(), mining)
+        assert_equal(node.getstakinginfo()["eligible_owned_bonds"], count)
+        timestamp = node.getblockheader(node.getbestblockhash())["time"] // 30 * 30
+        for epoch in range(2):
+            if epoch:
+                timestamp += 120 * 30
+            for _ in range(12):
+                timestamp += 30
+                node.setmocktime(timestamp)
+                node.generatestake()
+                pool = node.getpospoolinfo()["votes"]
+                assert pool["serialized_bytes"] <= pool["max_serialized_bytes"]
+            info = node.getposinfo()
+            assert info["latest_justified"]["epoch"] >= epoch, info
+            assert info["latest_votes"] * 3 >= count * 2, info
+        assert node.getposinfo()["finalized"]["height"] >= self.ACTIVATION_HEIGHT
+        expected = node.getbestblockhash()
+        self.restart_node(0, self.extra_args[0] + ["-mocktime={}".format(timestamp)])
+        assert_equal(node.getbestblockhash(), expected)
+        assert node.getposinfo()["finalized"]["height"] >= self.ACTIVATION_HEIGHT
+        self.log.info("Large-wallet checkpoint coverage and restart passed with %d hybrid bonds", count)
 
 
 if __name__ == "__main__":

@@ -401,8 +401,6 @@ consensus.STEALTH_TX_SWITCH_BLOCK = 1824150;
 consensus.FlexibleMiningAlgorithms = 2042000;
 consensus.CLOCK_DRIFT_FORK = 2218500;
 consensus.nPoSNetworkId = 2;
-consensus.fPoSPublicEligibility = true;
-consensus.fPoSPostQuantum = true;
 consensus.nPoSBondRulesHeight = 1;
 consensus.nPoSActivationHeight = 5000;
 consensus.nFixedPoWSubsidy = 500000 * COIN;
@@ -538,8 +536,6 @@ consensus.STEALTH_TX_SWITCH_BLOCK = 1824150;
 consensus.FlexibleMiningAlgorithms = 2042000;
 consensus.CLOCK_DRIFT_FORK = 2218500;
 consensus.nPoSNetworkId = 3;
-consensus.fPoSPublicEligibility = true;
-consensus.fPoSPostQuantum = true;
 consensus.nPoSBondRulesHeight = 1;
 consensus.nPoSActivationHeight = std::numeric_limits<int>::max();
 consensus.nPoSMinStake = 1000 * COIN;
@@ -656,11 +652,6 @@ globalChainParams->UpdatePoSActivationHeight(height);
 void UpdatePoSUnbondingBlocks(uint32_t blocks)
 {
 globalChainParams->UpdatePoSUnbondingBlocks(blocks);
-}
-
-void UpdatePoSPostQuantumForTesting(bool enabled)
-{
-    globalChainParams->UpdatePoSPostQuantumForTesting(enabled);
 }
 
 void UpdatePoSTrustedCheckpoint(int height, const uint256& hash)

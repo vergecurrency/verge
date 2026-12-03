@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <pos/storage.h>
-#include <chainparams.h>
 
 #include <dbwrapper.h>
 
@@ -110,6 +109,9 @@ struct StateDBMetadata {
 namespace {
 bool ReadMetadata(CDBWrapper& database, StateDBMetadata& metadata)
 {
+    if (database.Exists(LEGACY_STATE_DB_KEY)) {
+        throw dbwrapper_error("Classical trial state is incompatible with PQ rules; reindex-chainstate is required");
+    }
     if (!database.Exists(STATE_DB_METADATA_KEY)) {
         if (HasRecords(database)) throw dbwrapper_error("PoS records have no format metadata");
         return false;
@@ -118,31 +120,47 @@ bool ReadMetadata(CDBWrapper& database, StateDBMetadata& metadata)
     if (!database.Read(STATE_DB_METADATA_KEY, version)) {
         throw dbwrapper_error("Corrupt PoS state format version");
     }
-    const uint32_t expected_version = Params().GetConsensus().fPoSPostQuantum ? 2 : STATE_DB_VERSION;
-    if (version != expected_version) {
+    if (version != STATE_DB_VERSION) {
         throw dbwrapper_error("Unsupported PoS state database version; use a compatible binary");
     }
     if (!database.Read(STATE_DB_METADATA_KEY, metadata)) {
         throw dbwrapper_error("Corrupt PoS state metadata");
     }
-    if (database.Exists(LEGACY_STATE_DB_KEY)) {
-        throw dbwrapper_error("Mixed legacy and record PoS states; restore the pre-downgrade backup or reindex");
-    }
-    return true;
-}
-
-bool ReadLegacy(CDBWrapper& database, State& state)
-{
-    if (!database.Exists(LEGACY_STATE_DB_KEY)) return false;
-    if (Params().GetConsensus().fPoSPostQuantum) {
-        throw dbwrapper_error("Classical trial state is incompatible with PQ rules; start a fresh trial chain");
-    }
-    if (!database.Read(LEGACY_STATE_DB_KEY, state)) {
-        throw dbwrapper_error("Corrupt legacy PoS state");
-    }
     return true;
 }
 } // namespace
+
+bool StateStorage::UpgradePreActivation(CDBWrapper& database,
+    const uint256& verified_tip, int32_t verified_height,
+    const Consensus::Params& params)
+{
+    if (!database.Exists(STATE_DB_METADATA_KEY)) return true;
+    uint32_t version = 0;
+    if (!database.Read(STATE_DB_METADATA_KEY, version)) {
+        throw dbwrapper_error("Corrupt PoS state format version");
+    }
+    if (version != 1) return true;
+    StateDBMetadata metadata;
+    // Only the empty mainnet tracking state predating all bond/PQ rules is
+    // identical in both formats. Never reinterpret an active classical state.
+    if (params.nPoSNetworkId != 1 || verified_height < 0 ||
+        params.ArePoSBondRulesActive(verified_height) ||
+        params.IsPoSActive(verified_height) || verified_tip.IsNull() ||
+        !database.Read(STATE_DB_METADATA_KEY, metadata) ||
+        metadata.best_block != verified_tip || metadata.has_pos ||
+        metadata.last_epoch != 0 || !metadata.initial_entropy.IsNull() ||
+        metadata.finalized.epoch != FINAL_POW_CHECKPOINT_EPOCH ||
+        metadata.finalized.slot != 0 || !metadata.finalized.root.IsNull() ||
+        std::any_of(metadata.counts.begin(), metadata.counts.end(),
+                    [](uint64_t count) { return count != 0; }) ||
+        HasRecords(database) || database.Exists(LEGACY_STATE_DB_KEY)) {
+        throw dbwrapper_error("Nonempty or incompatible classical PoS state; reindex-chainstate is required");
+    }
+    metadata.version = STATE_DB_VERSION;
+    CDBBatch batch(database);
+    batch.Write(STATE_DB_METADATA_KEY, metadata);
+    return database.WriteBatch(batch, true);
+}
 
 void StateChanges::AddUndo(const StateUndo& undo)
 {
@@ -169,7 +187,6 @@ void StateChanges::AddUndo(const StateUndo& undo)
 StateDBMetadata StateStorage::Metadata(const State& state)
 {
     StateDBMetadata metadata;
-    if (Params().GetConsensus().fPoSPostQuantum) metadata.version = 2;
     metadata.best_block = state.m_best_block;
     metadata.initial_entropy = state.m_initial_pow_entropy;
     metadata.has_pos = state.m_has_pos;
@@ -186,11 +203,7 @@ bool StateStorage::Read(CDBWrapper& database, State& state)
 {
     StateDBMetadata metadata;
     State loaded;
-    if (!ReadMetadata(database, metadata)) {
-        if (!ReadLegacy(database, loaded)) return false;
-        state = std::move(loaded);
-        return true;
-    }
+    if (!ReadMetadata(database, metadata)) return false;
     loaded.m_best_block = metadata.best_block;
     loaded.m_initial_pow_entropy = metadata.initial_entropy;
     loaded.m_has_pos = metadata.has_pos;
@@ -249,11 +262,7 @@ bool StateStorage::WriteFull(CDBWrapper& database, CDBBatch& batch,
     StateDBMetadata previous;
     const bool current = ReadMetadata(database, previous);
     if (expected_tip != nullptr) {
-        if (!current) {
-            State legacy;
-            if (!ReadLegacy(database, legacy)) return false;
-            previous.best_block = legacy.BestBlock();
-        }
+        if (!current) return false;
         if (previous.best_block != *expected_tip) return false;
     }
     std::unique_ptr<CDBIterator> cursor(database.NewIterator());
@@ -287,12 +296,7 @@ bool StateStorage::WriteChanges(CDBWrapper& database, CDBBatch& batch,
 {
     StateDBMetadata previous;
     if (!ReadMetadata(database, previous)) {
-        State legacy;
-        if (ReadLegacy(database, legacy)) {
-            if (legacy.BestBlock() != expected_tip) return false;
-        } else if (!expected_tip.IsNull()) {
-            return false;
-        }
+        if (!expected_tip.IsNull()) return false;
         return WriteFull(database, batch, state);
     }
     if (previous.best_block != expected_tip) return false;

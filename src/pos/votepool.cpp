@@ -75,7 +75,7 @@ VotePoolResult VotePool::Add(const CheckpointVote& vote,
                 return VotePoolResult::FULL;
             }
             // Allocate before removing the old vote, preserving it on failure.
-            m_votes.emplace(hash, Entry{vote, serialized_size});
+            m_votes.emplace(hash, Entry{vote, serialized_size, current->second.sequence});
             by_bond->second = hash;
             m_bytes = remaining + serialized_size;
             m_votes.erase(current);
@@ -84,7 +84,7 @@ VotePoolResult VotePool::Add(const CheckpointVote& vote,
         if (m_bytes + serialized_size > MAX_VOTE_POOL_BYTES) {
             return VotePoolResult::FULL;
         }
-        m_votes.emplace(hash, Entry{vote, serialized_size});
+        m_votes.emplace(hash, Entry{vote, serialized_size, m_next_sequence++});
         by_bond->second = hash;
         m_bytes += serialized_size;
         return VotePoolResult::REPLACED;
@@ -94,7 +94,7 @@ VotePoolResult VotePool::Add(const CheckpointVote& vote,
         m_bytes + serialized_size > MAX_VOTE_POOL_BYTES) {
         return VotePoolResult::FULL;
     }
-    const auto inserted = m_votes.emplace(hash, Entry{vote, serialized_size});
+    const auto inserted = m_votes.emplace(hash, Entry{vote, serialized_size, m_next_sequence++});
     try {
         m_by_bond.emplace(vote.bond_outpoint, hash);
     } catch (...) {
@@ -120,20 +120,49 @@ bool VotePool::Exists(const uint256& hash) const
     return m_votes.count(hash) != 0;
 }
 
+bool VotePool::GetForBond(const COutPoint& bond, CheckpointVote& vote) const
+{
+    LOCK(m_mutex);
+    const auto by_bond = m_by_bond.find(bond);
+    if (by_bond == m_by_bond.end()) return false;
+    const auto found = m_votes.find(by_bond->second);
+    if (found == m_votes.end()) return false;
+    vote = found->second.vote;
+    return true;
+}
+
+bool VotePool::HasCapacity(size_t serialized_size) const
+{
+    LOCK(m_mutex);
+    return m_votes.size() < MAX_VOTE_POOL_ENTRIES &&
+        serialized_size <= MAX_VOTE_POOL_BYTES - m_bytes;
+}
+
 std::vector<CheckpointVote> VotePool::GetVotes(size_t maximum,
-    const std::function<bool(const CheckpointVote&)>& usable) const
+    const std::function<bool(const CheckpointVote&)>& usable,
+    const std::function<bool(const CheckpointVote&)>& priority) const
 {
     if (maximum == 0) return {};
-    std::vector<CheckpointVote> candidates;
+    std::vector<Entry> candidates;
     {
         LOCK(m_mutex);
         candidates.reserve(m_votes.size());
-        for (const auto& item : m_votes) candidates.push_back(item.second.vote);
+        for (const auto& item : m_votes) candidates.push_back(item.second);
+    }
+    // Replacements retain their position. Repeated head updates cannot jump
+    // ahead of another bond that is still waiting for its first inclusion.
+    std::sort(candidates.begin(), candidates.end(), [](const Entry& a, const Entry& b) {
+        return a.sequence < b.sequence;
+    });
+    if (priority) {
+        std::stable_partition(candidates.begin(), candidates.end(),
+            [&](const Entry& entry) { return priority(entry.vote); });
     }
     std::vector<CheckpointVote> result;
     result.reserve(std::min(maximum, candidates.size()));
-    for (const auto& vote : candidates) {
+    for (const auto& entry : candidates) {
         if (result.size() == maximum) break;
+        const auto& vote = entry.vote;
         if (!usable || usable(vote)) result.push_back(vote);
     }
     std::sort(result.begin(), result.end(), [](const CheckpointVote& a,
@@ -191,6 +220,7 @@ void VotePool::Clear()
     m_votes.clear();
     m_by_bond.clear();
     m_bytes = 0;
+    m_next_sequence = 0;
 }
 
 size_t VotePool::Size() const

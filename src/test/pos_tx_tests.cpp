@@ -9,7 +9,6 @@
 #include <pos/crypto.h>
 #include <pos/stake.h>
 #include <pos/state.h>
-#include <pos/vrf.h>
 #include <test/setup_common.h>
 
 #include <boost/test/unit_test.hpp>
@@ -27,13 +26,12 @@ pos::BondData MakeBond()
     pos::BondData bond;
     unsigned char secret[32]{};
     secret[31] = 1;
-    unsigned char vrf_secret[32]{};
     BOOST_REQUIRE(pos::GetSchnorrPublicKey(secret,
                                            bond.signing_public_key));
-    BOOST_REQUIRE(pos::DeriveVrfKey(secret, vrf_secret,
-                                    bond.vrf_public_key));
-    bond.reward_key_id.SetHex("01");
-    bond.withdrawal_key_id.SetHex("02");
+    bond.version = pos::HYBRID_POS_OBJECT_VERSION;
+    bond.pq_signing_key_id = uint256S("03");
+    bond.pq_reward_key_id = uint256S("01");
+    bond.pq_withdrawal_key_id = uint256S("02");
     return bond;
 }
 
@@ -166,8 +164,9 @@ BOOST_AUTO_TEST_CASE(require_canonical_unbond_transition)
         AddTestCoin(view, CTxOut(principal, pos::GetBondScript(bond)), 1000);
 
     pos::UnbondData unbond;
+    unbond.version = pos::HYBRID_POS_OBJECT_VERSION;
     unbond.unlock_height = spend_height + params.nPoSUnbondingBlocks;
-    unbond.withdrawal_key_id = bond.withdrawal_key_id;
+    unbond.pq_withdrawal_key_id = bond.pq_withdrawal_key_id;
     tx.vout.emplace_back(principal, pos::GetUnbondScript(unbond));
 
     CValidationState valid_state;
@@ -195,8 +194,9 @@ BOOST_AUTO_TEST_CASE(delayed_unbond_keeps_full_confirmation_lock)
     const int requested_height = 50000;
     const int confirmed_height = requested_height + 400;
     pos::UnbondData unbond;
+    unbond.version = pos::HYBRID_POS_OBJECT_VERSION;
     unbond.unlock_height = requested_height + params.nPoSUnbondingBlocks;
-    unbond.withdrawal_key_id = MakeBond().withdrawal_key_id;
+    unbond.pq_withdrawal_key_id = MakeBond().pq_withdrawal_key_id;
     CCoinsView base;
     CCoinsViewCache view(&base);
     CMutableTransaction spend;
@@ -233,8 +233,9 @@ BOOST_AUTO_TEST_CASE(reject_unbacked_and_premature_unbond)
     const CScript ordinary = CScript() << OP_TRUE;
 
     pos::UnbondData unbond;
+    unbond.version = pos::HYBRID_POS_OBJECT_VERSION;
     unbond.unlock_height = spend_height + params.nPoSUnbondingBlocks;
-    unbond.withdrawal_key_id.SetHex("02");
+    unbond.pq_withdrawal_key_id = uint256S("02");
 
     CCoinsView ordinary_base;
     CCoinsViewCache ordinary_view(&ordinary_base);

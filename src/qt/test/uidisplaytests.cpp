@@ -264,7 +264,7 @@ void UIDisplayTests::pqReceiveFlow()
     types->setCurrentIndex(pq);
 
     // Direct callers cannot generate PQ receiving credentials on an inactive network.
-    UpdatePoSPostQuantumForTesting(false);
+    ScopedPoSBondRulesHeight activation(std::numeric_limits<int>::max());
     std::string address, error;
     QVERIFY(!model.wallet().createPQReceiveAddress("inactive", address, error));
     QVERIFY(address.empty());
@@ -273,7 +273,7 @@ void UIDisplayTests::pqReceiveFlow()
         Q_ARG(interfaces::WalletBalances, model.wallet().getBalances()));
     QVERIFY(types->currentIndex() != pq);
     QVERIFY(!(types->model()->flags(types->model()->index(pq, 0)) & Qt::ItemIsEnabled));
-    UpdatePoSPostQuantumForTesting(true);
+    activation.Set(1);
     QMetaObject::invokeMethod(&page, "updatePQAvailability", Qt::DirectConnection,
         Q_ARG(interfaces::WalletBalances, model.wallet().getBalances()));
     QCOMPARE(types->currentIndex(), pq);

@@ -80,8 +80,6 @@ BasicTestingSetup::BasicTestingSetup(const std::string& chainName)
     InitScriptExecutionCache();
     fCheckBlockIndex = true;
     SelectParams(chainName);
-    // Existing classical-rule fixtures remain explicit historical compatibility tests.
-    UpdatePoSPostQuantumForTesting(false);
     noui_connect();
 }
 
@@ -89,6 +87,22 @@ BasicTestingSetup::~BasicTestingSetup()
 {
     fs::remove_all(m_path_root);
     ECC_Stop();
+}
+
+ScopedPoSBondRulesHeight::ScopedPoSBondRulesHeight(int height)
+    : m_previous(Params().GetConsensus().nPoSBondRulesHeight)
+{
+    Set(height);
+}
+
+ScopedPoSBondRulesHeight::~ScopedPoSBondRulesHeight()
+{
+    Set(m_previous);
+}
+
+void ScopedPoSBondRulesHeight::Set(int height)
+{
+    const_cast<Consensus::Params&>(Params().GetConsensus()).nPoSBondRulesHeight = height;
 }
 
 fs::path BasicTestingSetup::SetDataDir(const std::string& name)

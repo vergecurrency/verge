@@ -111,7 +111,7 @@ struct PoSUTXOIndex::Impl {
     {
         CHashWriter rules(SER_GETHASH, 0);
         rules << INDEX_FORMAT << params.hashGenesisBlock << params.nPoSNetworkId
-              << params.nPoSBondRulesHeight << params.fPoSPostQuantum << params.nPoSUnbondingBlocks;
+              << params.nPoSBondRulesHeight << true << params.nPoSUnbondingBlocks;
         header.rules = rules.GetHash();
     }
 

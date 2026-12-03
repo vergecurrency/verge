@@ -34,20 +34,19 @@ The reference implementation of the Verge blockchain, building the next chapter 
 
 ## Network Status
 
-> [!IMPORTANT]
-> **This is the `regtest` development branch, not a declaration of mainnet activation.** Public testnet and local regtest enable the PQ feature set. Mainnet still uses its existing PoW rules today; its PQ spending and public-eligibility/hybrid-staking flags are not enabled in this branch's mainnet configuration. A production transition requires a coordinated activation release.
+Verge transitions directly from PoW to public, stake-weighted PQ PoS at each network's configured height. PoS blocks and checkpoint votes require both Schnorr and ML-DSA-44 signatures.
 
 | ![Network][table-network] | ![PQ spending / bond rules][table-bond-rules] | ![PoS transition][table-pos-transition] | ![Purpose][table-purpose] |
 | :-- | :-- | :-- | :-- |
-| **Mainnet** | PQ spending disabled; bond-rule height **9,759,120** | Height **9,780,000** | Mainnet PoW-to-PoS schedule; PQ modes still disabled |
+| **Mainnet** | Active from height **9,759,120** | Height **9,780,000** | Production PoW-to-PQ-PoS transition |
 | **Testnet** | Active from height **1** | Height **5,000** | Public PoW-to-PoS transition and PQ testing |
 | **Regtest** | Active from height **1** | Explicitly configured with `-posactivationheight` | Isolated development and functional tests |
 
-PQ payments can operate during the testnet PoW phase; they do not have to wait for block 5,000. SMSG has its own messaging protocol and peer capabilities, separate from the chain's PoS activation.
+PQ payments and bond creation begin before PoS: mainnet height 9,759,120 and testnet height 1. Users and operators must upgrade before their network's bond/PQ rules height. PQ SMSG is available between upgraded participants and PQ-capable relays independently of PoS activation.
 
 Public testnet pays 500,000 test XVG per PoW block at heights 1 through 4,999. From height 5,000, PoS producers receive transaction fees only. Mainnet and regtest retain their existing subsidy schedules.
 
-The implementation and activation parameters are defined in [chainparams.cpp](src/chainparams.cpp). The [PoS/PQ consensus draft](doc/pos-consensus-draft.md) documents the protocol, formats, and operational requirements.
+The implementation and activation parameters are defined in [chainparams.cpp](src/chainparams.cpp). The [PoS/PQ consensus specification](doc/PQPoS-Consensus.md) documents the protocol, formats, and operational requirements.
 
 ## The Next Chapter Of Verge
 
@@ -179,13 +178,13 @@ Use an updated build with the PQ backend available. Unlock an encrypted wallet b
 ./src/verge-cli -testnet smsgoutbox all
 ```
 
-The values in capitals and the backup path are placeholders. See the [RPC reference](RPC.md#secure-messaging) and [protocol specification](doc/pos-consensus-draft.md#post-quantum-secure-messaging) for details.
+The values in capitals and the backup path are placeholders. See the [RPC reference](RPC.md#secure-messaging) and [protocol specification](doc/PQPoS-Consensus.md#post-quantum-secure-messaging) for details.
 
 </details>
 
 ## Get Started
 
-**Download only from the [official releases](https://github.com/vergecurrency/verge/releases) or [official website](https://vergecurrency.com).** Use the release and network intended for your deployment; a development branch is not a substitute for the current mainnet release.
+**Download only from the [official releases](https://github.com/vergecurrency/verge/releases) or [official website](https://vergecurrency.com).** Select the build for your operating system and intended network, and follow the activation schedule above.
 
 | ![Program][table-program] | ![Role][table-role] |
 | :-- | :-- |
@@ -284,7 +283,7 @@ For the detailed historical subsidy schedule, see [GetBlockSubsidy](src/validati
 
 | ![Resource][table-resource] | ![Link][table-link] |
 | :-- | :-- |
-| PoS / PQ protocol | [Consensus draft](doc/pos-consensus-draft.md) |
+| PoS / PQ protocol | [Consensus specification](doc/PQPoS-Consensus.md) |
 | Node and wallet commands | [RPC reference](RPC.md) |
 | Build and operator notes | [Documentation](doc) |
 | Mainnet explorer | [mempool.vergecurrency.com](https://mempool.vergecurrency.com) |

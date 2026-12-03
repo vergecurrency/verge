@@ -2203,7 +2203,7 @@ bool CChainState::ConnectBlock(const CBlock& block, CValidationState& state, CBl
                 pos_slot.epoch, pos_slot.global_slot, pindex->nHeight);
             if (votes_error == pos::ValidationError::VOTE_SIGNATURE ||
                 votes_error == pos::ValidationError::EVIDENCE_SIGNATURE) {
-                return state.DoS(100, false, REJECT_INVALID, "bad-pos-attachment-signature", consensus.fPoSPostQuantum);
+                return state.DoS(100, false, REJECT_INVALID, "bad-pos-attachment-signature", true);
             }
             if (authorization_error != pos::ValidationError::NONE ||
                 pos::CheckStakeEligibility(block, *snapshot, consensus) !=
@@ -3973,11 +3973,6 @@ bool CheckBlock(const CBlock& block, CValidationState& state, const Consensus::P
     if (!CheckBlockHeader(block, state, consensusParams, fCheckPOW))
         return false;
 
-    if (pos::IsPoSVersion(block.nVersion) &&
-        block.posExtension.version != (consensusParams.fPoSPostQuantum ? 2 : 1)) {
-        return state.DoS(100, false, REJECT_INVALID, "bad-pos-authentication-scheme");
-    }
-
     // Check the merkle root.
     if (fCheckMerkleRoot) {
         bool mutated;
@@ -4006,6 +4001,11 @@ bool CheckBlock(const CBlock& block, CValidationState& state, const Consensus::P
                          "PoS extension does not match its header commitment");
     }
 
+    if (pos::IsPoSVersion(block.nVersion) &&
+        block.posExtension.version != pos::HYBRID_POS_OBJECT_VERSION) {
+        return state.DoS(100, false, REJECT_INVALID, "bad-pos-authentication-scheme");
+    }
+
     // Authorization signatures are witness-like data: they do not affect the
     // candidate ID. Reject a damaged signature before any permanent-invalidity
     // checks, so it cannot poison another payload carrying the valid signature.
@@ -4013,19 +4013,16 @@ bool CheckBlock(const CBlock& block, CValidationState& state, const Consensus::P
     if (pos::IsPoSVersion(block.nVersion)) {
         const auto& authorization = block.posExtension.authorization;
         const auto* classical_key = block.posExtension.stake_proof.signing_public_key;
-        if (consensusParams.fPoSPostQuantum) {
-            pos::experimental::HybridPublicKey key;
-            pos::experimental::HybridSignature signature;
-            std::copy(classical_key, classical_key + 32, key.schnorr.begin());
-            key.mldsa = authorization.pq_public_key;
-            std::copy(std::begin(authorization.signature), std::end(authorization.signature), signature.schnorr.begin());
-            signature.mldsa = authorization.pq_signature;
-            signature_valid = authorization.version == 2 && authorization.network_id == consensusParams.nPoSNetworkId &&
-                pos::experimental::VerifyHybrid(key, consensusParams.nPoSNetworkId,
-                    pos::experimental::HybridPurpose::BLOCK, pos::GetBlockSigningHash(authorization), signature);
-        } else {
-            signature_valid = pos::VerifySchnorr(classical_key, pos::GetBlockSigningHash(authorization), authorization.signature);
-        }
+        pos::experimental::HybridPublicKey key;
+        pos::experimental::HybridSignature signature;
+        std::copy(classical_key, classical_key + 32, key.schnorr.begin());
+        key.mldsa = authorization.pq_public_key;
+        std::copy(std::begin(authorization.signature), std::end(authorization.signature), signature.schnorr.begin());
+        signature.mldsa = authorization.pq_signature;
+        signature_valid = authorization.version == pos::HYBRID_POS_OBJECT_VERSION &&
+            authorization.network_id == consensusParams.nPoSNetworkId &&
+            pos::experimental::VerifyHybrid(key, consensusParams.nPoSNetworkId,
+                pos::experimental::HybridPurpose::BLOCK, pos::GetBlockSigningHash(authorization), signature);
     }
     if (!signature_valid) {
         return state.DoS(100, false, REJECT_INVALID, "bad-pos-signature", true,
@@ -4076,7 +4073,7 @@ bool CheckBlock(const CBlock& block, CValidationState& state, const Consensus::P
 
     if (pos::IsPoSVersion(block.nVersion)) {
         if (pos::CheckStructure(block.posExtension) != pos::StructureError::NONE) {
-            return state.DoS(100, false, REJECT_INVALID, "bad-pos-extension", consensusParams.fPoSPostQuantum,
+            return state.DoS(100, false, REJECT_INVALID, "bad-pos-extension", true,
                              "PoS block extension failed structural validation");
         }
     } else if (fCheckBlockSignature) {
@@ -5175,6 +5172,9 @@ bool CChainState::LoadPoSState(CBlockTreeDB& blocktree,
     m_pos_fork_cache.Clear();
     m_pos_service_tip = nullptr;
     m_pos_sync.clear();
+    if (!blocktree.UpgradePreActivationPoSState(tip->GetBlockHash(), tip->nHeight, params)) {
+        return error("LoadPoSState: failed to upgrade pre-activation state metadata");
+    }
     pos::State loaded;
     if (!blocktree.ReadPoSState(loaded)) {
         const int snapshot_height = pos::GetInitialStakeSnapshotHeight(params);

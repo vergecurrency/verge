@@ -230,7 +230,7 @@ bool Consensus::CheckPoSOutputs(const CTransaction& tx, CValidationState& state,
                 return state.DoS(100, false, REJECT_INVALID,
                                  "bad-pos-bond-encoding");
             }
-            if (bond.version != (params.ArePQRulesActive(nHeight) ? 2 : 1)) {
+            if (bond.version != pos::HYBRID_POS_OBJECT_VERSION) {
                 return state.DoS(100, false, REJECT_INVALID, "bad-pos-bond-version");
             }
             if (output.nValue < params.nPoSMinStake) {

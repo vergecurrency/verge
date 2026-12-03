@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <pos/votepool.h>
+#include <pos/block.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -158,6 +159,72 @@ BOOST_AUTO_TEST_CASE(hybrid_evidence_retains_its_authentication_version)
     BOOST_REQUIRE(blocks.Add(second, &block_evidence) == pos::VotePoolResult::CONFLICT);
     BOOST_CHECK_EQUAL(block_evidence.version, pos::HYBRID_POS_OBJECT_VERSION);
     BOOST_CHECK(pos::CheckStructure(block_evidence) == pos::StructureError::NONE);
+}
+
+BOOST_AUTO_TEST_CASE(hybrid_selection_is_fifo_and_prioritizes_new_checkpoint_weight)
+{
+    pos::VotePool pool;
+    for (uint32_t i = 1; i <= 529; ++i) {
+        auto vote = MakeVote(i, 4, 100);
+        vote.version = pos::HYBRID_POS_OBJECT_VERSION;
+        vote.pq_public_key.resize(pos::MLDSA44_PUBLIC_KEY_SIZE, 1);
+        vote.pq_signature.resize(pos::MLDSA44_SIGNATURE_SIZE, 2);
+        BOOST_REQUIRE_EQUAL(GetSerializeSize(vote, SER_NETWORK, 0), pos::SERIALIZED_HYBRID_CHECKPOINT_VOTE_SIZE);
+        BOOST_REQUIRE(pool.HasCapacity(pos::SERIALIZED_HYBRID_CHECKPOINT_VOTE_SIZE));
+        BOOST_REQUIRE(pool.Add(vote) == pos::VotePoolResult::ADDED);
+    }
+    BOOST_CHECK(!pool.HasCapacity(pos::SERIALIZED_HYBRID_CHECKPOINT_VOTE_SIZE));
+    const COutPoint first_bond(Number(1), 0);
+    pos::CheckpointVote first;
+    BOOST_REQUIRE(pool.GetForBond(first_bond, first));
+    ++first.head_slot;
+    first.head_block_root = Number(500);
+    BOOST_REQUIRE(pool.Add(first) == pos::VotePoolResult::REPLACED);
+    BOOST_CHECK(pool.GetVotes(1).front().bond_outpoint == first_bond);
+    const COutPoint priority_bond(Number(529), 0);
+    const auto selected = pool.GetVotes(1, {}, [&](const pos::CheckpointVote& vote) {
+        BOOST_CHECK_EQUAL(pool.Size(), 529U); // Callback must run outside the lock.
+        return vote.bond_outpoint == priority_bond;
+    });
+    BOOST_REQUIRE_EQUAL(selected.size(), 1U);
+    BOOST_CHECK(selected.front().bond_outpoint == priority_bond);
+    pool.Remove(pos::GetVoteSigningHash(first));
+    BOOST_CHECK(!pool.GetForBond(first_bond, first));
+    BOOST_CHECK(pool.HasCapacity(pos::SERIALIZED_HYBRID_CHECKPOINT_VOTE_SIZE));
+    BOOST_CHECK(pool.GetStats().serialized_bytes <= pos::MAX_VOTE_POOL_BYTES);
+}
+
+BOOST_AUTO_TEST_CASE(rotating_hybrid_admission_covers_more_bonds_than_pool_capacity)
+{
+    for (const uint32_t bonds : {1000U, 5000U}) {
+        pos::VotePool pool;
+        std::set<COutPoint> included;
+        uint32_t cursor = 0;
+        for (uint64_t round = 0; round < bonds / pos::MAX_HYBRID_VOTES_PER_BLOCK + 4; ++round) {
+            size_t submitted = 0;
+            const uint32_t start = cursor;
+            for (uint32_t scanned = 0; scanned < bonds && submitted < pos::MAX_HYBRID_VOTES_PER_BLOCK; ++scanned) {
+                const uint32_t index = (start + scanned) % bonds;
+                auto vote = MakeVote(index + 1, 4, round + 100);
+                vote.bond_outpoint = COutPoint(Number(1), index);
+                vote.version = pos::HYBRID_POS_OBJECT_VERSION;
+                vote.pq_public_key.resize(pos::MLDSA44_PUBLIC_KEY_SIZE, 1);
+                vote.pq_signature.resize(pos::MLDSA44_SIGNATURE_SIZE, 2);
+                pos::CheckpointVote pending;
+                if (included.count(vote.bond_outpoint) || pool.GetForBond(vote.bond_outpoint, pending)) continue;
+                if (!pool.HasCapacity(pos::SERIALIZED_HYBRID_CHECKPOINT_VOTE_SIZE)) break;
+                BOOST_REQUIRE(pool.Add(vote) == pos::VotePoolResult::ADDED);
+                cursor = index + 1;
+                ++submitted;
+            }
+            for (const auto& vote : pool.GetVotes(pos::MAX_HYBRID_VOTES_PER_BLOCK)) {
+                included.insert(vote.bond_outpoint);
+                pool.Remove(pos::GetVoteSigningHash(vote));
+            }
+            BOOST_CHECK(pool.GetStats().serialized_bytes <= pos::MAX_VOTE_POOL_BYTES);
+        }
+        BOOST_CHECK_EQUAL(included.size(), bonds);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(replacement_at_capacity_preserves_pool_accounting)

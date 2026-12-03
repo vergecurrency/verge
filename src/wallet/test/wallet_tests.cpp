@@ -6,6 +6,7 @@
 #include <wallet/wallet.h>
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <set>
 #include <stdint.h>
@@ -24,6 +25,7 @@
 #include <policy/policy.h>
 #include <rpc/server.h>
 #include <script/pq.h>
+#include <smsg/pqcrypto.h>
 #include <test/setup_common.h>
 #include <validation.h>
 #include <wallet/coincontrol.h>
@@ -107,7 +109,7 @@ BOOST_FIXTURE_TEST_CASE(pq_address_prefix_metadata_reload, RegTestingSetup)
 BOOST_FIXTURE_TEST_CASE(pq_first_initialization_and_lazy_classical_keys, RegTestingSetup)
 {
     if (!pos::experimental::MLDSA44Available()) return;
-    struct RestorePQ { ~RestorePQ() { UpdatePoSPostQuantumForTesting(false); } } restore;
+    ScopedPoSBondRulesHeight activation(std::numeric_limits<int>::max());
     const auto open = [](const fs::path& path) {
         auto wallet = CWallet::CreateWalletFromFile(path.filename().string(), path);
         if (wallet) UnregisterValidationInterface(wallet.get());
@@ -125,7 +127,7 @@ BOOST_FIXTURE_TEST_CASE(pq_first_initialization_and_lazy_classical_keys, RegTest
         BOOST_CHECK(!legacy_keys.empty());
         wallet->GetDBHandle().Flush(false);
     }
-    UpdatePoSPostQuantumForTesting(true);
+    activation.Set(1);
     {
         auto wallet = open(legacy_path);
         BOOST_REQUIRE(wallet);
@@ -533,6 +535,10 @@ BOOST_AUTO_TEST_CASE(staking_attempts_follow_wallet_lifetime)
     for (int generation = 0; generation < 2; ++generation) {
         CWallet wallet("attempt-test", WalletDatabase::CreateDummy());
         LOCK(wallet.cs_wallet);
+        BOOST_CHECK(wallet.PoSVoteCursor().IsNull());
+        const COutPoint vote_cursor(uint256S("1234"), 3);
+        wallet.MarkPoSVoteSubmitted(vote_cursor);
+        BOOST_CHECK(wallet.PoSVoteCursor() == vote_cursor);
         BOOST_CHECK(wallet.MarkStakingAttempt(0));
         BOOST_CHECK(!wallet.MarkStakingAttempt(0));
         BOOST_CHECK(wallet.MarkStakingAttempt(0, true));
@@ -542,6 +548,45 @@ BOOST_AUTO_TEST_CASE(staking_attempts_follow_wallet_lifetime)
         BOOST_CHECK(!wallet.MarkAutomaticBondAttempt(159));
         BOOST_CHECK(wallet.MarkAutomaticBondAttempt(160));
     }
+}
+
+BOOST_FIXTURE_TEST_CASE(messaging_only_wallets_refuse_incomplete_text_backups, TestingSetup)
+{
+    if (!smsg::PQMessagingAvailable()) return;
+    for (const bool contact_only : {false, true}) {
+        auto wallet = std::make_shared<CWallet>("smsg-export-test",
+            WalletDatabase::Create(GetDataDir() / (contact_only ? "contact-only" : "messaging-only")));
+        bool first_run;
+        BOOST_REQUIRE(wallet->LoadWallet(first_run) == DBErrors::LOAD_OK);
+        CKey classical;
+        classical.MakeNewKey(true);
+        BOOST_CHECK(!wallet->HasSmsgPQData());
+        if (contact_only) {
+            smsg::PQMessagingKey key;
+            smsg::PQMessagingPublicKey public_key;
+            BOOST_REQUIRE(key.MakeNewKey());
+            BOOST_REQUIRE(key.GetPublicKey(Params().GetConsensus().nPoSNetworkId,
+                                            classical.GetPubKey(), public_key));
+            BOOST_REQUIRE(wallet->AddSmsgPQContact(public_key));
+        } else {
+            BOOST_REQUIRE(wallet->AddKeyPubKey(classical, classical.GetPubKey()));
+            BOOST_REQUIRE(wallet->GenerateSmsgPQKey(classical.GetPubKey().GetID()));
+        }
+        BOOST_CHECK(!wallet->HasPQKeys());
+        BOOST_CHECK(wallet->HasSmsgPQData());
+        const fs::path output = GetDataDir() / (contact_only ? "contacts.txt" : "messages.txt");
+        JSONRPCRequest request;
+        request.params.setArray();
+        request.params.push_back(output.string());
+        BOOST_REQUIRE(AddWallet(wallet));
+        BOOST_CHECK_EXCEPTION(::dumpwallet(request), UniValue, [](const UniValue& error) {
+            return error["message"].get_str().find("backupwallet") != std::string::npos;
+        });
+        BOOST_CHECK(!fs::exists(output));
+        BOOST_CHECK(RemoveWallet(wallet));
+        wallet->GetDBHandle().Flush(true);
+    }
+    ReleaseDirectoryLocks();
 }
 
 BOOST_AUTO_TEST_CASE(staking_signing_journal_survives_wallet_reload)
@@ -941,9 +986,10 @@ public:
         int changePos = -1;
         std::string error;
         CCoinControl dummy;
-        BOOST_CHECK(wallet->CreateTransaction({recipient}, tx, reservekey, fee, changePos, error, dummy));
+        dummy.destChange = coinbaseKey.GetPubKey().GetID();
+        BOOST_REQUIRE_MESSAGE(wallet->CreateTransaction({recipient}, tx, reservekey, fee, changePos, error, dummy), error);
         CValidationState state;
-        BOOST_CHECK(wallet->CommitTransaction(tx, {}, {}, {}, reservekey, nullptr, state));
+        BOOST_REQUIRE(wallet->CommitTransaction(tx, {}, {}, {}, reservekey, nullptr, state));
         CMutableTransaction blocktx;
         {
             LOCK(wallet->cs_wallet);
@@ -963,8 +1009,6 @@ public:
 BOOST_FIXTURE_TEST_CASE(pq_balance_breakdown_and_legacy_migration, ListCoinsTestingSetup)
 {
     if (!pos::experimental::MLDSA44Available()) return;
-    UpdatePoSPostQuantumForTesting(true);
-    struct RestorePQ { ~RestorePQ() { UpdatePoSPostQuantumForTesting(false); } } restore;
     LOCK2(cs_main, wallet->cs_wallet);
     const auto before = wallet->GetProtectionBalances();
     BOOST_CHECK_EQUAL(before.legacy.available, wallet->GetBalance());
@@ -1048,8 +1092,6 @@ BOOST_FIXTURE_TEST_CASE(pq_balance_breakdown_and_legacy_migration, ListCoinsTest
 BOOST_FIXTURE_TEST_CASE(pq_multisig_owned_balance_and_wallet_spending, ListCoinsTestingSetup)
 {
     if (!pos::experimental::MLDSA44Available()) return;
-    UpdatePoSPostQuantumForTesting(true);
-    struct RestorePQ { ~RestorePQ() { UpdatePoSPostQuantumForTesting(false); } } restore;
     LOCK2(cs_main, wallet->cs_wallet);
     uint256 id;
     BOOST_REQUIRE(wallet->GeneratePQKey(id));
@@ -1088,8 +1130,6 @@ BOOST_FIXTURE_TEST_CASE(pq_multisig_owned_balance_and_wallet_spending, ListCoins
 BOOST_FIXTURE_TEST_CASE(pq_balance_pending_and_migration_activation, ListCoinsTestingSetup)
 {
     if (!pos::experimental::MLDSA44Available()) return;
-    UpdatePoSPostQuantumForTesting(true);
-    struct RestorePQ { ~RestorePQ() { UpdatePoSPostQuantumForTesting(false); } } restore;
     LOCK2(cs_main, wallet->cs_wallet);
     uint256 id;
     BOOST_REQUIRE(wallet->GeneratePQKey(id));
@@ -1112,7 +1152,7 @@ BOOST_FIXTURE_TEST_CASE(pq_balance_pending_and_migration_activation, ListCoinsTe
     wallet->mapWallet.at(wtx.GetHash()).setAbandoned();
     wallet->mapWallet.at(wtx.GetHash()).fInMempool = false;
     BOOST_CHECK_EQUAL(wallet->GetProtectionBalances().pq.Total(), 0);
-    UpdatePoSPostQuantumForTesting(false);
+    ScopedPoSBondRulesHeight activation(std::numeric_limits<int>::max());
     CReserveKey reserve(wallet.get());
     CTransactionRef tx;
     WalletPQMigration migration;
@@ -1125,8 +1165,6 @@ BOOST_FIXTURE_TEST_CASE(pq_balance_pending_and_migration_activation, ListCoinsTe
 BOOST_FIXTURE_TEST_CASE(pq_legacy_migration_mempool_and_accounting, ListCoinsTestingSetup)
 {
     if (!pos::experimental::MLDSA44Available()) return;
-    UpdatePoSPostQuantumForTesting(true);
-    struct RestorePQ { ~RestorePQ() { UpdatePoSPostQuantumForTesting(false); } } restore;
     LOCK2(cs_main, wallet->cs_wallet);
     const auto before = wallet->GetProtectionBalances();
     CReserveKey reserve(wallet.get());

@@ -85,7 +85,6 @@ public:
     void UpdateVersionBitsParameters(Consensus::DeploymentPos d, int64_t nStartTime, int64_t nTimeout);
     void UpdatePoSActivationHeight(int height);
     void UpdatePoSUnbondingBlocks(uint32_t blocks) { consensus.nPoSUnbondingBlocks = blocks; }
-    void UpdatePoSPostQuantumForTesting(bool enabled) { consensus.fPoSPostQuantum = enabled; }
     void UpdatePoSTrustedCheckpoint(int height, const uint256& hash);
 protected:
     CChainParams() {}
@@ -136,7 +135,6 @@ void UpdateVersionBitsParameters(Consensus::DeploymentPos d, int64_t nStartTime,
 /** Allows overriding the PoS activation height on regtest only. */
 void UpdatePoSActivationHeight(int height);
 void UpdatePoSUnbondingBlocks(uint32_t blocks);
-void UpdatePoSPostQuantumForTesting(bool enabled);
 void UpdatePoSTrustedCheckpoint(int height, const uint256& hash);
 
 #endif // VERGE_CHAINPARAMS_H

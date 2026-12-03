@@ -6,14 +6,10 @@
 """Exercise fresh hybrid PoS record persistence and reindex."""
 
 from test_framework.test_framework import VergeTestFramework
-from test_framework.test_node import ErrorMatch
 from test_framework.util import assert_equal, connect_nodes_bi, sync_blocks, wait_until
 
 
 class PoSStorageTest(VergeTestFramework):
-    def add_options(self, parser):
-        parser.add_argument("--legacy-binary", help="Previous daemon using the single-state database record")
-
     def set_test_params(self):
         self.num_nodes = 2
         self.setup_clean_chain = True
@@ -21,17 +17,9 @@ class PoSStorageTest(VergeTestFramework):
         self.extra_args = [["-posactivationheight=1500", "-without-tor"] for _ in range(2)]
 
     def setup_nodes(self):
-        if self.options.legacy_binary:
-            raise ValueError("Classical trial binaries are incompatible with the fresh PQ trial; legacy storage migration remains covered by unit tests")
-        self.add_nodes(2, self.extra_args, binary=[self.options.verged,
-            self.options.legacy_binary or self.options.verged])
+        self.add_nodes(2, self.extra_args)
         self.start_nodes()
         self.import_deterministic_coinbase_privkeys()
-
-    @staticmethod
-    def use_binary(node, binary):
-        node.binary = binary
-        node.args[0] = binary
 
     @staticmethod
     def mine(node, count, address):
@@ -75,18 +63,12 @@ class PoSStorageTest(VergeTestFramework):
         self.stake()
         self.compare()
 
-        self.log.info("Upgrade an existing PoS database in place")
+        self.log.info("Reopen an existing hybrid PoS database in place")
         self.stop_node(1)
-        self.use_binary(upgraded, self.options.verged)
         self.start_node(1, self.restart_args())
         connect_nodes_bi(self.nodes, 0, 1)
-        if self.options.legacy_binary:
-            with upgraded.assert_debug_log(["Migrated PoS state to record database version 1"]):
-                self.stake()
-                self.compare()
-        else:
-            self.stake()
-            self.compare()
+        self.stake()
+        self.compare()
         for _ in range(12):
             self.stake(slots=120)
             self.compare()
@@ -96,20 +78,6 @@ class PoSStorageTest(VergeTestFramework):
             self.restart_node(1, self.restart_args("-checklevel=4", "-checkblocks=30"))
         connect_nodes_bi(self.nodes, 0, 1)
         self.compare()
-
-        if self.options.legacy_binary:
-            self.log.info("An old binary must not silently reinterpret the migrated state")
-            self.stop_node(1)
-            self.use_binary(upgraded, self.options.legacy_binary)
-            with upgraded.assert_debug_log(["missing state at or after initial snapshot height"]):
-                upgraded.assert_start_raises_init_error(self.restart_args(),
-                    "Error initializing block database", match=ErrorMatch.PARTIAL_REGEX)
-            self.use_binary(upgraded, self.options.verged)
-            self.start_node(1, self.restart_args())
-            # The deliberate failed startup can outlast an idle HTTP connection.
-            source.wait_for_rpc_connection()
-            connect_nodes_bi(self.nodes, 0, 1)
-            self.compare()
 
         for flag in ("-reindex-chainstate", "-reindex"):
             self.log.info("Rebuild with %s and compare reconstructed state", flag)

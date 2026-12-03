@@ -2840,7 +2840,7 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
     else if (strCommand == NetMsgType::POSBLOCKEVIDENCE)
     {
         if (IsInitialBlockDownload() || fImporting || fReindex) return true;
-        if (vRecv.size() != (chainparams.GetConsensus().fPoSPostQuantum ? 8011 : pos::SERIALIZED_BLOCK_EVIDENCE_SIZE)) {
+        if (vRecv.size() != pos::SERIALIZED_HYBRID_BLOCK_EVIDENCE_SIZE) {
             LOCK(cs_main);
             Misbehaving(pfrom->GetId(), 20, "invalid posbevid size");
             return false;
@@ -2904,7 +2904,7 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
     else if (strCommand == NetMsgType::POSVOTEEVIDENCE)
     {
         if (IsInitialBlockDownload() || fImporting || fReindex) return true;
-        if (vRecv.size() != (chainparams.GetConsensus().fPoSPostQuantum ? 7923 : pos::SERIALIZED_VOTE_EVIDENCE_SIZE)) {
+        if (vRecv.size() != pos::SERIALIZED_HYBRID_VOTE_EVIDENCE_SIZE) {
             LOCK(cs_main);
             Misbehaving(pfrom->GetId(), 20, "invalid posvevid size");
             return false;
@@ -2968,7 +2968,7 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
     {
         if (IsInitialBlockDownload() || fImporting || fReindex) return true;
 
-        if (vRecv.size() != (chainparams.GetConsensus().fPoSPostQuantum ? 3961 : pos::SERIALIZED_CHECKPOINT_VOTE_SIZE)) {
+        if (vRecv.size() != pos::SERIALIZED_HYBRID_CHECKPOINT_VOTE_SIZE) {
             LOCK(cs_main);
             Misbehaving(pfrom->GetId(), 20, "invalid posvote size");
             return false;

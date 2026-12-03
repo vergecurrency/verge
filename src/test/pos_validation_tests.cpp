@@ -6,6 +6,7 @@
 #include <chain.h>
 #include <chainparams.h>
 #include <pos/block.h>
+#include <pos/consensus.h>
 #include <pos/crypto.h>
 #include <pos/pqcrypto.h>
 #include <streams.h>
@@ -29,7 +30,21 @@ struct FixtureData {
     CBlock block;
 };
 
-FixtureData MakeFixture()
+void SignVote(const unsigned char secret[32], const pos::experimental::MLDSA44Key& pq_key,
+              uint32_t network, pos::CheckpointVote& vote)
+{
+    vote.version = pos::HYBRID_POS_OBJECT_VERSION;
+    unsigned char auxiliary[32]{};
+    pos::experimental::HybridPublicKey public_key;
+    pos::experimental::HybridSignature signature;
+    BOOST_REQUIRE(pos::experimental::SignHybrid(secret, auxiliary, pq_key, network,
+        pos::experimental::HybridPurpose::VOTE, pos::GetVoteSigningHash(vote), public_key, signature));
+    std::copy(signature.schnorr.begin(), signature.schnorr.end(), vote.signature);
+    vote.pq_public_key = std::move(public_key.mldsa);
+    vote.pq_signature = std::move(signature.mldsa);
+}
+
+FixtureData MakeFixture(bool hybrid = true)
 {
     FixtureData fixture;
     fixture.secret[31] = 3;
@@ -98,6 +113,33 @@ FixtureData MakeFixture()
     reward.vout.emplace_back(
         0, pos::GetBlockCommitmentScript(
                pos::GetBlockCommitment(fixture.block.posExtension)));
+    if (hybrid) {
+        auto& data = fixture.snapshot.entries[0].bond.data;
+        data.version = pos::HYBRID_POS_OBJECT_VERSION;
+        std::fill(std::begin(data.vrf_public_key), std::end(data.vrf_public_key), 0);
+        data.reward_key_id.SetNull();
+        data.withdrawal_key_id.SetNull();
+        pos::experimental::MLDSA44Key pq_key;
+        BOOST_REQUIRE(pq_key.MakeNewKey());
+        std::vector<unsigned char> public_key;
+        BOOST_REQUIRE(pq_key.GetPublicKey(public_key));
+        data.pq_signing_key_id = pos::experimental::GetMLDSA44KeyId(public_key);
+        data.pq_reward_key_id = uint256S("03");
+        data.pq_withdrawal_key_id = uint256S("04");
+        fixture.snapshot.root = pos::ComputeSnapshotRoot(fixture.snapshot.entries);
+        BOOST_REQUIRE(pos::BuildPublicStakeProof(fixture.snapshot, 3, uint256S("05"), 10, proof));
+        fixture.block.posExtension.version = authorization.version = pos::HYBRID_POS_OBJECT_VERSION;
+        authorization.stake_proof_hash = pos::GetTaggedHash(pos::HashDomain::STAKE_PROOF, proof);
+        pos::experimental::HybridPublicKey key;
+        pos::experimental::HybridSignature signature;
+        BOOST_REQUIRE(pos::experimental::SignHybrid(fixture.secret, auxiliary, pq_key, 3,
+            pos::experimental::HybridPurpose::BLOCK, pos::GetBlockSigningHash(authorization), key, signature));
+        std::copy(signature.schnorr.begin(), signature.schnorr.end(), authorization.signature);
+        authorization.pq_public_key = std::move(key.mldsa);
+        authorization.pq_signature = std::move(signature.mldsa);
+        reward.vout[0].scriptPubKey = GetScriptForDestination(PQKeyHash(data.pq_reward_key_id));
+        reward.vout[1].scriptPubKey = pos::GetBlockCommitmentScript(pos::GetBlockCommitment(fixture.block.posExtension));
+    }
     fixture.block.vtx.push_back(MakeTransactionRef(reward));
     return fixture;
 }
@@ -108,6 +150,7 @@ struct BondValidationFixture {
     pos::BondData data;
     COutPoint outpoint;
     unsigned char secret[32]{};
+    pos::experimental::MLDSA44Key pq_key;
 
     BondValidationFixture()
     {
@@ -116,11 +159,13 @@ struct BondValidationFixture {
         params.nPoSStakeMaturity = 720;
         params.nPoSUnbondingBlocks = 5;
         secret[31] = 3;
-        unsigned char vrf_secret[32]{};
         BOOST_REQUIRE(pos::GetSchnorrPublicKey(secret, data.signing_public_key));
-        BOOST_REQUIRE(pos::DeriveVrfKey(secret, vrf_secret, data.vrf_public_key));
-        data.reward_key_id.SetHex("01");
-        data.withdrawal_key_id.SetHex("02");
+        data.version = pos::HYBRID_POS_OBJECT_VERSION;
+        BOOST_REQUIRE(pq_key.MakeNewKey());
+        std::vector<unsigned char> public_key;
+        BOOST_REQUIRE(pq_key.GetPublicKey(public_key));
+        data.pq_signing_key_id = data.pq_reward_key_id = data.pq_withdrawal_key_id =
+            pos::experimental::GetMLDSA44KeyId(public_key);
         CMutableTransaction tx;
         tx.vin.emplace_back(COutPoint(uint256S("09"), 0));
         tx.vout.emplace_back(params.nPoSMinStake, pos::GetBondScript(data));
@@ -152,6 +197,9 @@ BOOST_AUTO_TEST_CASE(snapshot_and_authorization)
                     fixture.block, fixture.snapshot,
                     pos::INITIAL_SNAPSHOT_EPOCH) ==
                 pos::ValidationError::AUTHORIZATION_SIGNATURE);
+    const FixtureData classical = MakeFixture(false);
+    BOOST_CHECK(pos::CheckStakeAuthorization(classical.block, classical.snapshot,
+        pos::INITIAL_SNAPSHOT_EPOCH) == pos::ValidationError::AUTHORIZATION_SIGNATURE);
 }
 
 BOOST_AUTO_TEST_CASE(hybrid_authorization_requires_the_immutable_bond_key)
@@ -206,7 +254,7 @@ BOOST_AUTO_TEST_CASE(hybrid_authorization_requires_the_immutable_bond_key)
 
 BOOST_AUTO_TEST_CASE(versioned_bond_records_preserve_legacy_encoding)
 {
-    FixtureData fixture = MakeFixture();
+    FixtureData fixture = MakeFixture(false);
     auto bond = fixture.snapshot.entries[0].bond;
     BOOST_CHECK_EQUAL(GetSerializeSize(bond, SER_DISK, 0), 117U);
     CDataStream legacy(SER_DISK, 0);
@@ -245,28 +293,25 @@ BOOST_AUTO_TEST_CASE(parent_authentication_rejects_nonmembers_and_bad_proofs_wit
     BondValidationFixture fixture;
     CBlock block = MakeFixture().block;
     auto& proof = block.posExtension.stake_proof;
-    proof.bond_outpoint = fixture.outpoint;
-    proof.slot = 100;
-    proof.snapshot_epoch = pos::INITIAL_SNAPSHOT_EPOCH;
-    proof.snapshot_root = fixture.state.FindSnapshot(pos::INITIAL_SNAPSHOT_EPOCH)->root;
-    proof.epoch_seed = *fixture.state.FindEpochSeed(0);
-    std::copy(std::begin(fixture.data.signing_public_key), std::end(fixture.data.signing_public_key),
-              proof.signing_public_key);
-    unsigned char vrf_secret[32]{};
-    BOOST_REQUIRE(pos::DeriveVrfKey(fixture.secret, vrf_secret, proof.vrf_public_key));
-    const auto input = pos::GetVrfInput(fixture.params.nPoSNetworkId, proof.epoch_seed,
-                                       proof.slot, proof.bond_outpoint);
-    BOOST_REQUIRE(pos::VrfProve(vrf_secret, input.data(), input.size(),
-        proof.vrf_public_key, proof.vrf_output, proof.vrf_proof));
+    BOOST_REQUIRE(pos::BuildPublicStakeProof(
+        *fixture.state.FindSnapshot(pos::INITIAL_SNAPSHOT_EPOCH),
+        fixture.params.nPoSNetworkId, *fixture.state.FindEpochSeed(0), 100, proof));
     auto& authorization = block.posExtension.authorization;
+    block.posExtension.version = authorization.version = pos::HYBRID_POS_OBJECT_VERSION;
+    authorization.network_id = fixture.params.nPoSNetworkId;
     authorization.parent_randomness = proof.epoch_seed;
     authorization.bond_outpoint = proof.bond_outpoint;
     authorization.slot = proof.slot;
     authorization.stake_proof_hash = pos::GetTaggedHash(pos::HashDomain::STAKE_PROOF, proof);
     unsigned char auxiliary[32]{};
-    unsigned char public_key[32];
-    BOOST_REQUIRE(pos::SignSchnorr(fixture.secret, pos::GetBlockSigningHash(authorization),
-        auxiliary, authorization.signature, public_key));
+    pos::experimental::HybridPublicKey public_key;
+    pos::experimental::HybridSignature signature;
+    BOOST_REQUIRE(pos::experimental::SignHybrid(fixture.secret, auxiliary, fixture.pq_key,
+        fixture.params.nPoSNetworkId, pos::experimental::HybridPurpose::BLOCK,
+        pos::GetBlockSigningHash(authorization), public_key, signature));
+    std::copy(signature.schnorr.begin(), signature.schnorr.end(), authorization.signature);
+    authorization.pq_public_key = std::move(public_key.mldsa);
+    authorization.pq_signature = std::move(signature.mldsa);
     const uint256 before = SerializeHash(fixture.state);
     BOOST_CHECK(pos::CheckProducerAtParent(block, fixture.state, 0, 1000,
         fixture.params) == pos::ValidationError::NONE);
@@ -276,8 +321,9 @@ BOOST_AUTO_TEST_CASE(parent_authentication_rejects_nonmembers_and_bad_proofs_wit
         fixture.params) == pos::ValidationError::BOND_MISSING);
     block = valid;
     block.posExtension.stake_proof.vrf_proof[1] ^= 1;
+    block.posExtension.authorization.signature[0] ^= 1;
     BOOST_CHECK(pos::CheckProducerAtParent(block, fixture.state, 0, 1000,
-        fixture.params) == pos::ValidationError::VRF_INVALID);
+        fixture.params) == pos::ValidationError::AUTHORIZATION_SIGNATURE);
     block = valid;
     block.posExtension.stake_proof.epoch_seed = uint256S("bad");
     BOOST_CHECK(pos::CheckProducerAtParent(block, fixture.state, 0, 1000,
@@ -328,22 +374,19 @@ BOOST_AUTO_TEST_CASE(signed_surround_evidence_includes_final_pow_source)
         inner.source_checkpoint_root = uint256S("13");
         inner.target_epoch = 2;
         inner.target_checkpoint_root = uint256S("14");
-        unsigned char auxiliary[32]{};
-        unsigned char public_key[32];
-        BOOST_REQUIRE(pos::SignSchnorr(fixture.secret, pos::GetVoteSigningHash(outer),
-                                       auxiliary, outer.signature, public_key));
-        BOOST_REQUIRE(pos::SignSchnorr(fixture.secret, pos::GetVoteSigningHash(inner),
-                                       auxiliary, inner.signature, public_key));
+        SignVote(fixture.secret, fixture.pq_key, fixture.params.nPoSNetworkId, outer);
+        SignVote(fixture.secret, fixture.pq_key, fixture.params.nPoSNetworkId, inner);
         pos::VoteEquivocationEvidence evidence;
+        evidence.version = pos::HYBRID_POS_OBJECT_VERSION;
         evidence.first = outer;
         evidence.second = inner;
         if (pos::GetVoteSigningHash(evidence.second) < pos::GetVoteSigningHash(evidence.first)) {
             std::swap(evidence.first, evidence.second);
         }
-        BOOST_CHECK(pos::CheckVoteEvidence(evidence, fixture.state, 3) == pos::ValidationError::NONE);
-        BOOST_CHECK(pos::CheckVoteEvidence(evidence, fixture.state, 2) == pos::ValidationError::VOTE_CHECKPOINT);
+        BOOST_CHECK(pos::CheckVoteEvidence(evidence, fixture.state, 3, fixture.params.nPoSNetworkId) == pos::ValidationError::NONE);
+        BOOST_CHECK(pos::CheckVoteEvidence(evidence, fixture.state, 2, fixture.params.nPoSNetworkId) == pos::ValidationError::VOTE_CHECKPOINT);
         evidence.second.signature[0] ^= 1;
-        BOOST_CHECK(pos::CheckVoteEvidence(evidence, fixture.state, 3) == pos::ValidationError::EVIDENCE_SIGNATURE);
+        BOOST_CHECK(pos::CheckVoteEvidence(evidence, fixture.state, 3, fixture.params.nPoSNetworkId) == pos::ValidationError::EVIDENCE_SIGNATURE);
     }
 }
 
@@ -358,6 +401,7 @@ BOOST_AUTO_TEST_CASE(producer_eligibility_obeys_delayed_penalty_not_withdrawal_l
     BOOST_CHECK(pos::CheckBondEligibility(fixture.outpoint, bond, fixture.state, 0, 721,
                                          fixture.params) == pos::ValidationError::NONE);
     pos::BlockEquivocationEvidence evidence;
+    evidence.version = evidence.first.version = evidence.second.version = pos::HYBRID_POS_OBJECT_VERSION;
     evidence.first.network_id = fixture.params.nPoSNetworkId;
     evidence.first.parent_block_root = uint256S("20");
     evidence.first.candidate_header_hash = uint256S("21");
@@ -369,10 +413,15 @@ BOOST_AUTO_TEST_CASE(producer_eligibility_obeys_delayed_penalty_not_withdrawal_l
     evidence.second = evidence.first;
     evidence.second.candidate_header_hash = uint256S("25");
     unsigned char auxiliary[32]{};
-    unsigned char public_key[32];
     for (pos::BlockAuthorization* authorization : {&evidence.first, &evidence.second}) {
-        BOOST_REQUIRE(pos::SignSchnorr(fixture.secret, pos::GetBlockSigningHash(*authorization),
-                                       auxiliary, authorization->signature, public_key));
+        pos::experimental::HybridPublicKey public_key;
+        pos::experimental::HybridSignature signature;
+        BOOST_REQUIRE(pos::experimental::SignHybrid(fixture.secret, auxiliary, fixture.pq_key,
+            fixture.params.nPoSNetworkId, pos::experimental::HybridPurpose::BLOCK,
+            pos::GetBlockSigningHash(*authorization), public_key, signature));
+        std::copy(signature.schnorr.begin(), signature.schnorr.end(), authorization->signature);
+        authorization->pq_public_key = std::move(public_key.mldsa);
+        authorization->pq_signature = std::move(signature.mldsa);
     }
     if (pos::GetBlockSigningHash(evidence.second) < pos::GetBlockSigningHash(evidence.first)) {
         std::swap(evidence.first, evidence.second);
@@ -446,11 +495,15 @@ BOOST_AUTO_TEST_CASE(checkpoint_link_does_not_require_orphan_headers)
     unsigned char secret[32]{};
     secret[31] = 3;
     pos::BondData bond;
-    unsigned char vrf_secret[32]{};
+    bond.version = pos::HYBRID_POS_OBJECT_VERSION;
     BOOST_REQUIRE(pos::GetSchnorrPublicKey(secret, bond.signing_public_key));
-    BOOST_REQUIRE(pos::DeriveVrfKey(secret, vrf_secret, bond.vrf_public_key));
-    bond.reward_key_id.SetHex("01");
-    bond.withdrawal_key_id.SetHex("02");
+    pos::experimental::MLDSA44Key pq_key;
+    BOOST_REQUIRE(pq_key.MakeNewKey());
+    std::vector<unsigned char> public_key;
+    BOOST_REQUIRE(pq_key.GetPublicKey(public_key));
+    bond.pq_signing_key_id = pos::experimental::GetMLDSA44KeyId(public_key);
+    bond.pq_reward_key_id = uint256S("01");
+    bond.pq_withdrawal_key_id = uint256S("02");
     CMutableTransaction create;
     create.vin.emplace_back(COutPoint(uint256S("09"), 0));
     create.vout.emplace_back(params.nPoSMinStake, pos::GetBondScript(bond));
@@ -476,10 +529,7 @@ BOOST_AUTO_TEST_CASE(checkpoint_link_does_not_require_orphan_headers)
     vote.target_checkpoint_root = checkpoint.GetHash();
     vote.head_slot = 101;
     vote.head_block_root = uint256S("03");
-    unsigned char auxiliary[32]{};
-    BOOST_REQUIRE(pos::SignSchnorr(secret, pos::GetVoteSigningHash(vote),
-                                    auxiliary, vote.signature,
-                                    bond.signing_public_key));
+    SignVote(secret, pq_key, params.nPoSNetworkId, vote);
     CBlock containing;
     containing.posExtension.votes.push_back(vote);
     BOOST_CHECK(pos::CheckVotesAndEvidence(containing, state, 2,

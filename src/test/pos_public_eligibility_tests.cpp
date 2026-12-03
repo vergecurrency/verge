@@ -41,14 +41,18 @@ pos::StakeSnapshot Snapshot(const std::vector<CAmount>& weights)
 
 BOOST_FIXTURE_TEST_SUITE(pos_public_eligibility_tests, BasicTestingSetup)
 
-BOOST_AUTO_TEST_CASE(network_selection_is_explicit)
+BOOST_AUTO_TEST_CASE(all_networks_activate_pq_with_bonds)
 {
-    BOOST_CHECK(!CreateChainParams(CBaseChainParams::MAIN)->GetConsensus().fPoSPublicEligibility);
-    BOOST_CHECK(CreateChainParams(CBaseChainParams::TESTNET)->GetConsensus().fPoSPublicEligibility);
-    BOOST_CHECK(CreateChainParams(CBaseChainParams::REGTEST)->GetConsensus().fPoSPublicEligibility);
-    BOOST_CHECK(!CreateChainParams(CBaseChainParams::MAIN)->GetConsensus().fPoSPostQuantum);
-    BOOST_CHECK(CreateChainParams(CBaseChainParams::TESTNET)->GetConsensus().fPoSPostQuantum);
-    BOOST_CHECK(CreateChainParams(CBaseChainParams::REGTEST)->GetConsensus().fPoSPostQuantum);
+    for (const auto network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::REGTEST}) {
+        const auto chainparams = CreateChainParams(network);
+        const auto& params = chainparams->GetConsensus();
+        BOOST_CHECK(!params.ArePQRulesActive(params.nPoSBondRulesHeight - 1));
+        BOOST_CHECK(params.ArePQRulesActive(params.nPoSBondRulesHeight));
+        BOOST_CHECK(params.ArePQRulesActive(params.nPoSActivationHeight));
+    }
+    const auto main = CreateChainParams(CBaseChainParams::MAIN);
+    BOOST_CHECK_EQUAL(main->GetConsensus().nPoSActivationHeight, 9780000);
+    BOOST_CHECK_EQUAL(main->GetConsensus().nPoSBondRulesHeight, 9759120);
 }
 
 BOOST_AUTO_TEST_CASE(fixed_public_selection_vector)
@@ -167,7 +171,7 @@ BOOST_AUTO_TEST_CASE(public_proof_validation_and_no_legacy_fallback)
     block.posExtension.stake_proof.snapshot_epoch++;
     BOOST_CHECK(pos::CheckStakeEligibility(block, snapshot, params) == pos::ValidationError::SNAPSHOT_MISMATCH);
     block = valid;
-    params.fPoSPublicEligibility = false;
+    block.posExtension.stake_proof.version = pos::POS_OBJECT_VERSION;
     BOOST_CHECK(pos::CheckStakeEligibility(block, snapshot, params) == pos::ValidationError::ELIGIBILITY_SCHEME);
     COutPoint winner;
     uint256 changed;

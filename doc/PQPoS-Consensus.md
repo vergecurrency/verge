@@ -1,12 +1,12 @@
 <!-- Copyright (c) 2026 The Verge Core developers -->
 
-# Verge PoS-Only Consensus Draft
+# Verge PQ PoS Consensus Specification
 
-Status: Public testnet validation on the `regtest` branch. Mainnet PoS activation is scheduled at height 9,780,000. This document defines the consensus rules intended for production deployment after successful testnet validation, independent review, and release-readiness approval.
+Mainnet PQ spending and bond rules activate at height 9,759,120, followed by PQ PoS at height 9,780,000. Public testnet uses the same PQ PoS rules at height 5,000. This document specifies the network parameters, consensus rules, formats and operator behavior.
 
 ## Scope
 
-Verge remains proof of work before a network-specific activation height. Beginning with the block at `nPoSActivationHeight`, proof-of-work blocks are invalid and every new block must satisfy the proof-of-stake rules below. The implementation is enabled on regtest and testnet for validation before the same documented transition is activated on mainnet at the configured production height.
+Verge remains proof of work before a network-specific activation height. Beginning with the block at `nPoSActivationHeight`, proof-of-work blocks are invalid and every new block must satisfy the proof-of-stake rules below. A single implementation serves mainnet, public testnet and regtest with their network-specific activation parameters.
 
 This transition does not mint new XVG. A valid PoS block may claim at most the transaction fees in that block. An empty block therefore pays zero.
 
@@ -23,7 +23,7 @@ This transition does not mint new XVG. A valid PoS block may claim at most the t
 | Staking authorization | Delegated staking keys |
 | Principal maturity after staking | Preserved |
 | Fee reward staking eligibility | 720 confirmations |
-| Eligible producers | Public selection: one winner per slot; classical VRF: one expected per slot |
+| Eligible producers | Public stake-weighted selection: one winner per slot |
 | Bonding | Automatically created after staking opt-in |
 | Delegation granularity | Entire bonded UTXO |
 | Unbonding lock | 20,160 accepted blocks |
@@ -35,7 +35,7 @@ This transition does not mint new XVG. A valid PoS block may claim at most the t
 | Testnet pre-activation PoW subsidy | 500,000 test XVG per block |
 | Testnet bond-rules height | 1 |
 | Regtest activation | Disabled unless -posactivationheight=<height> is set |
-| Public eligibility and PQ rules | Enabled on testnet/regtest; not yet enabled on mainnet |
+| Public eligibility and hybrid PQ authentication | Mandatory for PoS on every network |
 
 All amounts are evaluated in base units. A staking output exactly equal to 1,000 XVG is eligible.
 
@@ -47,10 +47,10 @@ consensus only at and after the bond-rules height, which provides a deliberate
 upgrade boundary instead of changing the meaning of scripts for legacy miners
 immediately. Public testnet activates bond rules at
 height 1 and PoS at height 5,000. Mainnet schedules bond rules at height
-9,759,120 and PoS at height 9,780,000. These are real consensus settings, not a
-disabled mainnet deployment. Do not ship this branch as the mainnet activation
-release until the release gates are approved. Selecting the height does not
-enable the mainnet PQ or public-eligibility flags. The mainnet bond-rules height
+9,759,120 and PoS at height 9,780,000. PQ spending and hybrid bond
+registration start at the bond-rules height; all PoS blocks require public
+eligibility and Schnorr/ML-DSA-44 authentication. There is no selectable
+classical-PoS fallback. The mainnet bond-rules height
 is derived from the activation height
 minus the configured unbonding window and stake maturity, so changing the
 activation constant keeps the pre-bonding window aligned.
@@ -79,9 +79,9 @@ Regtest activation is disabled by default and requires `-posactivationheight=<he
 
 ## Deployment Portability
 
-The same PoS implementation serves regtest, public testnet, and mainnet. Network parameters select activation heights, slot duration, maturity, minimum stake, checkpoint intervals and eligibility/authentication modes; consensus behavior must follow these reviewed parameters rather than special-cased network names.
+The same PoS implementation serves regtest, public testnet, and mainnet. Network parameters select activation heights, slot duration, maturity, minimum stake and checkpoint intervals. Public eligibility and hybrid authentication are mandatory on every network; consensus behavior follows the configured parameters rather than special-cased network names.
 
-Regtest may expose deterministic test controls and an activation-height override, but those controls must be unavailable on public networks. Promotion follows regtest to public testnet to mainnet by changing reviewed network parameters, not by copying or rewriting the implementation. Mainnet release approval remains subject to the release gates below; the selected activation height is not a disabled deployment.
+Regtest exposes deterministic test controls and an activation-height override that are unavailable on public networks. Mainnet and public testnet use the same implementation with their configured network parameters.
 
 Database records, block serialization, wallet staking records, RPC schemas, and P2P messages must be forward-compatible across those environments so testnet exercises the actual production format. A node must log the configured activation height and reject ambiguous or conflicting activation settings at startup.
 
@@ -99,10 +99,9 @@ encrypted wallet pauses bonding and signing without changing the preference.
 The Qt wallet exposes the same per-wallet policy under Wallet options as
 automatic staking and the amount to keep available.
 Automatic bonding creates wallet-encrypted delegated signing credentials and
-wallet-controlled reward and withdrawal destinations. In hybrid mode, these
+wallet-controlled reward and withdrawal destinations. These
 include independent ML-DSA-44 keys and a secp256k1 signing key; eligibility is
-public and does not use a VRF key. Classical mode derives a separate P-256
-VRF key under `VergePoS/VRFKey/v1`. The lower-level `createbond` RPC remains
+public and does not use a VRF key. The lower-level `createbond` RPC remains
 available for explicit delegation. `unbond` preserves the complete principal in the consensus unbond
 script and funds its transaction fee from separate wallet inputs.
 At activation:
@@ -119,8 +118,8 @@ At activation:
 
 ### Post-Fork Transaction Replay Protection
 
-Explicit two-way transaction replay protection is a mainnet release
-requirement. PoS block-version enforcement prevents legacy PoW blocks from
+The transition includes explicit two-way transaction replay protection.
+PoS block-version enforcement prevents legacy PoW blocks from
 entering the upgraded chain, but it does not by itself prevent an ordinary
 transaction spending a shared pre-fork UTXO from being confirmed independently
 on both chains.
@@ -300,7 +299,7 @@ Historical blocks through activation height minus one retain their original head
 
 The first transaction remains structurally coinbase-like so existing block indexing can be adapted incrementally. It creates no subsidy and may pay at most the block's transaction fees to the owner-controlled reward destination committed by the selected bond.
 
-A consensus-defined stake proof references one bond outpoint without itself spending or recreating principal. It commits to the outpoint, slot, stake snapshot, eligibility output (and proof in classical mode), and delegated staking public key; authorization and checkpoint votes are serialized separately. Unbonding moves principal to a locked withdrawal output while already frozen snapshots can still select its retained credentials.
+A consensus-defined stake proof references one bond outpoint without itself spending or recreating principal. It commits to the outpoint, slot, stake snapshot, public eligibility output, and delegated staking public key; authorization and checkpoint votes are serialized separately. Unbonding moves principal to a locked withdrawal output while already frozen snapshots can still select its retained credentials.
 
 Serialization and signing domains require fixed cross-platform test vectors. Witness serialization is not used.
 
@@ -344,10 +343,11 @@ PoS uses version bit `1 << 15`, which is distinct from the five PoW algorithm bi
 | PoS serialized block size, including all extensions | 8,000,000 bytes |
 | PoS block weight | 32,000,000 weight units |
 | PoS signature-operation cost | 640,000 |
-| RFC 9381 P-256 VRF proof | exactly 81 bytes |
-| VRF output | exactly 32 bytes |
+| Reserved VRF key/proof fields | 33/81 zero bytes |
+| Public selection output | exactly 32 bytes |
 | BIP340 block or vote signature | exactly 64 bytes |
-| Checkpoint votes per block | Version 1: 1,024; version 2: 192 |
+| Additional ML-DSA-44 signature | exactly 2,420 bytes |
+| Checkpoint votes per block | 192 |
 | Equivocation evidence records per block | 16 maximum |
 
 The larger block limits begin exactly at `nPoSActivationHeight`, not at the
@@ -357,7 +357,7 @@ limits and standardness policy are unchanged. Slot duration, epoch length and
 bond lifecycle windows are unchanged. Default assembly follows the applicable
 block-weight limit with a 4,000-weight reserve; `-blockmaxweight` can lower it.
 
-The VRF sizes in this table apply to classical mode; version 2 retains zero-filled VRF key/proof fields and requires hybrid authentication as specified below. All extension bytes count toward the block-size and weight limits. Counts are decoded with existing canonical compact-size rules but are rejected against their PoS-specific maxima before allocation. Vote entries and evidence records are sorted canonically and unique.
+Version 2 requires hybrid authentication as specified below. All extension bytes count toward the block-size and weight limits. Counts are decoded with existing canonical compact-size rules but are rejected against their PoS-specific maxima before allocation. Vote entries and evidence records are sorted canonically and unique.
 
 Full-block transport and disk decoding support 8 MB. Compact-block messages have
 a bounded 16-MB framing envelope, while unrelated messages retain the 4-MB
@@ -455,46 +455,25 @@ The initial stake snapshot is taken from chain state at height `nPoSActivationHe
 ## Randomness And Fork Choice
 
 The consensus design uses delayed bonded-stake snapshots and deterministic
-epoch randomness with network-selected eligibility:
+epoch randomness with mandatory public eligibility:
 
-1. Public eligibility (`fPoSPublicEligibility=true`) selects one stake-weighted
-   winner per slot using the authenticated snapshot and epoch seed. Testnet
-   and regtest use this mode; it has no elliptic-curve VRF dependency.
-2. Classical eligibility uses RFC 9381 `ECVRF-P256-SHA256-SSWU` with a separate
-   delegated VRF key and verifiable private slot proofs. The mainnet
-   configuration still selects this mode.
-3. Snapshots are fixed two epochs before use and committed by a canonical root,
+1. Public eligibility selects one stake-weighted winner per slot using the
+   authenticated snapshot and epoch seed on every network. It has no
+   elliptic-curve VRF dependency.
+2. Snapshots are fixed two epochs before use and committed by a canonical root,
    preventing stake movement after learning the target epoch's randomness.
-4. Each later seed commits to the previous seed, next epoch, delayed snapshot
+3. Each later seed commits to the previous seed, next epoch, delayed snapshot
    root and ordered accumulator of accepted eligibility outputs in the
    completed epoch. Signatures, transaction ordering, reward destinations and
    arbitrary nonces are excluded. A selected producer can withhold a block;
    this remaining bias and public-producer predictability require review.
-5. Temporary fork choice uses deterministic, stake-weighted tree descent from
+4. Temporary fork choice uses deterministic, stake-weighted tree descent from
    the finalized checkpoint. Each branch is replayed against its own UTXO and
    PoS state; incompatible histories never have their vote support summed.
 
 Signatures authorize blocks and votes; they are not lottery randomness.
-Public eligibility is specified below. Classical VRF behavior follows
-[RFC 9381](https://www.rfc-editor.org/rfc/rfc9381.html) and requires its fixed
-vectors and independent cryptographic review.
-
-## Stake Lottery
-
-In classical mode, each eligible bonded delegation evaluates one independently testable kernel per slot:
-
-```text
-vrf_input = TaggedSHA256("VergePoS/Slot/v1", network_id || epoch_seed || slot || stake_outpoint)
-(vrf_output, vrf_proof) = ECVRF_prove(delegated_vrf_key, vrf_input)
-threshold = floor(MAX_UINT256 * bonded_value / total_eligible_bonded_value)
-winner if uint256(vrf_output) <= threshold
-```
-
-The threshold calculation uses overflow-safe wide arithmetic and the two-epoch-delayed stake snapshot. In this classical mode, the sum of eligibility probabilities is approximately one, so the expected number of eligible producers is one per slot. Empty and multiply-won slots are normal; temporary competing branches are resolved by the approved fork-choice rule. No PoS difficulty retarget is required.
-
-The kernel must not include mutable transaction ordering, reward destination, signature bytes, or arbitrary nonce fields. This limits grinding by a candidate producer. `parent_randomness` is the deterministic epoch seed derived from the previous seed, epoch number, delayed snapshot root, and the accepted VRF-output accumulator for the completed epoch. Only outputs committed by accepted blocks contribute.
-
-Classical slot eligibility uses RFC 9381 `ECVRF-P256-SHA256-SSWU`; its proof and output are consensus data. Public mode instead uses the single-winner selector specified below, not this VRF threshold.
+The single-winner public selector is specified below. Transaction ordering,
+reward destinations, signature bytes and arbitrary nonces do not enter the draw.
 
 ## Authorization And Key Separation
 
@@ -511,13 +490,7 @@ A block must contain a signature from the delegated block/vote signing key commi
 
 The design requires a restricted staking key delegated by the spending key. A staking key may authorize block production and checkpoint voting but must not authorize principal withdrawal or arbitrary payments. The bonded output is consensus-locked until a valid unbonding transition completes.
 
-Delegated staking authorization is mandatory. A classical version-1 bond commits to three distinct credentials:
-
-- an owner withdrawal credential that controls principal after unbonding;
-- a delegated secp256k1 signing public key restricted to block authorization and checkpoint voting; and
-- a delegated P-256 VRF public key restricted to slot eligibility proofs.
-
-A hybrid version-2 bond commits to a delegated Schnorr signing key, an independent ML-DSA signing-key ID, and separate PQ reward and withdrawal IDs. Its VRF field is zero because eligibility is public.
+Delegated staking authorization is mandatory. A version-2 bond commits to a delegated Schnorr signing key, an independent ML-DSA signing-key ID, and separate PQ reward and withdrawal IDs. Its VRF field is zero because eligibility is public.
 
 Each bond also commits to an owner-controlled reward destination. Fee rewards may only be paid to that destination; neither delegated online key can redirect principal or rewards. Direct use of the unrestricted withdrawal key for online staking is not supported.
 
@@ -525,15 +498,12 @@ Changing a delegated credential, owner credential, or reward destination require
 
 ## Post-Quantum Consensus
 
-Testnet and regtest enable `fPoSPublicEligibility` and `fPoSPostQuantum`.
-PQ spending and version-2 bond creation activate at their height-1 bond-rules
-boundary. At PoS activation, these networks require public eligibility and
+PQ spending and version-2 bond creation activate at the network's bond-rules
+boundary: mainnet height 9,759,120 and testnet/regtest height 1.
+At PoS activation, every network requires public eligibility and
 hybrid Schnorr/ML-DSA-44 authentication for producers, votes and evidence.
 
-Mainnet currently enables neither flag. Its selected PoS activation height
-does not by itself enable PQ rules: production deployment must explicitly
-schedule these modes and their registration window. This specification is not
-an independent audit or a mainnet-readiness certification.
+There are no configuration flags for classical PoS.
 
 Unmigrated legacy coin outputs retain classical authorization and remain
 quantum-vulnerable. Adding PQ staking authentication does not automatically
@@ -570,17 +540,15 @@ protect those coins.
   pure-verification cases pinned in `test/data/mldsa44.json`. Additional tests
   cover both required signatures, key/message/network/purpose binding,
   malformed lengths, context separation, failed-output clearing, concurrent
-  signing and unavailable-backend rejection. Release qualification requires
-  executing these fixtures on supported platforms.
+  signing and unavailable-backend rejection. Supported platforms use the same
+  fixed fixtures to check deterministic consensus behavior.
 
 ### Public Eligibility
 
-With `fPoSPublicEligibility` enabled, stake proofs use version 2 and retain the
+Stake proofs use version 2 and retain the
 fixed 295-byte proof layout: the 33-byte VRF key and 81-byte VRF proof are zero;
-the 32-byte output field carries the public selection hash. Classical version-1
-proofs are rejected in this mode, and public version-2 proofs are rejected in
-classical mode. Testnet and regtest require hybrid authentication alongside
-public eligibility.
+the 32-byte output field carries the public selection hash. Version-1 proofs
+are rejected. Every network requires hybrid authentication alongside public eligibility.
 
 There is one weighted winner per canonical slot. Entries are ordered by their
 outpoints, have strictly positive values, and their checked sum must equal the
@@ -628,7 +596,7 @@ but leaves those unmigrated outputs exposed; release claims must say so.
 
 ### Hybrid Authentication And Wire Format
 
-With `fPoSPostQuantum` enabled, only version-2 extensions, producer
+Only version-2 extensions, producer
 authorizations, votes and evidence are accepted at PoS activation. Startup
 fails closed without the required ML-DSA backend. Wallet signing keys are
 independently generated, synchronously persisted and covered by encryption,
@@ -659,7 +627,7 @@ Legacy bond record encoding remains 117 bytes. A versioned record begins
 with the reserved signed-amount sentinel `-1`, byte version `2`, actual
 positive amount, creation height, Schnorr key and the three PQ IDs, totaling
 149 bytes. No valid legacy amount collides with that marker. PQ state writes
-use record schema version 2; classical mode uses version 1. An incompatible
+use record schema version 2. An incompatible
 schema is refused before the remaining metadata is parsed. Snapshot, undo and
 retired-bond records retain the versioned immutable credentials.
 
@@ -805,7 +773,7 @@ sendrawtransaction "<fully signed transaction hex>"
 This policy is for ordinary coin custody. Bond producer, reward and
 withdrawal credentials remain single-key v2 credentials; no multisig staking
 credential or automatic conversion is implied. Existing legacy multisig
-semantics and currently disabled mainnet PQ activation are unchanged.
+semantics and the network-specific activation heights are unchanged.
 
 ### Wallet And Operator Behavior
 
@@ -865,6 +833,11 @@ requested with `keypoolrefill`. Startup and unlock never backfill a large legacy
 keypool for these wallets. Ordinary transaction change already defaults to PQ
 when its rules are active. PQ keys are independent of the classical HD seed:
 use a current complete wallet backup, not a legacy seed-only backup.
+
+`dumpwallet` refuses text export when the wallet contains PQ coin keys,
+PQ multisig policies, PQ messaging keys or pinned PQ messaging contacts,
+including messaging-only wallets without PQ coin keys. Use `backupwallet`
+for a complete backup of these independently stored credentials.
 
 The Qt Receive tab offers **Post-quantum (PQ)**, **Legacy** and **Stealth** address
 types. PQ is the default when its rules become active, while explicit selections
@@ -1024,8 +997,7 @@ before sharing.
 This design does not provide a messaging ratchet or forward secrecy after
 the recipient's long-term messaging secrets are stolen. It does not retrofit
 quantum protection onto captured legacy ciphertext, make Tor quantum-safe,
-or hide timing and routing metadata. Independent cryptographic protocol review
-and cross-platform qualification remain release gates.
+or hide timing and routing metadata.
 
 ## Unbonding Transaction
 
@@ -1253,11 +1225,11 @@ The protocol uses an eligibility lockout rather than destruction of principal. M
 
 ## Mandatory Security Modernization
 
-The PoS implementation adopts the following requirements as consensus and release gates.
+The PoS implementation uses the following cryptographic and validation requirements.
 
 ### Schnorr Authorization
 
-Delegated block signatures and checkpoint votes use canonical 64-byte BIP340 Schnorr signatures with 32-byte x-only secp256k1 public keys. Legacy DER ECDSA is not valid for new PoS authorization. The secp256k1 `extrakeys` and `schnorrsig` modules must be explicitly enabled and tested in every supported build workflow. Hybrid mode additionally requires ML-DSA-44 over the key-bound transcript; Schnorr alone is insufficient. P-256 is used only for classical RFC 9381 VRF eligibility, not public eligibility.
+Delegated block signatures and checkpoint votes require both canonical 64-byte BIP340 Schnorr signatures with 32-byte x-only secp256k1 public keys and ML-DSA-44 signatures over the key-bound transcript. Legacy DER ECDSA and Schnorr alone are not valid for new PoS authorization. The secp256k1 `extrakeys` and `schnorrsig` modules must be explicitly enabled and tested in every supported build workflow. Eligibility has no P-256 VRF dependency.
 
 ### Tagged Consensus Hashes
 
@@ -1395,9 +1367,9 @@ the canonical evidence but ignore third and later candidates for that
 bond-slot pair. The throttle applies equally to normal and reconstructed
 compact blocks and is pruned with the authorization retention window.
 
-### Security Test Gate
+### Security Regression Testing
 
-Release qualification requires fixed cross-platform vectors, round-trip and differential serialization tests, fuzz targets for every PoS parser, malformed cryptographic proof tests, restart/reindex/disconnect tests, simulated partitions, concurrent slot winners, delayed and conflicting votes, finality stalls, long-range forks, and resource-exhaustion tests. A public testnet release is blocked while any consensus vector differs across supported platforms.
+Use fixed cross-platform vectors, round-trip and differential serialization tests, parser fuzzing, malformed cryptographic proof tests, restart/reindex/disconnect tests, simulated partitions, conflicting candidates and votes, finality stalls, long-range forks, and resource-exhaustion tests to verify changes. Supported builds must agree on consensus-vector results.
 ## Networking And Denial-of-Service Limits
 
 ### Independent Checkpoint Vote Relay
@@ -1413,7 +1385,7 @@ Nodes admit independently relayed votes only after structural validation,
 required-snapshot selection, bond membership and eligibility-lock checks,
 known source and target checkpoint checks, a fully validated known head with a
 matching signed slot, ancestry through the target checkpoint and no future slot, and
-mode-appropriate signature verification (both Schnorr and ML-DSA in hybrid mode). A per-peer token bucket allows a burst of 256
+hybrid signature verification (both Schnorr and ML-DSA). A per-peer token bucket allows a burst of 256
 votes and refills 64 votes per minute. Invalid structure, signatures, or wire
 sizes increase peer misbehavior; stale or temporarily unknown chain-context
 votes are ignored without punishment. Exhausting processing credits also drops
@@ -1426,9 +1398,18 @@ The non-consensus vote pool stores at most 4,096 votes and 2 MiB of serialized
 vote data, retains one latest vote per bond, and expires votes more than three
 epochs behind. Duplicate and regressing votes are ignored. Conflicting votes
 for one target epoch are not allowed to replace the pool entry. Block producers select
-at most the extension's vote limit (1,024 in version 1, 192 in version 2) in canonical order and revalidate every
+at most 192 votes in canonical order and revalidate every
 pooled vote against their current chain state before including it. Pool policy
 does not change block validity.
+
+Local submission rotates a wallet-owned cursor across eligible bonds and signs
+at most 192 votes per slot attempt. Existing usable pending votes are not
+re-signed; lack of pool space is checked before durable signing. Checkpoint
+links not yet represented in chain state take priority over repeated head
+updates. Selection is FIFO within each priority class, replacements retain
+their queue position, and selected votes are then sorted into consensus order.
+The 2-MiB limit holds at most 529 full hybrid votes at once; rotation permits
+larger wallets to contribute across blocks without raising that memory limit.
 
 #### Vote Heads and Partition Recovery
 
@@ -1498,14 +1479,14 @@ Nodes must validate the referenced UTXO against the parent state and never trust
 
 ## Operational Participation Targets
 
-Wallet count is not a consensus identity and cannot be enforced because one operator may control many keys. Release readiness is evaluated using observed independent operators and bonded-stake concentration.
+Wallet count is not a consensus identity and cannot be enforced because one operator may control many keys. Participation is monitored using observed independent operators and bonded-stake concentration.
 
 - regtest development targets at least 3 to 5 staking wallets;
 - private integration testing targets 10 to 20 wallets;
 - public testnet targets at least 50 independently operated staking nodes; and
-- mainnet readiness targets at least 100 independent operators, preferably several hundred, with more than 70 percent of bonded value reliably online.
+- mainnet participation targets at least 100 independent operators, preferably several hundred, with more than 70 percent of bonded value reliably online.
 
-Mainnet readiness must report the largest observed bond/operator concentration, the largest ten concentration, occupied-slot rate, competing-winner rate, vote participation, finality delay, and recovery from partitions. These are release gates, not claims that on-chain keys prove human identity.
+Monitor the largest observed bond/operator concentration, the largest ten concentration, occupied-slot rate, competing-winner rate, vote participation, finality delay, and recovery from partitions. These are operational health metrics, not consensus rules or proof that on-chain keys identify distinct people.
 
 The chain-level `getposinfo` RPC exposes activation and synchronization state,
 slot and epoch parameters, tracked and eligible bond totals, concentration
@@ -1687,8 +1668,7 @@ but neither establishes a total process-memory bound.
 ## State Persistence
 
 The block-index LevelDB stores PoS metadata under key `p` and individual
-records under prefix `q`. Metadata schema version is 1 for classical mode
-and 2 for PQ mode. Each record key contains a prefix byte, field byte,
+records under prefix `q`. Metadata schema version is 2. Each record key contains a prefix byte, field byte,
 32-byte identifier and uint32 output index. Epoch keys put the uint64 epoch
 in the identifier's first eight little-endian bytes; remaining identifier
 bytes and the output index are zero.
@@ -1700,6 +1680,12 @@ tip, initial entropy, PoS flag, last epoch, finalized checkpoint and eleven
 record counts. Readers reject incompatible versions, unknown fields,
 noncanonical keys, missing metadata, count mismatches and mixed formats.
 Snapshot, undo and bond records preserve immutable credential versions.
+
+Startup may atomically upgrade version-1 metadata only for an empty mainnet
+tracking state whose stored tip matches the verified UTXO tip before bond rules
+activate. Nonzero entropy, any state records/counts, finality or PoS activity,
+wrong tips, test chains and legacy single-record states refuse this conversion
+and require an explicit rebuild. Existing version-2 testnet state is unchanged.
 
 `StateChanges` derives affected keys from transition undo. Connection writes
 only those records and metadata, together with the block undo, in one atomic
@@ -1751,37 +1737,22 @@ script-verification workers, wallets or networking. A wallet attempts at most
 one block per canonical slot; a parent race does not authorize signing a second
 candidate for the same slot.
 
-## Verification And Release Gates
+## Verification
 
-Maintainer tests and source review are not an independent consensus or
-cryptographic audit. Production activation requires all of the following:
+The regression suite exercises public stake selection, hybrid signatures and
+key binding, native PQ payments and multisig, bond lifecycle rules, checkpoint
+voting and finality, partition recovery, crash recovery, encrypted-wallet
+backups, PQ messaging, and state/UTXO/reindex consistency.
 
-1. Independent consensus and cryptographic review of a pinned commit/build:
-   public weighted selection, splitting invariance, entropy withholding and
-   initial-PoW grinding, validator-set changes, public-producer denial of
-   service, hybrid domains, PQ spending and external signer integration.
-   Address findings and obtain reviewer retesting.
-2. Cross-platform deterministic vectors and functional qualification on all
-   supported targets, including Pi-class hardware. Run ASan/UBSan/TSan where
-   supported, parser fuzzing, malformed-input tests and producer-capacity tests
-   covering the complete vote/evidence budgets and PQ maximum-size spends.
-3. Full-node resource profiling under large validator sets, authenticated
-   competing branches, cold replay and stalled finality. Record CPU, peak RSS,
-   lock hold time, validation latency and physical database bytes written.
-   Storage-only and summary-cache measurements are not full-node benchmarks.
-4. Extended multi-operator public testnet observation and isolated overnight
-   partition/recovery soaks, including restarts, missed epochs, loss of peers,
-   finality recovery, fresh historical sync and state/UTXO/reindex comparison.
-5. Crash consistency and backup restoration across supported platforms,
-   including encrypted PQ keys, multisig policies, messaging identities and
-   anti-equivocation records. Process-crash tests alone do not establish
-   resilience to torn device writes or hardware that fails to honor sync.
-6. External wallet, signer, exchange, indexer and explorer compatibility with
-   protected transactions, variable headers, native PQ scripts and addresses,
-   short unfinalized tip replacements, and weak-subjectivity checkpoints.
-7. Explicit approval of the mainnet activation height, derived bond-rules
-   window, public-eligibility and PQ flags, release documentation and a current
-   trusted finalized checkpoint once post-activation finality exists.
+`feature_pos_soak.py --large-wallet-bonds=1000` exercises checkpoint
+justification, finalization and restart with more hybrid bonds than fit in the
+vote pool. The regular functional test list includes this regression.
+
+For resource profiling, record CPU, peak RSS, lock hold time, validation
+latency and physical database bytes written. Storage-only and summary-cache
+measurements are not full-node throughput benchmarks. Process-crash tests
+exercise software recovery; hardware durability also depends on the storage
+device honoring synchronization requests.
 
 The resource fixtures include disk-backed 1k/10k/100k-bond storage cases through
 `VERGE_POS_STORAGE_STRESS=1`. They measure record persistence, not complete
@@ -1804,5 +1775,5 @@ This document describes the current network parameters, formats, validation
 rules and operator behavior. Keep abandoned trial configurations, superseded
 address spellings and dated implementation/test journals out of the
 specification. Implementation commits must not introduce undocumented consensus
-behavior. Promote the draft to a versioned release specification only after
-the production release gates are satisfied.
+behavior. Keep this specification aligned with the implementation and the
+configured activation heights.

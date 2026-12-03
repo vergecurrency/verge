@@ -17,7 +17,6 @@
 #include <pos/pqcrypto.h>
 #include <pos/validation.h>
 #include <pos/votepool.h>
-#include <pos/vrf.h>
 #include <random.h>
 #include <shutdown.h>
 #include <support/cleanse.h>
@@ -88,31 +87,24 @@ bool BuildVote(CWallet& wallet, const pos::State& state, const COutPoint& bond_o
     vote.head_slot = head_slot.global_slot;
     vote.head_block_root = head->GetBlockHash();
     pos::experimental::MLDSA44Key pq_key;
-    if (params.fPoSPostQuantum) {
-        vote.version = 2;
-        if (!wallet.GetPQKey(member->bond.data.pq_signing_key_id, pq_key) ||
-            !pq_key.GetPublicKey(vote.pq_public_key)) return false;
-        vote.pq_signature.resize(pos::MLDSA44_SIGNATURE_SIZE);
-    }
+    vote.version = pos::HYBRID_POS_OBJECT_VERSION;
+    if (!wallet.GetPQKey(member->bond.data.pq_signing_key_id, pq_key) ||
+        !pq_key.GetPublicKey(vote.pq_public_key)) return false;
+    vote.pq_signature.resize(pos::MLDSA44_SIGNATURE_SIZE);
     if (!wallet.RecordPoSVoteSigning(params, vote,
                                     member->bond.data.signing_public_key)) return false;
     unsigned char auxiliary[32];
     GetRandBytes(auxiliary, sizeof(auxiliary));
     unsigned char public_key[pos::SCHNORR_PUBLIC_KEY_SIZE];
-    bool signed_vote;
-    if (params.fPoSPostQuantum) {
-        pos::experimental::HybridPublicKey hybrid_key;
-        pos::experimental::HybridSignature hybrid_signature;
-        signed_vote = pos::experimental::SignHybrid(key.begin(), auxiliary, pq_key,
-            params.nPoSNetworkId, pos::experimental::HybridPurpose::VOTE,
-            pos::GetVoteSigningHash(vote), hybrid_key, hybrid_signature);
-        std::copy(hybrid_key.schnorr.begin(), hybrid_key.schnorr.end(), public_key);
-        std::copy(hybrid_signature.schnorr.begin(), hybrid_signature.schnorr.end(), vote.signature);
-        vote.pq_public_key = std::move(hybrid_key.mldsa);
-        vote.pq_signature = std::move(hybrid_signature.mldsa);
-    } else {
-        signed_vote = pos::SignSchnorr(key.begin(), pos::GetVoteSigningHash(vote), auxiliary, vote.signature, public_key);
-    }
+    pos::experimental::HybridPublicKey hybrid_key;
+    pos::experimental::HybridSignature hybrid_signature;
+    const bool signed_vote = pos::experimental::SignHybrid(key.begin(), auxiliary, pq_key,
+        params.nPoSNetworkId, pos::experimental::HybridPurpose::VOTE,
+        pos::GetVoteSigningHash(vote), hybrid_key, hybrid_signature);
+    std::copy(hybrid_key.schnorr.begin(), hybrid_key.schnorr.end(), public_key);
+    std::copy(hybrid_signature.schnorr.begin(), hybrid_signature.schnorr.end(), vote.signature);
+    vote.pq_public_key = std::move(hybrid_key.mldsa);
+    vote.pq_signature = std::move(hybrid_signature.mldsa);
     memory_cleanse(auxiliary, sizeof(auxiliary));
     return signed_vote &&
         std::equal(public_key, public_key + pos::SCHNORR_PUBLIC_KEY_SIZE,
@@ -229,8 +221,7 @@ bool TryStakeBlock(CWallet& wallet, uint256& block_hash, std::string& error,
             return false;
         }
         pos::StakeProof public_proof;
-        if (params.fPoSPublicEligibility &&
-            !pos::BuildPublicStakeProof(*snapshot, params.nPoSNetworkId,
+        if (!pos::BuildPublicStakeProof(*snapshot, params.nPoSNetworkId,
                                        epoch_seed, slot.global_slot, public_proof)) {
             error = "public stake selection failed";
             return false;
@@ -250,38 +241,82 @@ bool TryStakeBlock(CWallet& wallet, uint256& block_hash, std::string& error,
             }
         }
 
-        for (const pos::SnapshotEntry& entry : snapshot->entries) {
-            if (ShutdownRequested()) {
-                error = "shutdown requested";
-                return false;
-            }
-            if (pos::CheckBondEligibility(entry.outpoint, entry.bond, state,
-                    slot.epoch, tip->nHeight + 1, params) !=
-                    pos::ValidationError::NONE) continue;
-            PublicKeyBytes signing_public_key{};
-            std::copy(entry.bond.data.signing_public_key,
-                      entry.bond.data.signing_public_key +
-                          pos::SCHNORR_PUBLIC_KEY_SIZE,
-                      signing_public_key.begin());
-            const auto owned = wallet_keys.find(signing_public_key);
-            if (owned == wallet_keys.end()) continue;
-            pos::CheckpointVote vote;
-            if (!BuildVote(wallet, state, entry.outpoint, owned->second, tip,
-                           final_pow, slot, params, vote)) continue;
-            const pos::VotePoolResult result = pos::GetVotePool().Add(vote);
-            if (g_connman &&
-                (result == pos::VotePoolResult::ADDED ||
-                 result == pos::VotePoolResult::REPLACED)) {
-                const CInv inv(MSG_POS_VOTE, pos::GetVoteSigningHash(vote));
-                g_connman->ForEachNode([&inv](CNode* node) {
-                    node->PushInventory(inv);
-                });
+        auto& vote_pool = pos::GetVotePool();
+        vote_pool.Prune(slot.epoch);
+        vote_pool.RemoveObsolete(state);
+        const auto adds_checkpoint_weight = [&](const pos::CheckpointVote& vote) {
+            const auto previous = state.LatestVotes().find(vote.bond_outpoint);
+            return previous == state.LatestVotes().end() ||
+                previous->second.source_epoch != vote.source_epoch ||
+                previous->second.source_checkpoint_root != vote.source_checkpoint_root ||
+                previous->second.target_epoch != vote.target_epoch ||
+                previous->second.target_checkpoint_root != vote.target_checkpoint_root;
+        };
+        const auto start = std::upper_bound(snapshot->entries.begin(), snapshot->entries.end(),
+            wallet.PoSVoteCursor(), [](const COutPoint& bond, const pos::SnapshotEntry& entry) {
+                return bond < entry.outpoint;
+            });
+        const size_t start_index = start - snapshot->entries.begin();
+        size_t attempts = 0;
+        bool pool_full = false;
+        const size_t vote_budget = pos::MaximumVotesForVersion(pos::HYBRID_POS_OBJECT_VERSION);
+        // Rotate across all bonds, covering checkpoint weight before refreshing
+        // heads. Bound durable signatures even when a wallet owns many bonds.
+        for (int pass = 0; pass < 2 && !pool_full && attempts < vote_budget; ++pass) {
+            for (size_t scanned = 0; scanned < snapshot->entries.size() && attempts < vote_budget; ++scanned) {
+                const auto& entry = snapshot->entries[(start_index + scanned) % snapshot->entries.size()];
+                if (ShutdownRequested()) {
+                    error = "shutdown requested";
+                    return false;
+                }
+                const auto* source = state.LatestJustified();
+                const auto* target = state.LatestCheckpoint();
+                if (source == nullptr || target == nullptr || source->root == target->root) break;
+                pos::CheckpointVote proposed;
+                proposed.bond_outpoint = entry.outpoint;
+                proposed.source_epoch = source->epoch;
+                proposed.source_checkpoint_root = source->root;
+                proposed.target_epoch = target->epoch;
+                proposed.target_checkpoint_root = target->root;
+                if (adds_checkpoint_weight(proposed) != (pass == 0)) continue;
+                if (pos::CheckBondEligibility(entry.outpoint, entry.bond, state,
+                        slot.epoch, tip->nHeight + 1, params) != pos::ValidationError::NONE) continue;
+                PublicKeyBytes signing_public_key{};
+                std::copy(std::begin(entry.bond.data.signing_public_key),
+                          std::end(entry.bond.data.signing_public_key), signing_public_key.begin());
+                const auto owned = wallet_keys.find(signing_public_key);
+                if (owned == wallet_keys.end()) continue;
+                pos::CheckpointVote pending;
+                if (vote_pool.GetForBond(entry.outpoint, pending)) {
+                    if (state.CanApplyVote(pending) &&
+                        pos::CheckVoteHead(pending, state, slot.global_slot) == pos::ValidationError::NONE &&
+                        pos::FindVoteHead(pending, tip, params) != nullptr) continue;
+                    vote_pool.Remove(pos::GetVoteSigningHash(pending));
+                }
+                if (!vote_pool.HasCapacity(pos::SERIALIZED_HYBRID_CHECKPOINT_VOTE_SIZE)) {
+                    pool_full = true;
+                    break;
+                }
+                ++attempts;
+                pos::CheckpointVote vote;
+                if (!BuildVote(wallet, state, entry.outpoint, owned->second, tip,
+                               final_pow, slot, params, vote)) continue;
+                const pos::VotePoolResult result = vote_pool.Add(vote);
+                if (result == pos::VotePoolResult::FULL) {
+                    pool_full = true;
+                    break;
+                }
+                if (result != pos::VotePoolResult::ADDED && result != pos::VotePoolResult::REPLACED) continue;
+                wallet.MarkPoSVoteSubmitted(entry.outpoint);
+                if (g_connman) {
+                    const CInv inv(MSG_POS_VOTE, pos::GetVoteSigningHash(vote));
+                    g_connman->ForEachNode([&inv](CNode* node) { node->PushInventory(inv); });
+                }
             }
         }
 
-        pos::GetVotePool().Prune(slot.epoch);
-        votes = pos::GetVotePool().GetVotes(
-            pos::MaximumVotesForVersion(params.fPoSPostQuantum ? 2 : 1),
+        votes = vote_pool.GetVotes(
+            pos::MaximumVotesForVersion(pos::HYBRID_POS_OBJECT_VERSION),
             [&](const pos::CheckpointVote& vote) {
                 return pos::CheckVoteHead(vote, state, slot.global_slot) ==
                     pos::ValidationError::NONE &&
@@ -290,7 +325,7 @@ bool TryStakeBlock(CWallet& wallet, uint256& block_hash, std::string& error,
                         params.nPoSSnapshotDelayEpochs, slot.epoch,
                         tip->nHeight + 1, params.nPoSNetworkId) ==
                             pos::ValidationError::NONE;
-            });
+            }, adds_checkpoint_weight);
         for (const pos::VoteEquivocationEvidence& evidence :
              pos::GetVoteEvidencePool().GetEvidence(
                  pos::MAX_EVIDENCE_PER_BLOCK)) {
@@ -326,39 +361,8 @@ bool TryStakeBlock(CWallet& wallet, uint256& block_hash, std::string& error,
             const auto owned = wallet_keys.find(signing_public_key);
             if (owned == wallet_keys.end()) continue;
 
-            if (params.fPoSPublicEligibility) {
-                if (entry.outpoint != public_proof.bond_outpoint) continue;
-                proof = public_proof;
-            } else {
-                unsigned char vrf_secret[32]{};
-                unsigned char vrf_public_key[pos::VRF_PUBLIC_KEY_SIZE]{};
-                if (!pos::DeriveVrfKey(owned->second.begin(), vrf_secret,
-                                       vrf_public_key) ||
-                    !std::equal(vrf_public_key,
-                                vrf_public_key + pos::VRF_PUBLIC_KEY_SIZE,
-                                entry.bond.data.vrf_public_key)) {
-                    memory_cleanse(vrf_secret, sizeof(vrf_secret));
-                    continue;
-                }
-                proof.bond_outpoint = entry.outpoint;
-                proof.slot = slot.global_slot;
-                proof.snapshot_epoch = snapshot_epoch;
-                proof.snapshot_root = snapshot->root;
-                proof.epoch_seed = epoch_seed;
-                std::copy(signing_public_key.begin(), signing_public_key.end(),
-                          proof.signing_public_key);
-                std::copy(vrf_public_key,
-                          vrf_public_key + pos::VRF_PUBLIC_KEY_SIZE,
-                          proof.vrf_public_key);
-                const std::vector<unsigned char> input = pos::GetVrfInput(
-                    params.nPoSNetworkId, epoch_seed, slot.global_slot,
-                    entry.outpoint);
-                const bool proved = pos::VrfProve(
-                    vrf_secret, input.data(), input.size(), proof.vrf_public_key,
-                    proof.vrf_output, proof.vrf_proof);
-                memory_cleanse(vrf_secret, sizeof(vrf_secret));
-                if (!proved) continue;
-            }
+            if (entry.outpoint != public_proof.bond_outpoint) continue;
+            proof = public_proof;
             CBlock eligibility;
             eligibility.posExtension.stake_proof = proof;
             if (pos::CheckStakeEligibility(eligibility, *snapshot, params) !=
@@ -388,8 +392,7 @@ bool TryStakeBlock(CWallet& wallet, uint256& block_hash, std::string& error,
             return false;
         }
         pos::experimental::MLDSA44Key pq_key;
-        if (Params().GetConsensus().fPoSPostQuantum &&
-            !wallet.GetPQKey(selected_bond.data.pq_signing_key_id, pq_key)) {
+        if (!wallet.GetPQKey(selected_bond.data.pq_signing_key_id, pq_key)) {
             error = "post-quantum block signing key is unavailable";
             return false;
         }
@@ -532,7 +535,7 @@ bool EnsureAutomaticStakeBond(CWallet& wallet, uint256& txid,
         return false;
     }
 
-    if (params.fPoSPostQuantum && wallet.GetPQKeyPoolSize(true) < 3) {
+    if (wallet.GetPQKeyPoolSize(true) < 3) {
         error = "PQ internal key pool needs a backup: unlock the wallet and save a new complete wallet backup before bonding";
         return false;
     }
@@ -544,18 +547,13 @@ bool EnsureAutomaticStakeBond(CWallet& wallet, uint256& txid,
         return false;
     }
     pos::BondData bond;
-    unsigned char vrf_secret[32]{};
-    const bool keys_ok =
-        pos::GetSchnorrPublicKey(staking_key.begin(),
-                                 bond.signing_public_key) &&
-        (params.fPoSPostQuantum || pos::DeriveVrfKey(staking_key.begin(), vrf_secret, bond.vrf_public_key));
-    memory_cleanse(vrf_secret, sizeof(vrf_secret));
+    const bool keys_ok = pos::GetSchnorrPublicKey(staking_key.begin(), bond.signing_public_key);
     if (!keys_ok) {
         error = "failed to derive delegated staking credentials";
         return false;
     }
     CReserveKey pq_signing(&wallet), pq_reward(&wallet), pq_withdrawal(&wallet);
-    if (params.fPoSPostQuantum) {
+    {
         bond.version = 2;
         if (!pq_signing.GetReservedPQKey(bond.pq_signing_key_id) ||
             !pq_reward.GetReservedPQKey(bond.pq_reward_key_id) ||
@@ -565,15 +563,6 @@ bool EnsureAutomaticStakeBond(CWallet& wallet, uint256& txid,
         }
         wallet.SetAddressBook(PQKeyHash(bond.pq_reward_key_id), "staking rewards", "receive");
         wallet.SetAddressBook(PQKeyHash(bond.pq_withdrawal_key_id), "staking withdrawal", "receive");
-    } else {
-        const CPubKey reward_pubkey = wallet.GenerateNewKey(batch);
-        const CPubKey withdrawal_pubkey = wallet.GenerateNewKey(batch);
-        bond.reward_key_id = reward_pubkey.GetID();
-        bond.withdrawal_key_id = withdrawal_pubkey.GetID();
-        wallet.SetAddressBook(GetDestinationForKey(reward_pubkey, OutputType::LEGACY),
-                              "staking rewards", "receive");
-        wallet.SetAddressBook(GetDestinationForKey(withdrawal_pubkey, OutputType::LEGACY),
-                              "staking withdrawal", "receive");
     }
 
     // Keep the reserve across all batches, rather than subtracting it per batch.

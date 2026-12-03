@@ -20,6 +20,7 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <array>
 
 namespace {
 struct StorageTestingSetup : BasicTestingSetup {
@@ -124,17 +125,84 @@ void CheckStored(CBlockTreeDB& database, const pos::State& state)
     BOOST_REQUIRE(database.ReadPoSState(loaded));
     BOOST_CHECK(StateHash(loaded) == StateHash(state));
 }
+
+struct PreviousStateMetadata {
+    uint32_t version{1};
+    uint256 best_block{Number(50)}, initial_entropy;
+    bool has_pos{false};
+    uint64_t last_epoch{0};
+    pos::Checkpoint finalized;
+    std::array<uint64_t, 11> counts{};
+
+    ADD_SERIALIZE_METHODS;
+    template <typename Stream, typename Operation>
+    void SerializationOp(Stream& s, Operation ser_action)
+    {
+        READWRITE(version, best_block, initial_entropy, has_pos, last_epoch, finalized);
+        for (auto& count : counts) READWRITE(count);
+    }
+};
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(pos_storage_tests, StorageTestingSetup)
 
-BOOST_AUTO_TEST_CASE(legacy_migration_and_commit_boundaries)
+BOOST_AUTO_TEST_CASE(only_empty_pre_bond_mainnet_metadata_can_upgrade)
+{
+    const auto main = CreateChainParams(CBaseChainParams::MAIN);
+    const auto& params = main->GetConsensus();
+    for (int fault = 0; fault < 14; ++fault) {
+        CBlockTreeDB database(1 << 20, true);
+        PreviousStateMetadata metadata;
+        auto rules = params;
+        int height = params.nPoSBondRulesHeight - 1;
+        uint256 tip = metadata.best_block;
+        if (fault == 1) ++height;
+        if (fault == 2) tip = Number(51);
+        if (fault == 3) rules.nPoSNetworkId = 2;
+        if (fault == 4) metadata.has_pos = true;
+        if (fault == 5) metadata.initial_entropy = Number(52);
+        if (fault == 6) metadata.last_epoch = 1;
+        if (fault == 7) metadata.counts[0] = 1;
+        if (fault == 8) metadata.finalized.root = Number(53);
+        if (fault == 9) metadata.finalized.epoch = 0;
+        if (fault == 10) metadata.finalized.slot = 1;
+        if (fault == 11) height = -1;
+        if (fault == 12) BOOST_REQUIRE(database.Write(pos::STATE_DB_RECORD_PREFIX, uint8_t{1}));
+        if (fault == 13) BOOST_REQUIRE(database.Write(pos::LEGACY_STATE_DB_KEY, pos::State()));
+        BOOST_REQUIRE(database.Write(pos::STATE_DB_METADATA_KEY, metadata));
+        if (fault == 0) {
+            BOOST_REQUIRE(database.UpgradePreActivationPoSState(tip, height, rules));
+            uint32_t version = 0;
+            BOOST_REQUIRE(database.Read(pos::STATE_DB_METADATA_KEY, version));
+            BOOST_CHECK_EQUAL(version, pos::STATE_DB_VERSION);
+            pos::State state;
+            BOOST_REQUIRE(database.ReadPoSState(state));
+            BOOST_CHECK(state.BestBlock() == tip);
+            BOOST_CHECK(state.Bonds().empty());
+            BOOST_CHECK(!state.HasPoS());
+            BOOST_REQUIRE(database.UpgradePreActivationPoSState(tip, height, rules));
+        } else {
+            BOOST_CHECK_THROW(database.UpgradePreActivationPoSState(tip, height, rules), dbwrapper_error);
+            uint32_t version = 0;
+            BOOST_REQUIRE(database.Read(pos::STATE_DB_METADATA_KEY, version));
+            BOOST_CHECK_EQUAL(version, 1U);
+        }
+    }
+    CBlockTreeDB empty(1 << 20, true);
+    BOOST_REQUIRE(empty.UpgradePreActivationPoSState(Number(1), 1, params));
+    BOOST_CHECK(!empty.Exists(pos::STATE_DB_METADATA_KEY));
+    BOOST_REQUIRE(empty.Write(pos::LEGACY_STATE_DB_KEY, pos::State()));
+    pos::State state;
+    BOOST_CHECK_THROW(empty.ReadPoSState(state), dbwrapper_error);
+}
+
+BOOST_AUTO_TEST_CASE(record_transition_and_commit_boundaries)
 {
     Consensus::Params params = Params().GetConsensus();
     params.nPoSActivationHeight = 1000;
     pos::State before = MakeState(8, params);
     CBlockTreeDB database(1 << 20, true);
-    BOOST_REQUIRE(database.Write(pos::LEGACY_STATE_DB_KEY, before, true));
+    BOOST_REQUIRE(database.WritePoSState(before));
     CheckStored(database, before);
 
     pos::State after = before;
@@ -151,8 +219,8 @@ BOOST_AUTO_TEST_CASE(legacy_migration_and_commit_boundaries)
         interrupted.Write(std::make_pair('U', block.GetHash()), undo);
         // Discarding the uncommitted batch simulates a pre-commit interruption.
         CheckStored(database, before);
-        BOOST_CHECK(database.Exists(pos::LEGACY_STATE_DB_KEY));
-        BOOST_CHECK(!database.Exists(pos::STATE_DB_METADATA_KEY));
+        BOOST_CHECK(!database.Exists(pos::LEGACY_STATE_DB_KEY));
+        BOOST_CHECK(database.Exists(pos::STATE_DB_METADATA_KEY));
     }
     pos::StateUndo absent;
     BOOST_CHECK(!database.ReadPoSUndo(block.GetHash(), absent));
@@ -334,7 +402,6 @@ BOOST_AUTO_TEST_CASE(disk_backed_delta_cost_and_recovery_stress)
 BOOST_AUTO_TEST_CASE(optional_utxo_aggregate_checkpoint_and_rollback)
 {
     Consensus::Params params = Params().GetConsensus();
-    params.fPoSPostQuantum = true;
     CCoinsViewDB database(1 << 20, true);
     CCoinsViewCache parent(&database);
     const COutPoint legacy(Number(100), 0), pq(Number(101), 0), bond(Number(102), 0), unbond(Number(103), 0);

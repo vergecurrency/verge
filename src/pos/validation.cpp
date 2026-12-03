@@ -10,11 +10,9 @@
 #include <pos/consensus.h>
 #include <pos/crypto.h>
 #include <pos/pqcrypto.h>
-#include <pos/vrf.h>
 #include <primitives/block.h>
 #include <pubkey.h>
 #include <script/standard.h>
-#include <arith_uint256.h>
 
 #include <algorithm>
 #include <cstring>
@@ -29,10 +27,6 @@ bool VerifyBondSignature(const BondData& bond, uint8_t version,
     const std::vector<unsigned char>& pq_public_key,
     const std::vector<unsigned char>& pq_signature)
 {
-    if (bond.version == POS_OBJECT_VERSION) {
-        return version == POS_OBJECT_VERSION && pq_public_key.empty() && pq_signature.empty() &&
-            VerifySchnorr(bond.signing_public_key, message, signature);
-    }
     if (bond.version != HYBRID_POS_OBJECT_VERSION || version != HYBRID_POS_OBJECT_VERSION ||
         bond.pq_signing_key_id.IsNull() ||
         experimental::GetMLDSA44KeyId(pq_public_key) != bond.pq_signing_key_id) return false;
@@ -80,9 +74,7 @@ ValidationError CheckProducerAtParent(const CBlock& block, const State& parent,
     if (bond == nullptr) return ValidationError::BOND_MISSING;
     if (std::memcmp(bond->data.signing_public_key, proof.signing_public_key,
                     SCHNORR_PUBLIC_KEY_SIZE) != 0 ||
-        (!params.fPoSPublicEligibility &&
-         std::memcmp(bond->data.vrf_public_key, proof.vrf_public_key,
-                     VRF_PUBLIC_KEY_SIZE) != 0)) return ValidationError::BOND_MISMATCH;
+        bond->data.version != HYBRID_POS_OBJECT_VERSION) return ValidationError::BOND_MISMATCH;
     const ValidationError eligibility = CheckBondEligibility(
         proof.bond_outpoint, *bond, parent, epoch, height, params);
     if (eligibility != ValidationError::NONE) return eligibility;
@@ -146,60 +138,11 @@ ValidationError CheckStakeAuthorization(const CBlock& block,
     return ValidationError::NONE;
 }
 
-ValidationError CheckVrfEligibility(const CBlock& block,
-                                    const StakeSnapshot& snapshot,
-                                    uint32_t network_id)
-{
-    const StakeProof& proof = block.posExtension.stake_proof;
-    if (proof.version != POS_OBJECT_VERSION) return ValidationError::ELIGIBILITY_SCHEME;
-    const auto it = std::lower_bound(
-        snapshot.entries.begin(), snapshot.entries.end(), proof.bond_outpoint,
-        [](const SnapshotEntry& entry, const COutPoint& outpoint) {
-            return entry.outpoint < outpoint;
-        });
-    if (it == snapshot.entries.end() || it->outpoint != proof.bond_outpoint ||
-        it->bond.value <= 0 || snapshot.total_value <= 0 ||
-        it->bond.value > snapshot.total_value) {
-        return ValidationError::STAKE_INELIGIBLE;
-    }
-
-    const std::vector<unsigned char> input =
-        GetVrfInput(network_id, proof.epoch_seed, proof.slot,
-                    proof.bond_outpoint);
-    unsigned char verified_output[VRF_OUTPUT_SIZE]{};
-    if (!VrfVerify(proof.vrf_public_key, input.data(), input.size(),
-                   proof.vrf_proof, verified_output)) {
-        return ValidationError::VRF_INVALID;
-    }
-    if (std::memcmp(verified_output, proof.vrf_output,
-                    VRF_OUTPUT_SIZE) != 0) {
-        return ValidationError::VRF_OUTPUT_MISMATCH;
-    }
-
-    uint256 output;
-    std::reverse_copy(verified_output, verified_output + VRF_OUTPUT_SIZE,
-                      output.begin());
-    const arith_uint256 maximum = ~arith_uint256();
-    const arith_uint256 total(static_cast<uint64_t>(snapshot.total_value));
-    const arith_uint256 value(static_cast<uint64_t>(it->bond.value));
-    const arith_uint256 quotient = maximum / total;
-    const arith_uint256 remainder = maximum - quotient * total;
-    const arith_uint256 threshold =
-        quotient * value + (remainder * value) / total;
-    if (UintToArith256(output) > threshold) {
-        return ValidationError::STAKE_INELIGIBLE;
-    }
-    return ValidationError::NONE;
-}
-
 ValidationError CheckStakeEligibility(const CBlock& block,
                                       const StakeSnapshot& snapshot,
                                       const Consensus::Params& params)
 {
     const auto& proof = block.posExtension.stake_proof;
-    if (!params.fPoSPublicEligibility) {
-        return CheckVrfEligibility(block, snapshot, params.nPoSNetworkId);
-    }
     if (proof.version != PUBLIC_STAKE_PROOF_VERSION) return ValidationError::ELIGIBILITY_SCHEME;
     if (CheckStructure(proof) != StructureError::NONE) return ValidationError::PUBLIC_ELIGIBILITY_INVALID;
     if (proof.snapshot_epoch != snapshot.source_epoch || proof.snapshot_root != snapshot.root) {

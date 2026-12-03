@@ -25,6 +25,9 @@ static constexpr uint64_t VOTE_POOL_EPOCH_TTL = 3;
 static constexpr size_t SERIALIZED_CHECKPOINT_VOTE_SIZE = 229;
 static constexpr size_t SERIALIZED_VOTE_EVIDENCE_SIZE = 459;
 static constexpr size_t SERIALIZED_BLOCK_EVIDENCE_SIZE = 547;
+static constexpr size_t SERIALIZED_HYBRID_CHECKPOINT_VOTE_SIZE = 3961;
+static constexpr size_t SERIALIZED_HYBRID_VOTE_EVIDENCE_SIZE = 7923;
+static constexpr size_t SERIALIZED_HYBRID_BLOCK_EVIDENCE_SIZE = 8011;
 static constexpr size_t MAX_VOTE_EVIDENCE_POOL_ENTRIES = 256;
 static constexpr size_t MAX_VOTE_EVIDENCE_POOL_BYTES = 256 * 1024;
 static constexpr size_t MAX_BLOCK_AUTHORIZATION_POOL_ENTRIES = 4096;
@@ -50,9 +53,12 @@ public:
     VotePoolResult Add(const CheckpointVote& vote,
                        VoteEquivocationEvidence* detected = nullptr);
     bool Get(const uint256& hash, CheckpointVote& vote) const;
+    bool GetForBond(const COutPoint& bond, CheckpointVote& vote) const;
+    bool HasCapacity(size_t serialized_size) const;
     bool Exists(const uint256& hash) const;
     std::vector<CheckpointVote> GetVotes(size_t maximum,
-        const std::function<bool(const CheckpointVote&)>& usable = {}) const;
+        const std::function<bool(const CheckpointVote&)>& usable = {},
+        const std::function<bool(const CheckpointVote&)>& priority = {}) const;
     void Remove(const uint256& hash);
     void RemoveObsolete(const State& state);
     void Prune(uint64_t current_epoch);
@@ -65,12 +71,14 @@ private:
     struct Entry {
         CheckpointVote vote;
         size_t serialized_size{0};
+        uint64_t sequence{0};
     };
 
     mutable CCriticalSection m_mutex;
     std::map<uint256, Entry> m_votes GUARDED_BY(m_mutex);
     std::map<COutPoint, uint256> m_by_bond GUARDED_BY(m_mutex);
     size_t m_bytes GUARDED_BY(m_mutex){0};
+    uint64_t m_next_sequence GUARDED_BY(m_mutex){0};
 };
 
 VotePool& GetVotePool();

@@ -53,6 +53,17 @@ private:
     const fs::path m_path_root;
 };
 
+// Exercise height gating without introducing a selectable classical-PoS mode.
+class ScopedPoSBondRulesHeight {
+    int m_previous;
+public:
+    explicit ScopedPoSBondRulesHeight(int height);
+    ~ScopedPoSBondRulesHeight();
+    void Set(int height);
+    ScopedPoSBondRulesHeight(const ScopedPoSBondRulesHeight&) = delete;
+    ScopedPoSBondRulesHeight& operator=(const ScopedPoSBondRulesHeight&) = delete;
+};
+
 /** Testing setup that configures a complete environment.
  * Included are data directory, coins database, script check threads setup.
  */

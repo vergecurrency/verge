@@ -14,7 +14,7 @@ class CDBWrapper;
 
 namespace pos {
 
-static constexpr uint32_t STATE_DB_VERSION = 1;
+static constexpr uint32_t STATE_DB_VERSION = 2;
 static constexpr char LEGACY_STATE_DB_KEY = 'P';
 static constexpr char STATE_DB_METADATA_KEY = 'p';
 static constexpr char STATE_DB_RECORD_PREFIX = 'q';
@@ -34,6 +34,9 @@ struct StateDBMetadata;
 // Callers serialize access to the state database, normally using cs_main.
 class StateStorage {
 public:
+    static bool UpgradePreActivation(CDBWrapper& database,
+        const uint256& verified_tip, int32_t verified_height,
+        const Consensus::Params& params);
     static bool Read(CDBWrapper& database, State& state);
     static bool WriteFull(CDBWrapper& database, CDBBatch& batch,
                           const State& state,

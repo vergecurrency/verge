@@ -1349,7 +1349,7 @@ static void FlushAfterSync()
 
 bool AppInitMain()
 {
-    if (Params().GetConsensus().fPoSPostQuantum && !pos::experimental::MLDSA44Available()) {
+    if (!pos::experimental::MLDSA44Available()) {
         return InitError(_("This network requires an OpenSSL ML-DSA-44 backend; classical fallback is disabled."));
     }
     const CChainParams& chainparams = Params();

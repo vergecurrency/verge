@@ -743,6 +743,7 @@ private:
     bool m_staking_enabled{false};
     CAmount m_staking_reserve_balance{0};
     bool m_have_staking_attempt{false};
+    COutPoint m_pos_vote_cursor;
     uint64_t m_last_staking_slot{0};
     int64_t m_last_automatic_bond_attempt{0};
     std::map<PoSSigningKey, PoSSigningHistory> m_pos_signing_history;
@@ -960,6 +961,7 @@ public:
     bool CheckPQKeyPool() const;
     size_t GetPQKeyPoolSize(bool backed_up_only = false) const;
     bool HasPQKeys() const;
+    bool HasSmsgPQData() const;
     bool GenerateSmsgPQKey(const CKeyID& address);
     bool GetSmsgPQPublicKey(const CKeyID& address, smsg::PQMessagingPublicKey& key) const;
     bool GetSmsgPQKey(const CKeyID& address, smsg::PQMessagingKey& key) const;
@@ -1159,6 +1161,14 @@ public:
         m_have_staking_attempt = true;
         m_last_staking_slot = slot;
         return true;
+    }
+    const COutPoint& PoSVoteCursor() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
+    {
+        return m_pos_vote_cursor;
+    }
+    void MarkPoSVoteSubmitted(const COutPoint& bond) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
+    {
+        m_pos_vote_cursor = bond;
     }
     bool MarkAutomaticBondAttempt(int64_t now) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
     {

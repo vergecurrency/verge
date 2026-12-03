@@ -13,7 +13,7 @@
 #include <cstdint>
 #include <vector>
 
-// Experimental trial cryptography; wire formats and activation live in PoS consensus.
+// Post-quantum cryptography; wire formats and activation live in PoS consensus.
 namespace pos {
 namespace experimental {
 

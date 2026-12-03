@@ -21,8 +21,6 @@ enum class ValidationError {
     BOND_MISMATCH,
     AUTHORIZATION_MISMATCH,
     AUTHORIZATION_SIGNATURE,
-    VRF_INVALID,
-    VRF_OUTPUT_MISMATCH,
     STAKE_INELIGIBLE,
     VOTE_STRUCTURE,
     VOTE_SNAPSHOT,
@@ -63,9 +61,6 @@ ValidationError CheckStakeAuthorization(const CBlock& block,
                                         const StakeSnapshot& snapshot,
                                         uint64_t expected_snapshot_epoch);
 
-ValidationError CheckVrfEligibility(const CBlock& block,
-                                    const StakeSnapshot& snapshot,
-                                    uint32_t network_id);
 ValidationError CheckStakeEligibility(const CBlock& block,
                                       const StakeSnapshot& snapshot,
                                       const Consensus::Params& params);

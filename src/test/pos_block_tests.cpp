@@ -57,6 +57,34 @@ pos::BlockExtension MakeExtension()
     return extension;
 }
 
+void SignHybridExtension(pos::BlockExtension& extension, uint32_t network = 1)
+{
+    unsigned char secret[32]{};
+    secret[31] = 3;
+    unsigned char seed[32]{};
+    seed[0] = 42;
+    pos::experimental::MLDSA44Key pq_key;
+    BOOST_REQUIRE(pq_key.SetSeed(seed, sizeof(seed)));
+    extension.version = extension.authorization.version = pos::HYBRID_POS_OBJECT_VERSION;
+    auto& proof = extension.stake_proof;
+    proof.version = pos::PUBLIC_STAKE_PROOF_VERSION;
+    std::fill(std::begin(proof.vrf_public_key), std::end(proof.vrf_public_key), 0);
+    std::fill(std::begin(proof.vrf_proof), std::end(proof.vrf_proof), 0);
+    BOOST_REQUIRE(pos::GetSchnorrPublicKey(secret, proof.signing_public_key));
+    auto& authorization = extension.authorization;
+    authorization.network_id = network;
+    authorization.stake_proof_hash = pos::GetTaggedHash(pos::HashDomain::STAKE_PROOF, proof);
+    unsigned char auxiliary[32]{};
+    pos::experimental::HybridPublicKey public_key;
+    pos::experimental::HybridSignature signature;
+    BOOST_REQUIRE(pos::experimental::SignHybrid(secret, auxiliary, pq_key, network,
+        pos::experimental::HybridPurpose::BLOCK, pos::GetBlockSigningHash(authorization),
+        public_key, signature));
+    std::copy(signature.schnorr.begin(), signature.schnorr.end(), authorization.signature);
+    authorization.pq_public_key = std::move(public_key.mldsa);
+    authorization.pq_signature = std::move(signature.mldsa);
+}
+
 CBlock MakeSizedBlock(bool proof_of_stake, size_t size)
 {
     CBlock block;
@@ -79,17 +107,8 @@ CBlock MakeSizedBlock(bool proof_of_stake, size_t size)
     }
     if (proof_of_stake) {
         block.posExtension = MakeExtension();
-        unsigned char secret[32]{};
-        secret[31] = 3;
         auto& extension = block.posExtension;
-        BOOST_REQUIRE(pos::GetSchnorrPublicKey(secret, extension.stake_proof.signing_public_key));
-        extension.authorization.stake_proof_hash =
-            pos::GetTaggedHash(pos::HashDomain::STAKE_PROOF, extension.stake_proof);
-        unsigned char auxiliary[32]{};
-        unsigned char public_key[32];
-        BOOST_REQUIRE(pos::SignSchnorr(secret,
-            pos::GetBlockSigningHash(extension.authorization), auxiliary,
-            extension.authorization.signature, public_key));
+        SignHybridExtension(extension);
         block.hashPoSData = pos::ComputePoSDataHash(extension);
     }
     CMutableTransaction last(*block.vtx.back());
@@ -187,16 +206,7 @@ BOOST_AUTO_TEST_CASE(corrupt_extension_does_not_invalidate_committed_header)
     reward.vout.emplace_back(0, CScript() << OP_TRUE);
     block.vtx.push_back(MakeTransactionRef(reward));
     block.hashMerkleRoot = BlockMerkleRoot(block);
-    unsigned char secret[32]{};
-    secret[31] = 3;
-    auto& proof = block.posExtension.stake_proof;
-    auto& authorization = block.posExtension.authorization;
-    BOOST_REQUIRE(pos::GetSchnorrPublicKey(secret, proof.signing_public_key));
-    authorization.stake_proof_hash = pos::GetTaggedHash(pos::HashDomain::STAKE_PROOF, proof);
-    unsigned char auxiliary[32]{};
-    unsigned char public_key[32];
-    BOOST_REQUIRE(pos::SignSchnorr(secret, pos::GetBlockSigningHash(authorization),
-                                   auxiliary, authorization.signature, public_key));
+    SignHybridExtension(block.posExtension);
     block.hashPoSData = pos::ComputePoSDataHash(block.posExtension);
 
     CBlock damaged = block;
@@ -226,12 +236,33 @@ BOOST_AUTO_TEST_CASE(corrupt_extension_does_not_invalidate_committed_header)
     BOOST_CHECK(bad_commitment.CorruptionPossible());
     damaged = block;
     damaged.fChecked = false;
+    damaged.posExtension.version = pos::POS_OBJECT_VERSION;
+    CValidationState damaged_version;
+    BOOST_CHECK(!CheckBlock(damaged, damaged_version, Params().GetConsensus()));
+    BOOST_CHECK_EQUAL(damaged_version.GetRejectReason(), "bad-pos-data-hash");
+    BOOST_CHECK(damaged_version.CorruptionPossible());
+    damaged = block;
+    damaged.fChecked = false;
     damaged.vchBlockSig.resize(MAX_BLOCK_WEIGHT / WITNESS_SCALE_FACTOR);
     CValidationState bad_legacy_signature;
     BOOST_CHECK(damaged.GetHash() == block.GetHash());
     BOOST_CHECK(!CheckBlock(damaged, bad_legacy_signature, Params().GetConsensus()));
     BOOST_CHECK_EQUAL(bad_legacy_signature.GetRejectReason(), "bad-pos-legacy-signature");
     BOOST_CHECK(bad_legacy_signature.CorruptionPossible());
+}
+
+BOOST_AUTO_TEST_CASE(classical_pos_is_rejected_on_every_network)
+{
+    for (const auto network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::REGTEST}) {
+        const auto params = CreateChainParams(network);
+        CBlock block;
+        block.nVersion = 2 | pos::BLOCK_VERSION_POS;
+        block.posExtension = MakeExtension();
+        block.hashPoSData = pos::ComputePoSDataHash(block.posExtension);
+        CValidationState state;
+        BOOST_CHECK(!CheckBlock(block, state, params->GetConsensus(), false, false, false));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-pos-authentication-scheme");
+    }
 }
 
 BOOST_AUTO_TEST_CASE(empty_collection_size_and_round_trip)
@@ -589,10 +620,11 @@ struct PoSAssemblerTestingSetup : RegTestingSetup {
     uint32_t block_time;
     unsigned char secret[32]{};
     pos::StakeProof proof;
+    pos::experimental::MLDSA44Key pq_key;
+    pos::BondRecord bond;
 
     PoSAssemblerTestingSetup()
     {
-        params->UpdatePoSPostQuantumForTesting(false);
         params->UpdatePoSActivationHeight(1);
         block_time = static_cast<uint32_t>(GetAdjustedTime() / 30 * 30);
         replacement.pprev = original_tip;
@@ -603,7 +635,16 @@ struct PoSAssemblerTestingSetup : RegTestingSetup {
         replacement.BuildSkip();
         secret[31] = 3;
         proof = pos_block_tests::MakeExtension().stake_proof;
+        proof.version = pos::PUBLIC_STAKE_PROOF_VERSION;
+        std::fill(std::begin(proof.vrf_public_key), std::end(proof.vrf_public_key), 0);
+        std::fill(std::begin(proof.vrf_proof), std::end(proof.vrf_proof), 0);
         BOOST_REQUIRE(pos::GetSchnorrPublicKey(secret, proof.signing_public_key));
+        BOOST_REQUIRE(pq_key.MakeNewKey());
+        std::vector<unsigned char> public_key;
+        BOOST_REQUIRE(pq_key.GetPublicKey(public_key));
+        bond.data.version = pos::HYBRID_POS_OBJECT_VERSION;
+        bond.data.pq_signing_key_id = bond.data.pq_reward_key_id = bond.data.pq_withdrawal_key_id =
+            pos::experimental::GetMLDSA44KeyId(public_key);
     }
 
     ~PoSAssemblerTestingSetup()
@@ -643,7 +684,7 @@ BOOST_AUTO_TEST_CASE(default_limits_expand_for_pos_and_respect_explicit_weight)
         options.nBlockMaxWeight = configured;
         bool reached = false;
         BOOST_CHECK(!BlockAssembler(*params, options).CreateNewPoSBlock(
-            proof, pos::BondRecord(), secret, block_time + 30, replacement.GetBlockHash(),
+            proof, bond, secret, block_time + 30, replacement.GetBlockHash(),
             [&](const pos::BlockAuthorization&) {
                 reached = true;
                 if (configured == 0) {
@@ -654,7 +695,7 @@ BOOST_AUTO_TEST_CASE(default_limits_expand_for_pos_and_respect_explicit_weight)
                     BOOST_CHECK(nLastBlockWeight <= configured);
                 }
                 return false;
-            }));
+            }, {}, {}, {}, &pq_key));
         BOOST_CHECK(reached);
     }
     mempool.clear();
@@ -720,8 +761,9 @@ BOOST_AUTO_TEST_CASE(current_parent_and_advancing_slot_still_validate)
 
     // A matching parent is not enough to bypass validation of this dummy proof.
     BOOST_CHECK_THROW(BlockAssembler(*params).CreateNewPoSBlock(
-        proof, pos::BondRecord(), secret, block_time + 30,
-        replacement.GetBlockHash(), [](const pos::BlockAuthorization&) { return true; }), std::runtime_error);
+        proof, bond, secret, block_time + 30,
+        replacement.GetBlockHash(), [](const pos::BlockAuthorization&) { return true; },
+        {}, {}, {}, &pq_key), std::runtime_error);
 }
 
 BOOST_AUTO_TEST_CASE(reserve_attachment_weight_before_transaction_selection)
@@ -744,19 +786,27 @@ BOOST_AUTO_TEST_CASE(reserve_attachment_weight_before_transaction_selection)
         std::vector<pos::CheckpointVote> votes;
         std::vector<pos::BlockEquivocationEvidence> evidence;
         if (attachments) {
-            votes.resize(pos::MAX_VOTES_PER_BLOCK);
-            evidence.resize(pos::MAX_EVIDENCE_PER_BLOCK);
+            pos::CheckpointVote vote;
+            vote.version = pos::HYBRID_POS_OBJECT_VERSION;
+            vote.pq_public_key.resize(pos::MLDSA44_PUBLIC_KEY_SIZE);
+            vote.pq_signature.resize(pos::MLDSA44_SIGNATURE_SIZE);
+            votes.resize(64, vote);
+            pos::BlockEquivocationEvidence proof;
+            proof.version = proof.first.version = proof.second.version = pos::HYBRID_POS_OBJECT_VERSION;
+            proof.first.pq_public_key = proof.second.pq_public_key = vote.pq_public_key;
+            proof.first.pq_signature = proof.second.pq_signature = vote.pq_signature;
+            evidence.resize(pos::MAX_EVIDENCE_PER_BLOCK, proof);
         }
         bool reached_signing = false;
         // Stop before signing/validation: these are assembly-only fixtures.
         auto block_template = BlockAssembler(*params, options).CreateNewPoSBlock(
-            proof, pos::BondRecord(), secret, block_time + 30,
+            proof, bond, secret, block_time + 30,
             replacement.GetBlockHash(), [&](const pos::BlockAuthorization&) {
                 reached_signing = true;
                 BOOST_CHECK(nLastBlockWeight <= options.nBlockMaxWeight);
                 BOOST_CHECK(nLastBlockWeight > options.nBlockMaxWeight - 10000);
                 return false;
-            }, votes, evidence);
+            }, votes, evidence, {}, &pq_key);
         BOOST_CHECK(reached_signing);
         BOOST_CHECK(!block_template);
         if (!attachments) empty_count = nLastBlockTx;
@@ -780,7 +830,6 @@ BOOST_AUTO_TEST_CASE(reserve_hybrid_attachment_weight_before_transaction_selecti
     if (!pos::experimental::MLDSA44Available()) return;
     LOCK2(cs_main, mempool.cs);
     chainActive.SetTip(&replacement);
-    params->UpdatePoSPostQuantumForTesting(true);
     mempool.clear();
     TestMemPoolEntryHelper entry;
     for (uint32_t i = 0; i < 700; ++i) {
@@ -870,10 +919,7 @@ BOOST_AUTO_TEST_CASE(rejected_candidate_does_not_allocate_index_or_block_data)
     authorization.stake_proof_hash = pos::GetTaggedHash(
         pos::HashDomain::STAKE_PROOF, block.posExtension.stake_proof);
     authorization.fee_reward_transaction_hash = reward.GetHash();
-    unsigned char auxiliary[32]{};
-    unsigned char public_key[32];
-    BOOST_REQUIRE(pos::SignSchnorr(secret, pos::GetBlockSigningHash(authorization),
-                                   auxiliary, authorization.signature, public_key));
+    pos_block_tests::SignHybridExtension(block.posExtension, params->GetConsensus().nPoSNetworkId);
     block.hashPoSData = pos::ComputePoSDataHash(block.posExtension);
     CValidationState state;
     BOOST_REQUIRE(CheckBlock(block, state, params->GetConsensus()));
