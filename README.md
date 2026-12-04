@@ -23,6 +23,7 @@ The reference implementation of the Verge blockchain, building the next chapter 
 
 <p align="center">
   <a href="#network-status">NETWORK STATUS</a> &nbsp;//&nbsp;
+  <a href="#post-quantum-test-coverage">PQ TESTS</a> &nbsp;//&nbsp;
   <a href="#post-quantum-payments">PQ PAYMENTS</a> &nbsp;//&nbsp;
   <a href="#hybrid-proof-of-stake">PQ STAKING</a> &nbsp;//&nbsp;
   <a href="#pq-secure-messaging">PQ SMSG</a> &nbsp;//&nbsp;
@@ -31,6 +32,28 @@ The reference implementation of the Verge blockchain, building the next chapter 
 </p>
 
 ---
+
+## Post-Quantum Test Coverage
+
+**11 dedicated PQ validation lanes // from individual signatures to a 1,000-bond staking wallet.** Cryptography, multisig, payments, wallets, messaging, and consensus are exercised by automated tests, not just compilation.
+
+| ![PQ test][table-pq-test] | ![What it verifies][table-pq-checks] | ![Live CI result][table-pq-result] |
+| :-- | :-- | :-- |
+| [**Cryptography**](src/test/pos_pqcrypto_tests.cpp) | NIST ACVP vectors, ML-DSA-44 signing, hybrid key/domain binding, concurrent signing, and encrypted keys | [![Cryptography result][pq-ci-crypto]][pq-ci-runs] |
+| [**PQ multisig**](src/test/pos_pqcrypto_tests.cpp) | Canonical policies, 1/2/5-of-5 thresholds, partial-signature merging, malformed signatures, and replay rejection | [![Multisig result][pq-ci-multisig]][pq-ci-runs] |
+| [**Payments**](test/functional/feature_pos_post_quantum.py) | PQ transfers, legacy migration, multi-wallet 2-of-3 signing, and withdrawals across activation | [![Payments result][pq-ci-payments]][pq-ci-runs] |
+| [**Eligibility**](src/test/pos_public_eligibility_tests.cpp) | Fixed selection vectors, stake weighting, split-bond behavior, invalid snapshots, and mandatory PQ rules | [![Eligibility result][pq-ci-eligibility]][pq-ci-runs] |
+| [**Consensus**](src/test/pos_validation_tests.cpp) | Hybrid blocks/votes, finality, equivocation evidence, bond rules, template sizing, and the PoW-to-PQ-PoS boundary | [![Consensus result][pq-ci-consensus]][pq-ci-runs] |
+| [**Wallets**](test/functional/wallet_pq_backup.py) | PQ-first initialization, encrypted keys, durable backups, bonding batches, and unbonding | [![Wallet result][pq-ci-wallet]][pq-ci-runs] |
+| [**Messaging**](test/functional/feature_smsg_post_quantum.py) | ML-KEM-768 hybrid encryption, authenticated chatkeys, tamper rejection, backup/reload, and paid relay authorization | [![Messaging result][pq-ci-messaging]][pq-ci-runs] |
+| [**Qt wallet**](src/qt/test/uidisplaytests.cpp) | PQ balances, receiving, migration address history, complete chatkey entry, backup paths, and transaction/bond displays | [![Qt wallet result][pq-ci-gui]][pq-ci-runs] |
+| [**Recovery**](test/functional/feature_pos_crash_recovery.py) | Incremental stake storage, process-kill recovery, restart, reindex, and state consistency | [![Recovery result][pq-ci-recovery]][pq-ci-runs] |
+| [**Networking**](test/functional/p2p_pos_admission.py) | Bounded admission/prefetch, header timing, partition convergence, sync readiness, and PoS RPC statistics | [![Networking result][pq-ci-network]][pq-ci-runs] |
+| [**Stress**](test/functional/feature_pos_soak.py) | 1,000 hybrid bonds, checkpoint coverage, bounded pools, multi-producer partitions, and restart/reindex soak | [![Stress result][pq-ci-stress]][pq-ci-runs] |
+
+**Live evidence, not fixed green labels.** Badges show the named GitHub checks for `regtest`; a passing result requires the required PQ backends and executed tests. Failed, skipped, or missing tests are not counted as passes. New checks need their first pushed workflow run before results appear; badges may be briefly cached.
+
+Each [PQ workflow run][pq-ci-runs] publishes commit-tagged JSON results, test reports, readable summaries, and diagnostic logs. The [test runner](test/pq_test_runner.py) lists the exact unit suites and functional regressions behind every row. These results demonstrate regression coverage, not a guarantee that software is free of vulnerabilities.
 
 ## Network Status
 
@@ -326,6 +349,21 @@ Thanks to Sunerok, CryptoRekt, MKinney, BearSylla, Hypermist, Pallas1, FuzzBawls
 <p align="center"><img src="https://raw.githubusercontent.com/vergecurrency/.github/main/profile/assets/footer.svg" alt="Independent, decentralized, and open source since 2014" width="100%"></p>
 
 <!-- Retrowave table headers; table contents remain native Markdown. -->
+[table-pq-test]: https://img.shields.io/badge/PQ%20TEST-B51756?style=flat-square
+[table-pq-checks]: https://img.shields.io/badge/WHAT%20IT%20VERIFIES-007F8B?style=flat-square
+[table-pq-result]: https://img.shields.io/badge/LIVE%20CI%20RESULT-7B2CBF?style=flat-square
+[pq-ci-runs]: https://github.com/vergecurrency/verge/actions/workflows/pq-tests.yml?query=branch%3Aregtest
+[pq-ci-crypto]: https://img.shields.io/github/check-runs/vergecurrency/verge/regtest?nameFilter=PQ%20Cryptography&label=CI&labelColor=0D0221&style=flat-square
+[pq-ci-multisig]: https://img.shields.io/github/check-runs/vergecurrency/verge/regtest?nameFilter=PQ%20Multisig&label=CI&labelColor=0D0221&style=flat-square
+[pq-ci-payments]: https://img.shields.io/github/check-runs/vergecurrency/verge/regtest?nameFilter=PQ%20Payments&label=CI&labelColor=0D0221&style=flat-square
+[pq-ci-eligibility]: https://img.shields.io/github/check-runs/vergecurrency/verge/regtest?nameFilter=PQ%20Eligibility&label=CI&labelColor=0D0221&style=flat-square
+[pq-ci-consensus]: https://img.shields.io/github/check-runs/vergecurrency/verge/regtest?nameFilter=PQ%20Consensus&label=CI&labelColor=0D0221&style=flat-square
+[pq-ci-wallet]: https://img.shields.io/github/check-runs/vergecurrency/verge/regtest?nameFilter=PQ%20Wallet&label=CI&labelColor=0D0221&style=flat-square
+[pq-ci-messaging]: https://img.shields.io/github/check-runs/vergecurrency/verge/regtest?nameFilter=PQ%20Messaging&label=CI&labelColor=0D0221&style=flat-square
+[pq-ci-gui]: https://img.shields.io/github/check-runs/vergecurrency/verge/regtest?nameFilter=PQ%20Qt%20Wallet&label=CI&labelColor=0D0221&style=flat-square
+[pq-ci-recovery]: https://img.shields.io/github/check-runs/vergecurrency/verge/regtest?nameFilter=PQ%20Recovery&label=CI&labelColor=0D0221&style=flat-square
+[pq-ci-network]: https://img.shields.io/github/check-runs/vergecurrency/verge/regtest?nameFilter=PQ%20Networking&label=CI&labelColor=0D0221&style=flat-square
+[pq-ci-stress]: https://img.shields.io/github/check-runs/vergecurrency/verge/regtest?nameFilter=PQ%20Stress&label=CI&labelColor=0D0221&style=flat-square
 [table-network]: https://img.shields.io/badge/NETWORK-007F8B?style=flat-square
 [table-bond-rules]: https://img.shields.io/badge/PQ%20SPENDING%20%2F%20BOND%20RULES-7B2CBF?style=flat-square
 [table-pos-transition]: https://img.shields.io/badge/POS%20TRANSITION-B51756?style=flat-square

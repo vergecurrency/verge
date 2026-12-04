@@ -19,6 +19,34 @@ JSON_TEST_FILES = \
 
 RAW_TEST_FILES =
 
+if ENABLE_WALLET
+noinst_PROGRAMS += test/test_verge-pq
+test_test_verge_pq_SOURCES = $(VERGE_TEST_SUITE) \
+  test/pos_consensus_tests.cpp \
+  test/pos_crypto_tests.cpp \
+  test/pos_pqcrypto_tests.cpp \
+  test/pos_public_eligibility_tests.cpp \
+  test/pos_block_tests.cpp \
+  test/pos_primitives_tests.cpp \
+  test/pos_stake_tests.cpp \
+  test/pos_state_tests.cpp \
+  test/pos_storage_tests.cpp \
+  test/pos_tx_tests.cpp \
+  test/pos_validation_tests.cpp \
+  test/pos_votepool_tests.cpp \
+  test/pos_vrf_tests.cpp \
+  test/smsg_tests.cpp \
+  test/smsg_pq_tests.cpp \
+  wallet/test/wallet_tests.cpp
+nodist_test_test_verge_pq_SOURCES = $(GENERATED_TEST_FILES)
+test_test_verge_pq_CPPFLAGS = $(test_test_verge_CPPFLAGS)
+test_test_verge_pq_CXXFLAGS = $(test_test_verge_CXXFLAGS)
+test_test_verge_pq_LDADD = $(test_test_verge_LDADD) $(TOR_LIBS) \
+  $(SSL_LIBS) $(CRYPTO_LIBS) $(EVENT_LIBS) $(EVENT_PTHREADS_LIBS) \
+  $(LIBEVENT_LIBS) $(LIBSECCOMP_LIBS) $(LIBCAP_LIBS) $(ZLIB_LIBS)
+test_test_verge_pq_LDFLAGS = $(test_test_verge_LDFLAGS)
+endif
+
 GENERATED_TEST_FILES = $(JSON_TEST_FILES:.json=.json.h) $(RAW_TEST_FILES:.raw=.raw.h)
 
 VERGE_TEST_SUITE = \

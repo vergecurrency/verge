@@ -6,8 +6,10 @@ src/verged
 src/verge-cli
 src/verge-tx
 src/test/test_verge
+src/test/test_verge-pq
 src/test/test_verge_fuzzy
 src/qt/test/test_verge-qt
+src/qt/test/test_verge-pq
 
 Makefile
 !depends/Makefile

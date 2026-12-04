@@ -5,6 +5,17 @@
 bin_PROGRAMS += qt/test/test_verge-qt
 TESTS += qt/test/test_verge-qt
 
+if ENABLE_WALLET
+noinst_PROGRAMS += qt/test/test_verge-pq
+qt_test_test_verge_pq_SOURCES = qt/test/pq_tests.cpp qt/test/uidisplaytests.cpp \
+  qt/test/uidisplaytests.h test/setup_common.cpp test/setup_common.h
+nodist_qt_test_test_verge_pq_SOURCES = qt/test/moc_uidisplaytests.cpp
+qt_test_test_verge_pq_CPPFLAGS = $(qt_test_test_verge_qt_CPPFLAGS)
+qt_test_test_verge_pq_CXXFLAGS = $(qt_test_test_verge_qt_CXXFLAGS) $(QT_CXXFLAGS)
+qt_test_test_verge_pq_LDADD = $(qt_test_test_verge_qt_LDADD)
+qt_test_test_verge_pq_LDFLAGS = $(qt_test_test_verge_qt_LDFLAGS)
+endif
+
 TEST_QT_MOC_CPP = \
   qt/test/moc_compattests.cpp \
   qt/test/moc_rpcnestedtests.cpp \

@@ -22,6 +22,7 @@
 #include <consensus/tx_verify.h>
 #ifdef ENABLE_WALLET
 #include <wallet/crypter.h>
+#include <smsg/pqcrypto.h>
 #endif
 
 #include <openssl/err.h>
@@ -31,6 +32,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <stdexcept>
 #include <thread>
 
@@ -65,6 +67,18 @@ bool HaveBackend()
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(pos_pqcrypto_tests, BasicTestingSetup)
+
+BOOST_AUTO_TEST_CASE(required_backends_for_ci)
+{
+    const char* required = std::getenv("VERGE_TEST_REQUIRE_PQ");
+    if (!required || std::string(required) != "1") return;
+    BOOST_REQUIRE(pq::MLDSA44Available());
+#ifdef ENABLE_WALLET
+    BOOST_REQUIRE(smsg::PQMessagingAvailable());
+#else
+    BOOST_FAIL("PQ CI coverage requires a wallet-enabled build");
+#endif
+}
 
 BOOST_AUTO_TEST_CASE(backend_availability_and_fail_closed)
 {

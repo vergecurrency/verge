@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 The Verge Core developers
+# Distributed under the MIT software license, see the accompanying file COPYING.
+
+import json
+import fnmatch
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
+
+import pq_test_runner as runner
+
+
+class PQRunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.directory = Path(self.temporary.name)
+
+    def report(self, body):
+        path = self.directory / "test.xml"
+        path.write_text(body, encoding="utf-8")
+        return path
+
+    def test_nonempty_passing_report(self):
+        self.assertEqual(runner.check_xml(self.report('<testsuites><testsuite><testcase name="pq"/></testsuite></testsuites>')), 1)
+
+    def test_boost_filter_ignores_only_unselected_cases(self):
+        path = self.report('<testsuite><testcase classname="pq" name="good"/>'
+                           '<testcase classname="other" name="disabled"><skipped/></testcase></testsuite>')
+        self.assertEqual(runner.check_xml(path, ['pq/good']), 1)
+        self.assertEqual(runner.check_xml(path, ['pq']), 1)
+        with self.assertRaises(ValueError):
+            runner.check_xml(path, ['other/*'])
+        with self.assertRaises(ValueError):
+            runner.check_xml(path, ['pq', 'missing'])
+
+    def test_missing_empty_malformed_and_skipped_reports_fail(self):
+        with self.assertRaises(OSError):
+            runner.check_xml(self.directory / "missing.xml")
+        for body in ('<testsuite/>', '<testsuite>', '<unexpected/>',
+                     '<testsuite><testcase><skipped/></testcase></testsuite>',
+                     '<testsuite><testcase><failure/></testcase></testsuite>',
+                     '<testsuite><testcase><error/></testcase></testsuite>'):
+            with self.subTest(body=body), self.assertRaises((ValueError, runner.ET.ParseError)):
+                runner.check_xml(self.report(body))
+
+    def test_zero_exit_without_required_report_is_failure(self):
+        result = runner.run_command("missing-report", [sys.executable, "-c", "pass"],
+                                    self.directory, dict(os.environ), 5, self.directory / "missing.xml")
+        self.assertEqual(result["status"], "FAIL")
+
+    def test_nonzero_and_skip_exit_are_failures(self):
+        for code in (1, 77):
+            result = runner.run_command("exit-{}".format(code), [sys.executable, "-c", "raise SystemExit({})".format(code)],
+                                        self.directory, dict(os.environ), 5)
+            self.assertEqual(result["status"], "FAIL")
+
+    def test_timeout_and_missing_program_are_failures(self):
+        with patch.object(runner, "execute", side_effect=subprocess.TimeoutExpired("test", 1)):
+            result = runner.run_command("timeout", ["test"], self.directory, {}, 1)
+        self.assertEqual(result["status"], "FAIL")
+        result = runner.run_command("missing", [str(self.directory / "not-a-program")], self.directory, {}, 1)
+        self.assertEqual(result["status"], "FAIL")
+
+    def test_results_keep_commit_and_failure(self):
+        results = [{"name": "backend", "status": "PASS", "seconds": 0.1},
+                   {"name": "multisig", "status": "FAIL", "seconds": 0.2}]
+        self.assertFalse(runner.write_results(self.directory, "multisig", results, "abc123"))
+        report = json.loads((self.directory / "results.json").read_text())
+        self.assertEqual(report["commit"], "abc123")
+        self.assertEqual(report["status"], "FAIL")
+        self.assertFalse(runner.write_results(self.directory, "multisig", [], "abc123"))
+        self.assertTrue(runner.write_results(self.directory, "multisig", results[:1], "abc123"))
+
+    def test_workflow_and_readme_cover_every_group(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/pq-tests.yml").read_text()
+        matrix = dict(re.findall(r'- group: (\S+)\s+name: ([^\n]+)', workflow))
+        self.assertEqual(matrix, {key: value["name"] for key, value in runner.GROUPS.items()})
+        readme = (root / "README.md").read_text()
+        for key in runner.GROUPS:
+            self.assertIn('[pq-ci-{}]:'.format(key), readme)
+            badge = re.search(r'\[pq-ci-' + key + r'\]: (\S+)', readme).group(1)
+            query = parse_qs(urlparse(badge).query)
+            self.assertEqual(query['nameFilter'], ['PQ ' + runner.GROUPS[key]['name']])
+            self.assertNotIn('color', query)
+
+    def test_all_pq_functional_scripts_are_listed(self):
+        root = Path(__file__).resolve().parents[1] / "test/functional"
+        listed = {args[0] for group in runner.GROUPS.values() for args in group.get("functional", ())}
+        expected = {path.name for pattern in ('feature_pos_*.py', 'p2p_pos_*.py', 'rpc_pos_*.py', 'wallet_pos_*.py',
+                                              'wallet_pq_*.py', 'feature_smsg_post_quantum.py') for path in root.glob(pattern)}
+        self.assertFalse(expected - listed, "Uncovered PQ functional tests: {}".format(expected - listed))
+
+    def test_all_pq_native_sources_are_built(self):
+        root = Path(__file__).resolve().parents[1] / "src"
+        makefile = (root / "Makefile.test.include").read_text()
+        sources = makefile.split('test_test_verge_pq_SOURCES =', 1)[1].split('nodist_test_test_verge_pq_SOURCES', 1)[0]
+        for path in list((root / "test").glob('pos_*tests.cpp')) + list((root / "test").glob('smsg*tests.cpp')):
+            self.assertIn('test/' + path.name, sources)
+
+    def test_all_pq_native_suites_are_selected(self):
+        root = Path(__file__).resolve().parents[1] / 'src/test'
+        selectors = [value for group in runner.GROUPS.values() for value in group.get('units', ())]
+        for path in list(root.glob('pos_*tests.cpp')) + list(root.glob('smsg*tests.cpp')):
+            suites = re.findall(r'BOOST_(?:FIXTURE_TEST_SUITE|AUTO_TEST_SUITE)\((\w+)', path.read_text())
+            for suite in suites:
+                self.assertTrue(any(fnmatch.fnmatchcase(suite, selector) for selector in selectors), suite)
+
+
+if __name__ == "__main__":
+    unittest.main()
