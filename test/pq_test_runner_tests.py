@@ -162,6 +162,50 @@ class PQRunnerTests(unittest.TestCase):
         self.assertIn("$(QT_PIE_FLAGS)", check)
         self.assertIn('QT_QPA_PLATFORM=offscreen "$RUNNER_TEMP/pq-qt-link-check"', check)
 
+    def test_workflow_uses_runtime_packages_and_limits_qt_to_gui(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/pq-tests.yml").read_text()
+        install = workflow.split("- name: Install test runtime dependencies", 1)[1].split("- uses:", 1)[0]
+        self.assertNotIn("-dev", install)
+        self.assertNotIn("libboost", install)
+        self.assertNotIn("libboost-all-dev", workflow)
+        self.assertIn('--no-install-recommends "${packages[@]}"', install)
+        common = install.split('if [[ "$PQ_TEST_GROUP" == gui ]]', 1)[0]
+        for package in ("libevent-2.1-7t64", "libevent-pthreads-2.1-7t64", "libcap2", "libseccomp2"):
+            self.assertIn(package, common)
+        self.assertNotIn("libqt6", common)
+        self.assertNotIn("qt6-qpa-plugins", common)
+        gui = install.split('if [[ "$PQ_TEST_GROUP" == gui ]]', 1)[1].split("fi", 1)[0]
+        for package in ("libqt6widgets6t64", "libqt6network6t64", "libqt6test6t64", "libqt6svg6",
+                        "qt6-qpa-plugins", "libprotobuf32t64", "fonts-dejavu-core"):
+            self.assertIn(package, gui)
+
+    def test_workflow_bounds_dependency_download_retries(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/pq-tests.yml").read_text()
+        for name in ("Install build and Qt test dependencies", "Install test runtime dependencies"):
+            step = workflow.split("- name: " + name, 1)[1].split("- name:", 1)[0]
+            self.assertIn("Acquire::Retries=3", step)
+            self.assertIn("Acquire::http::Timeout=30", step)
+            self.assertIn("Acquire::https::Timeout=30", step)
+            self.assertIn('sudo apt-get "${APT_OPTIONS[@]}" update', step)
+            self.assertIn('sudo apt-get "${APT_OPTIONS[@]}" install -y --no-install-recommends', step)
+
+    def test_workflow_checks_runtime_linkage_before_tests(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/pq-tests.yml").read_text()
+        provenance = workflow.index("- name: Verify test binary provenance")
+        runtime = workflow.index("- name: Verify test runtime linkage")
+        checks = workflow.index("- name: Run PQ checks")
+        self.assertLess(provenance, runtime)
+        self.assertLess(runtime, checks)
+        step = workflow[runtime:checks]
+        self.assertIn("set -euo pipefail", step)
+        self.assertIn("LC_ALL: C", step)
+        self.assertIn('ldd "$BINARY"', step)
+        self.assertIn('"not found"', step)
+        self.assertIn('"not a dynamic executable"', step)
+        self.assertIn('"statically linked"', step)
+        self.assertIn('if [[ "$PQ_TEST_GROUP" == gui ]]', step)
+
     def test_all_pq_native_sources_are_built(self):
         root = Path(__file__).resolve().parents[1] / "src"
         makefile = (root / "Makefile.test.include").read_text()

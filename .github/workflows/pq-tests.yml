@@ -38,18 +38,20 @@ jobs:
             depends-base-${{ runner.os }}-linux64-v5-
       - name: Install build and Qt test dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential xutils-dev libtool gperf \
+          set -euo pipefail
+          APT_OPTIONS=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          sudo apt-get "${APT_OPTIONS[@]}" update
+          sudo apt-get "${APT_OPTIONS[@]}" install -y --no-install-recommends build-essential xutils-dev libtool gperf \
             autotools-dev automake pkg-config bsdmainutils libattr1-dev \
             bison byacc cmake curl g++-multilib binutils-gold ninja-build flex \
             libevent-dev libssl-dev zlib1g-dev libseccomp-dev libcap-dev \
-            libboost-all-dev libprotobuf-dev protobuf-compiler \
+            libprotobuf-dev protobuf-compiler \
             libx11-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libfontconfig-dev libfreetype-dev libxcb-cursor-dev libxcb-icccm4-dev \
             libxcb-util-dev libxcb-image0-dev libxcb-keysyms1-dev libxcb-randr0-dev \
             libxcb-render-util0-dev libxcb-shm0-dev libxcb-sync-dev libxcb-xfixes0-dev \
             libxcb-render0-dev libxcb-shape0-dev libxcb-xkb-dev \
-            qt6-base-dev qt6-base-dev-tools qt6-tools-dev-tools qt6-qpa-plugins fonts-dejavu-core
+            qt6-base-dev qt6-base-dev-tools qt6-tools-dev-tools qt6-qpa-plugins libqt6svg6 fonts-dejavu-core
       - name: Build pinned dependencies
         run: make -C depends -j4 HOST=x86_64-linux-gnu NO_QT=1 install
       - name: Configure wallet-enabled PQ tests
@@ -143,10 +145,18 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install test runtime dependencies
+        env:
+          PQ_TEST_GROUP: ${{ matrix.group }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y qt6-base-dev qt6-qpa-plugins libprotobuf-dev libboost-all-dev \
-            libevent-dev libcap-dev libseccomp-dev fonts-dejavu-core
+          set -euo pipefail
+          APT_OPTIONS=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          packages=(libevent-2.1-7t64 libevent-pthreads-2.1-7t64 libcap2 libseccomp2)
+          if [[ "$PQ_TEST_GROUP" == gui ]]; then
+            packages+=(libqt6widgets6t64 libqt6network6t64 libqt6test6t64 libqt6svg6
+              qt6-qpa-plugins libprotobuf32t64 fonts-dejavu-core)
+          fi
+          sudo apt-get "${APT_OPTIONS[@]}" update
+          sudo apt-get "${APT_OPTIONS[@]}" install -y --no-install-recommends "${packages[@]}"
       - uses: actions/download-artifact@v4
         with:
           name: pq-test-binaries
@@ -155,6 +165,29 @@ jobs:
           set -euo pipefail
           tar -xzf pq-test-binaries.tar.gz
           test "$(cat pq-build-commit.txt)" = "$GITHUB_SHA"
+      - name: Verify test runtime linkage
+        env:
+          PQ_TEST_GROUP: ${{ matrix.group }}
+          LC_ALL: C
+        run: |
+          set -euo pipefail
+          binaries=(src/verged src/verge-cli src/test/test_verge-pq)
+          if [[ "$PQ_TEST_GROUP" == gui ]]; then
+            binaries+=(src/qt/test/test_verge-pq)
+          fi
+          for BINARY in "${binaries[@]}"; do
+            if ! LINKAGE="$(ldd "$BINARY" 2>&1)"; then
+              if [[ "$LINKAGE" != *"not a dynamic executable"* && "$LINKAGE" != *"statically linked"* ]]; then
+                printf '::error::Cannot inspect %s: %s\n' "$BINARY" "$LINKAGE"
+                exit 1
+              fi
+            fi
+            printf '%s\n%s\n' "$BINARY" "$LINKAGE"
+            if [[ "$LINKAGE" == *"not found"* ]]; then
+              printf '::error::Missing runtime libraries for %s\n' "$BINARY"
+              exit 1
+            fi
+          done
       - name: Run PQ checks
         run: python test/pq_test_runner.py --group=${{ matrix.group }} --output=pq-results/${{ matrix.group }}
       - name: Publish test summary
