@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
@@ -55,6 +57,28 @@ class PQRunnerTests(unittest.TestCase):
         result = runner.run_command("missing-report", [sys.executable, "-c", "pass"],
                                     self.directory, dict(os.environ), 5, self.directory / "missing.xml")
         self.assertEqual(result["status"], "FAIL")
+
+    def test_nonzero_qt_exit_prints_junit_failure_details(self):
+        path = self.report('<testsuite><testcase classname="UIDisplayTests" name="pqReceiveFlow">'
+                           '<failure message="saw_backup_failure returned FALSE"/>'
+                           '</testcase></testsuite>')
+        output = StringIO()
+        with redirect_stdout(output):
+            result = runner.run_command("qt-tests", [sys.executable, "-c", "raise SystemExit(1)"],
+                                        self.directory, dict(os.environ), 5, path)
+        self.assertEqual(result["status"], "FAIL")
+        self.assertIn("UIDisplayTests/pqReceiveFlow", output.getvalue())
+        self.assertIn("saw_backup_failure returned FALSE", output.getvalue())
+
+    def test_passing_junit_cannot_override_nonzero_exit(self):
+        path = self.report('<testsuite><testcase name="pq"/></testsuite>')
+        for code in (1, 77):
+            with self.subTest(code=code):
+                result = runner.run_command("exit-with-junit-{}".format(code),
+                                            [sys.executable, "-c", "raise SystemExit({})".format(code)],
+                                            self.directory, dict(os.environ), 5, path)
+                self.assertEqual(result["status"], "FAIL")
+                self.assertEqual(result["exit_code"], code)
 
     def test_nonzero_and_skip_exit_are_failures(self):
         for code in (1, 77):

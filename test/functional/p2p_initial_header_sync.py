@@ -62,7 +62,8 @@ class InitialHeaderSyncTest(VergeTestFramework):
         assert_equal(self.received_headers(receiver, 1), received)
 
         self.log.info("Connect a later peer with three blocks already mined")
-        miner.generatetoaddress(3, miner.getnewaddress())
+        mining_address = miner.getnewaddress("mining", "legacy")
+        miner.generatetoaddress(3, mining_address)
         assert_equal(empty_peer.getblockcount(), 0)
         connect_nodes(receiver, 2)
         sync_blocks([receiver, miner], timeout=10)
@@ -89,7 +90,7 @@ class InitialHeaderSyncTest(VergeTestFramework):
         assert_equal(receiver.getblockchaininfo()["initialblockdownload"], False)
         assert_equal(receiver.getblockchaininfo()["chaincurrentforservices"], True)
         disconnect_nodes(receiver, 2)
-        miner.generatetoaddress(3, miner.getnewaddress())
+        miner.generatetoaddress(3, mining_address)
         headers = [bytes.fromhex(miner.getblockheader(miner.getblockhash(height), False))
                    for height in range(4, 7)]
         headers_peer.send_and_ping(HeaderAnnouncement(headers))

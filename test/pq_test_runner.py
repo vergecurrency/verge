@@ -89,8 +89,12 @@ def check_xml(path, selectors=None):
     if not cases:
         raise ValueError("Test report contains no cases")
     for case in cases:
-        if any(case.find(tag) is not None for tag in ("failure", "error", "skipped")):
-            raise ValueError("Test report contains failed or skipped cases")
+        for tag in ("failure", "error", "skipped"):
+            problem = case.find(tag)
+            if problem is not None:
+                name = case.get("classname", "") + "/" + case.get("name", "unnamed")
+                message = problem.get("message") or (problem.text or "").strip()
+                raise ValueError("Test case {} reported {}: {}".format(name, tag, message))
     return len(cases)
 
 
@@ -123,17 +127,19 @@ def run_command(name, command, directory, env, timeout, xml=None, selectors=None
         with log.open("w", encoding="utf-8") as output:
             code = execute(command, output, env, timeout)
         result["exit_code"] = code
-        if code != 0:
-            raise ValueError("Exit code {} (including skips) is not a pass".format(code))
         if xml:
             result["test_cases"] = check_xml(xml, selectors)
+        if code != 0:
+            raise ValueError("Exit code {} (including skips) is not a pass".format(code))
         result["status"] = "PASS"
     except (OSError, ValueError, ET.ParseError, subprocess.TimeoutExpired) as error:
         result["error"] = str(error)
     result["seconds"] = round(time.monotonic() - started, 3)
     print("{}: {} ({:.1f}s)".format(name, result["status"], result["seconds"]), flush=True)
-    if result["status"] != "PASS" and log.exists():
-        print("\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]), flush=True)
+    if result["status"] != "PASS":
+        print(result["error"], flush=True)
+        if log.exists():
+            print("\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]), flush=True)
     return result
 
 

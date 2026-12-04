@@ -64,6 +64,16 @@
 #include <limits>
 #include <memory>
 
+namespace {
+struct WalletDatabaseCleanup {
+    std::shared_ptr<CWallet>& wallet;
+    ~WalletDatabaseCleanup()
+    {
+        if (wallet) wallet->GetDBHandle().Flush(true);
+    }
+};
+}
+
 void UIDisplayTests::pqChatkeyEntry()
 {
     if (!smsg::PQMessagingAvailable()) QSKIP("PQ messaging backend is unavailable");
@@ -79,6 +89,7 @@ void UIDisplayTests::pqChatkeyEntry()
     const fs::path directory = fs::path(temporary.path().toStdString()) / "wallet";
     fs::create_directories(directory);
     auto wallet = std::make_shared<CWallet>("pq-chatkey-ui-test", WalletDatabase::Create(directory));
+    WalletDatabaseCleanup cleanup{wallet};
     bool first_run = false;
     QVERIFY(wallet->LoadWallet(first_run) == DBErrors::LOAD_OK);
     QVERIFY(wallet->SetMaxVersion(FEATURE_LATEST));
@@ -186,7 +197,6 @@ void UIDisplayTests::pqChatkeyEntry()
     if (!screenshots.isEmpty()) QVERIFY(entry.grab().save(screenshots + "/pq-chatkey-entry.png"));
     entry.clear();
     QVERIFY(entry.isClear());
-    wallet->GetDBHandle().Flush(true);
 }
 
 void UIDisplayTests::saveFileDefaultDirectory()
@@ -232,6 +242,7 @@ void UIDisplayTests::pqReceiveFlow()
     const fs::path directory = fs::path(temporary.path().toStdString()) / "wallet";
     fs::create_directories(directory);
     auto wallet = std::make_shared<CWallet>("pq-receive-test", WalletDatabase::Create(directory));
+    WalletDatabaseCleanup cleanup{wallet};
     bool first_run = false;
     QVERIFY(wallet->LoadWallet(first_run) == DBErrors::LOAD_OK);
     {
@@ -325,14 +336,18 @@ void UIDisplayTests::pqReceiveFlow()
         } else if (auto* file = qobject_cast<QFileDialog*>(modal)) {
             if (cancel_file) file->reject();
             else {
-                if (fail_backup) {
-                    // The backend must refuse a backup onto the live wallet without sharing a request.
-                    file->selectFile(QString::fromStdString((directory / "wallet.dat").string()));
-                    file->QDialog::done(QDialog::Accepted);
-                } else {
-                    file->selectFile(backup);
-                    static_cast<QDialog*>(file)->accept();
-                }
+                // Qt 6.4 selectFile() does not update a focused filename editor.
+                if (QWidget* focused = file->focusWidget()) focused->clearFocus();
+                const QString destination = fail_backup
+                    ? QString::fromStdString((directory / "wallet.dat").string())
+                    : backup;
+                file->selectFile(destination);
+                QCOMPARE(file->selectedFiles().size(), 1);
+                QCOMPARE(QFileInfo(file->selectedFiles().front()).absoluteFilePath(),
+                         QFileInfo(destination).absoluteFilePath());
+                // The wallet backend, not the overwrite prompt, must reject a self-backup.
+                file->setOption(QFileDialog::DontConfirmOverwrite, true);
+                static_cast<QDialog*>(file)->accept();
             }
         }
     });
@@ -401,7 +416,6 @@ void UIDisplayTests::pqReceiveFlow()
         const QString screenshots = qEnvironmentVariable("VERGE_QT_TEST_SCREENSHOTS");
         if (!screenshots.isEmpty()) QVERIFY(page.grab().save(screenshots + QString("/pq-receive-%1.png").arg(points)));
     }
-    wallet->GetDBHandle().Flush(true);
 }
 
 void UIDisplayTests::pqMigrationAddresses()
@@ -418,6 +432,7 @@ void UIDisplayTests::pqMigrationAddresses()
     const fs::path directory = fs::path(temporary.path().toStdString()) / "wallet";
     fs::create_directories(directory);
     auto wallet = std::make_shared<CWallet>("pq-migration-addresses", WalletDatabase::Create(directory));
+    WalletDatabaseCleanup cleanup{wallet};
     bool first_run = false;
     QVERIFY(wallet->LoadWallet(first_run) == DBErrors::LOAD_OK);
     std::vector<CTxDestination> destinations;
@@ -520,7 +535,6 @@ void UIDisplayTests::pqMigrationAddresses()
     }
     QVERIFY(reopened.wallet().isSpendable(destinations[0]));
     QVERIFY(reopened.wallet().isSpendable(destinations[3]));
-    wallet->GetDBHandle().Flush(true);
 }
 
 void UIDisplayTests::pqOverviewBalances()
