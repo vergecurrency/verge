@@ -24,6 +24,8 @@ private Q_SLOTS:
     void trafficGraphColors();
     void themeSelection();
     void popupFrames();
+    void unbondStakingPolicy_data();
+    void unbondStakingPolicy();
 };
 
 #endif // VERGE_QT_TEST_UIDISPLAYTESTS_H

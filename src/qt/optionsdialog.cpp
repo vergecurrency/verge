@@ -495,28 +495,33 @@ void OptionsDialog::unbondRows(bool all)
         displayUnit, total, false, VERGEUnits::separatorAlways);
     const uint32_t unbondingBlocks =
         walletModel->wallet().getStakeUnbondingBlocks();
+    QString confirmation = tr("Begin unbonding %1 complete bond(s) totaling %2? The principal "
+                              "will remain locked for %3 accepted blocks, and transaction "
+                              "fees require separate available funds.")
+        .arg(selectedBonds.size()).arg(amount)
+        .arg(QLocale().toString(static_cast<qulonglong>(unbondingBlocks)));
+    if (all) {
+        confirmation += tr(" Automatic staking will be disabled to prevent replacement bonds.");
+    }
     const QMessageBox::StandardButton choice = QMessageBox::warning(
         this, all ? tr("Unbond all stake") : tr("Unbond selected stake"),
-        tr("Begin unbonding %1 complete bond(s) totaling %2? The principal "
-           "will remain locked for %3 accepted blocks, and transaction "
-           "fees require separate available funds. Automatic staking will "
-           "be disabled to prevent replacement bonds.")
-            .arg(selectedBonds.size()).arg(amount)
-            .arg(QLocale().toString(static_cast<qulonglong>(unbondingBlocks))),
+        confirmation,
         QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
     if (choice != QMessageBox::Yes) return;
 
     WalletModel::UnlockContext unlock(walletModel->requestUnlock());
     if (!unlock.isValid()) return;
 
-    if (!walletModel->wallet().setStakingPolicy(
-            false, walletModel->wallet().getStakingReserveBalance())) {
-        QMessageBox::critical(this, tr("Staking settings"),
-                              tr("Automatic staking could not be disabled."));
-        return;
+    if (all) {
+        if (!walletModel->wallet().setStakingPolicy(
+                false, walletModel->wallet().getStakingReserveBalance())) {
+            QMessageBox::critical(this, tr("Staking settings"),
+                                  tr("Automatic staking could not be disabled."));
+            return;
+        }
+        ui->enableStaking->setChecked(false);
+        initialStakingEnabled = false;
     }
-    ui->enableStaking->setChecked(false);
-    initialStakingEnabled = false;
 
     int completed = 0;
     QStringList errors;

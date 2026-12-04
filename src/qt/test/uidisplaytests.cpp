@@ -40,6 +40,7 @@
 #include <base58.h>
 #include <key_io.h>
 #include <pos/pqcrypto.h>
+#include <primitives/block.h>
 #include <script/pq.h>
 #include <smsg/smessage.h>
 #include <validation.h>
@@ -933,6 +934,115 @@ void UIDisplayTests::themeSelection()
     QSettings().setValue("uiTheme", "missing-theme");
     WalletTheme::apply(*qApp);
     QCOMPARE(WalletTheme::currentId(), QString("retrowave"));
+}
+
+void UIDisplayTests::unbondStakingPolicy_data()
+{
+    QTest::addColumn<bool>("enabled");
+    QTest::addColumn<bool>("all");
+    QTest::addColumn<bool>("confirm");
+    QTest::newRow("selected-enabled") << true << false << true;
+    QTest::newRow("selected-disabled") << false << false << true;
+    QTest::newRow("all-enabled") << true << true << true;
+    QTest::newRow("all-disabled") << false << true << true;
+    QTest::newRow("selected-cancelled") << true << false << false;
+    QTest::newRow("all-cancelled") << true << true << false;
+}
+
+void UIDisplayTests::unbondStakingPolicy() try
+{
+    QFETCH(bool, enabled);
+    QFETCH(bool, all);
+    QFETCH(bool, confirm);
+    BasicTestingSetup setup(CBaseChainParams::REGTEST);
+    CBlockIndex genesis;
+    struct RestoreChain {
+        CBlockIndex* tip{chainActive.Tip()};
+        bool importing{fImporting};
+        ~RestoreChain() { chainActive.SetTip(tip); fImporting = importing; }
+    } restore;
+    chainActive.SetTip(&genesis);
+    fImporting = true;
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    const fs::path directory = fs::path(temporary.path().toStdString()) / "wallet";
+    fs::create_directories(directory);
+    auto wallet = std::make_shared<CWallet>("unbond-policy-test", WalletDatabase::Create(directory));
+    WalletDatabaseCleanup cleanup{wallet};
+    bool first_run = false;
+    QVERIFY(wallet->LoadWallet(first_run) == DBErrors::LOAD_OK);
+    wallet->BlockConnected(std::make_shared<CBlock>(), &genesis, {});
+    auto node = interfaces::MakeNode();
+    OptionsModel options(*node);
+    std::unique_ptr<const PlatformStyle> style(PlatformStyle::instantiate("other"));
+    WalletModel model(interfaces::MakeWallet(wallet), *node, style.get(), &options);
+    for (QTimer* timer : model.findChildren<QTimer*>()) timer->stop();
+    const CAmount reserve = 12345 * COIN;
+    QVERIFY(model.wallet().setStakingPolicy(enabled, reserve));
+    OptionsDialog settings(nullptr, true);
+    settings.setModel(&options);
+    settings.setWalletModel(&model);
+    auto* toggle = settings.findChild<QCheckBox*>("enableStaking");
+    auto* table = settings.findChild<QTableWidget*>("StakingBondTable");
+    QVERIFY(toggle && table);
+    QCOMPARE(toggle->isChecked(), enabled);
+
+    // Stale rows exercise the UI policy even when the backend rejects the withdrawal.
+    // This fixture never funds, signs or broadcasts a transaction.
+    table->setSortingEnabled(false);
+    table->setRowCount(2);
+    for (int row = 0; row < 2; ++row) {
+        auto* amount = new QTableWidgetItem("1000 XVG");
+        amount->setData(Qt::UserRole, QString::fromStdString(uint256S(row == 0 ? "01" : "02").GetHex()));
+        amount->setData(Qt::UserRole + 1, 0);
+        amount->setData(Qt::UserRole + 2, true);
+        table->setItem(row, 0, amount);
+    }
+    table->selectRow(0);
+    QString confirmation, error;
+    bool unexpected = false;
+    QTimer dialogs;
+    dialogs.setInterval(10);
+    QObject::connect(&dialogs, &QTimer::timeout, [&]() {
+        auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (!box) return;
+        if (box->standardButtons().testFlag(QMessageBox::Yes)) {
+            confirmation = box->text();
+            box->button(confirm ? QMessageBox::Yes : QMessageBox::Cancel)->click();
+        } else {
+            if (box->windowTitle() == "Unbonding error") error = box->text();
+            else unexpected = true;
+            box->accept();
+        }
+    });
+    QTimer watchdog;
+    watchdog.setSingleShot(true);
+    QObject::connect(&watchdog, &QTimer::timeout, [&]() {
+        unexpected = true;
+        if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget())) dialog->reject();
+    });
+    dialogs.start();
+    watchdog.start(5000);
+    QVERIFY(QMetaObject::invokeMethod(&settings, all ? "unbondAll" : "unbondSelected", Qt::DirectConnection));
+    dialogs.stop();
+    watchdog.stop();
+    QVERIFY(!unexpected);
+    QVERIFY(!confirmation.isEmpty());
+    QCOMPARE(confirmation.contains("Automatic staking will be disabled"), all);
+    if (confirm) QCOMPARE(error.count("chain is still synchronizing"), all ? 2 : 1);
+    else QVERIFY(error.isEmpty());
+    const bool expected = enabled && !(all && confirm);
+    QCOMPARE(toggle->isChecked(), expected);
+    QCOMPARE(model.wallet().isStakingEnabled(), expected);
+    QCOMPARE(model.wallet().getStakingReserveBalance(), reserve);
+    QVERIFY(QMetaObject::invokeMethod(&settings, "on_okButton_clicked", Qt::DirectConnection));
+    QCOMPARE(settings.result(), int(QDialog::Accepted));
+    QCOMPARE(model.wallet().isStakingEnabled(), expected);
+    QCOMPARE(model.wallet().getStakingReserveBalance(), reserve);
+}
+catch (const std::exception& error)
+{
+    QFAIL(error.what());
 }
 
 void UIDisplayTests::popupFrames()
