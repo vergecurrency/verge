@@ -6,6 +6,7 @@
 #include <key.h>
 #include <keystore.h>
 #include <policy/policy.h>
+#include <primitives/transaction.h>
 #include <script/sign.h>
 #include <script/standard.h>
 #include <streams.h>
@@ -88,6 +89,18 @@ BOOST_AUTO_TEST_CASE(reused_and_thread_local_signing_matches_fixed_vector)
     }
     for (auto& thread : threads) thread.join();
     for (bool ok : passed) BOOST_CHECK(ok);
+}
+
+BOOST_AUTO_TEST_CASE(transaction_constants_are_addressable)
+{
+    // Volatile reads keep optimized builds from folding away the storage check.
+    const volatile uint32_t* sequence = &CTxIn::SEQUENCE_FINAL;
+    const volatile int32_t* version =
+        &CTransaction::POS_REPLAY_PROTECTED_VERSION;
+    const uint32_t actual_sequence = *sequence;
+    const int32_t actual_version = *version;
+    BOOST_CHECK_EQUAL(actual_sequence, uint32_t{0xffffffff});
+    BOOST_CHECK_EQUAL(actual_version, TRANSACTION_VERSION_POS_REPLAY_PROTECTED);
 }
 
 BOOST_AUTO_TEST_CASE(transaction_replay_protection)
