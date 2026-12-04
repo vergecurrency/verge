@@ -194,9 +194,10 @@ struct WalletProtectionBalance
     CAmount available{0};
     CAmount pending{0};
     CAmount immature{0};
-    CAmount staked{0};
+    CAmount bonded{0};
+    CAmount unbonding{0};
 
-    CAmount Total() const { return available + pending + immature + staked; }
+    CAmount Total() const { return available + pending + immature + bonded + unbonding; }
 };
 
 struct WalletProtectionBalances

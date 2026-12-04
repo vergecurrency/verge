@@ -477,9 +477,11 @@ public:
         WalletBalances result;
         const auto amounts = m_wallet.GetProtectionBalances();
         result.balance = amounts.legacy.available + amounts.pq.available;
+        result.spendable_balance = m_wallet.GetAvailableBalance();
         result.unconfirmed_balance = amounts.legacy.pending + amounts.pq.pending;
         result.immature_balance = amounts.legacy.immature + amounts.pq.immature;
-        result.staked_balance = amounts.legacy.staked + amounts.pq.staked;
+        result.bonded_balance = amounts.legacy.bonded + amounts.pq.bonded;
+        result.unbonding_balance = amounts.legacy.unbonding + amounts.pq.unbonding;
         result.legacy_balance = amounts.legacy.Total();
         result.pq_balance = amounts.pq.Total();
         result.pq_enabled = Params().GetConsensus().ArePQRulesActive(chainActive.Height() + 1);

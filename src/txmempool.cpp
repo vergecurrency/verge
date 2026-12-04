@@ -870,7 +870,13 @@ void CTxMemPool::queryHashes(std::vector<uint256>& vtxid)
 }
 
 static TxMempoolInfo GetInfo(CTxMemPool::indexed_transaction_set::const_iterator it) {
-    return TxMempoolInfo{it->GetSharedTx(), it->GetTime(), CFeeRate(it->GetFee(), it->GetTxSize()), it->GetModifiedFee() - it->GetFee()};
+    // Preserve the existing fee-filter quote in legacy billing increments,
+    // but derive it from the paid fee instead of CFeeRate's fixed-fee constructor.
+    const size_t size = it->GetTxSize();
+    assert(size > 0);
+    const size_t billed_units = size / ONE_KILO_BYTE + (size % ONE_KILO_BYTE != 0);
+    const CAmount fee_per_k = it->GetFee() / static_cast<CAmount>(billed_units);
+    return TxMempoolInfo{it->GetSharedTx(), it->GetTime(), CFeeRate(fee_per_k), it->GetModifiedFee() - it->GetFee()};
 }
 
 std::vector<TxMempoolInfo> CTxMemPool::infoAll() const

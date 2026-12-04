@@ -20,6 +20,7 @@
 #include <streams.h>
 #include <coins.h>
 #include <consensus/tx_verify.h>
+#include <txmempool.h>
 #ifdef ENABLE_WALLET
 #include <wallet/crypter.h>
 #include <smsg/pqcrypto.h>
@@ -404,6 +405,51 @@ BOOST_AUTO_TEST_SUITE_END()
 
 #ifdef ENABLE_WALLET
 BOOST_FIXTURE_TEST_SUITE(pos_pqspend_tests, BasicTestingSetup)
+
+BOOST_AUTO_TEST_CASE(pq_payment_relay_uses_actual_fee_rate)
+{
+    CTxMemPool pool;
+    CMutableTransaction tx;
+    tx.vin.emplace_back(COutPoint(uint256S("abc1"), 0));
+    tx.vin[0].scriptSig = CScript(std::vector<unsigned char>(3757, 0));
+    tx.vout.emplace_back(COIN, GetPQScript(uint256S("abc2")));
+    const CAmount minimum_fee = CFeeRate(10 * CENT).GetFee(
+        TestMemPoolEntryHelper().SigOpsCost(PQ_SIGOP_COST).FromTx(tx).GetTxSize());
+    uint256 paid_tx;
+    CAmount paid_rate = 0;
+    for (const CAmount fee : {CAmount{0}, CENT, minimum_fee, COIN, MAX_MONEY}) {
+        const auto entry = TestMemPoolEntryHelper().Fee(fee).SigOpsCost(PQ_SIGOP_COST).FromTx(tx);
+        const CAmount size = entry.GetTxSize();
+        const CAmount units = (size + ONE_KILO_BYTE - 1) / ONE_KILO_BYTE;
+        const CAmount expected = CFeeRate(fee / units).GetFeePerK();
+        pool.addUnchecked(tx.GetHash(), entry);
+        const auto info = pool.info(tx.GetHash());
+        BOOST_REQUIRE(info.tx);
+        BOOST_CHECK_EQUAL(info.feeRate.GetFeePerK(), expected);
+        BOOST_CHECK(info.feeRate.GetFee(size) <= fee);
+        BOOST_CHECK(fee - info.feeRate.GetFee(size) < units);
+        if (fee <= CENT) BOOST_CHECK(info.feeRate.GetFeePerK() < 210000);
+        if (fee == minimum_fee) {
+            BOOST_CHECK_EQUAL(info.feeRate.GetFeePerK(), CFeeRate(10 * CENT).GetFeePerK());
+        }
+        if (fee == COIN) {
+            BOOST_CHECK(info.feeRate.GetFeePerK() > 210000);
+            paid_tx = tx.GetHash();
+            paid_rate = expected;
+        }
+        ++tx.vin[0].prevout.n;
+    }
+    // Local mining priority is not a fee paid to peers.
+    pool.PrioritiseTransaction(paid_tx, COIN);
+    BOOST_CHECK_EQUAL(pool.info(paid_tx).feeRate.GetFeePerK(), paid_rate);
+    BOOST_CHECK_EQUAL(pool.info(paid_tx).nFeeDelta, COIN);
+    const auto all = pool.infoAll();
+    BOOST_CHECK_EQUAL(all.size(), 5U);
+    for (const auto& info : all) {
+        if (info.tx->GetHash() == paid_tx) BOOST_CHECK_EQUAL(info.feeRate.GetFeePerK(), paid_rate);
+    }
+    BOOST_CHECK_EQUAL(pool.info(uint256S("abc3")).feeRate.GetFeePerK(), 0);
+}
 
 BOOST_AUTO_TEST_CASE(pq_address_network_prefixes)
 {

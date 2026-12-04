@@ -593,13 +593,16 @@ void UIDisplayTests::pqOverviewBalances()
     std::unique_ptr<const PlatformStyle> style(PlatformStyle::instantiate("other"));
     auto wallet = std::make_shared<CWallet>("pq-ui-test", WalletDatabase::CreateMock());
     WalletModel model(interfaces::MakeWallet(wallet), *node, style.get(), &options);
+    for (QTimer* timer : model.findChildren<QTimer*>()) timer->stop();
     OverviewPage page(style.get());
     page.setWalletModel(&model);
     interfaces::WalletBalances balances;
     balances.balance = 10 * COIN;
+    balances.spendable_balance = 8 * COIN;
     balances.unconfirmed_balance = 2 * COIN;
     balances.immature_balance = 3 * COIN;
-    balances.staked_balance = 4 * COIN;
+    balances.bonded_balance = 3 * COIN;
+    balances.unbonding_balance = COIN;
     balances.legacy_balance = 7 * COIN;
     balances.pq_balance = 12 * COIN;
     balances.pq_enabled = true;
@@ -611,6 +614,39 @@ void UIDisplayTests::pqOverviewBalances()
     const auto values = page.findChildren<QLabel*>("OverviewSecondaryBalance");
     QVERIFY(!values.empty());
     const int unit = options.getDisplayUnit();
+    const auto amount_label = [&page](const char* category) -> QLabel* {
+        for (auto* label : page.findChildren<QLabel*>()) {
+            if (label->property("balanceCategory").toString() == QLatin1String(category)) return label;
+        }
+        return nullptr;
+    };
+    auto* spendable = amount_label("spendable");
+    auto* bonded = amount_label("bonded");
+    auto* unbonding = amount_label("unbonding");
+    auto* unavailable = amount_label("unavailable");
+    QVERIFY(spendable && bonded && unbonding && unavailable);
+    const auto formatted = [unit](CAmount amount) {
+        return VERGEUnits::formatWithUnit(unit, amount, false, VERGEUnits::separatorAlways);
+    };
+    QCOMPARE(spendable->text(), formatted(8 * COIN));
+    QCOMPARE(bonded->text(), formatted(3 * COIN));
+    QCOMPARE(unbonding->text(), formatted(COIN));
+    QCOMPARE(unavailable->text(), formatted(2 * COIN));
+    QVERIFY(!unavailable->isHidden());
+    auto changed = balances;
+    changed.spendable_balance = changed.balance;
+    QVERIFY(changed.balanceChanged(balances));
+    page.setBalance(changed);
+    QCOMPARE(spendable->text(), formatted(10 * COIN));
+    QVERIFY(unavailable->isHidden());
+    changed = balances;
+    changed.bonded_balance -= COIN;
+    changed.unbonding_balance += COIN;
+    QVERIFY(changed.balanceChanged(balances));
+    page.setBalance(changed);
+    QCOMPARE(bonded->text(), formatted(2 * COIN));
+    QCOMPARE(unbonding->text(), formatted(2 * COIN));
+    page.setBalance(balances);
     const QString legacy_text = VERGEUnits::formatWithUnit(unit, balances.legacy_balance, false, VERGEUnits::separatorAlways);
     const QString pq_text = VERGEUnits::formatWithUnit(unit, balances.pq_balance, false, VERGEUnits::separatorAlways);
     for (QLabel* label : values) {
@@ -665,12 +701,71 @@ void UIDisplayTests::pqOverviewBalances()
             QVERIFY(pq->mapTo(&page, pq->rect().bottomRight()).y() < button->mapTo(&page, QPoint(0, 0)).y());
             QVERIFY(legacy->fontMetrics().horizontalAdvance(legacy->text()) <= legacy->contentsRect().width());
             QVERIFY(pq->fontMetrics().horizontalAdvance(pq->text()) <= pq->contentsRect().width());
+            for (const auto* label : {spendable, bonded, unbonding, unavailable}) {
+                QVERIFY(label->fontMetrics().horizontalAdvance(label->text()) <= label->contentsRect().width());
+            }
+            QVERIFY(bonded->geometry().bottom() < unbonding->geometry().top());
             const QString screenshots = qEnvironmentVariable("VERGE_QT_TEST_SCREENSHOTS");
             if (!screenshots.isEmpty()) {
                 QVERIFY(page.grab().save(screenshots + QString("/pq-overview-%1-%2.png").arg(points).arg(width)));
             }
         }
     }
+}
+
+void UIDisplayTests::spendableBalanceUpdates() try
+{
+    TestChain100Setup setup;
+    auto wallet = std::make_shared<CWallet>("spendable-ui-test", WalletDatabase::CreateMock());
+    bool first_run = false;
+    QVERIFY(wallet->LoadWallet(first_run) == DBErrors::LOAD_OK);
+    COutPoint outpoint;
+    {
+        LOCK2(cs_main, wallet->cs_wallet);
+        QVERIFY(wallet->AddKeyPubKey(setup.coinbaseKey, setup.coinbaseKey.GetPubKey()));
+        CMutableTransaction funding;
+        funding.vin.emplace_back(COutPoint(uint256S("feed01"), 0));
+        funding.vout.emplace_back(1000 * COIN, GetScriptForDestination(setup.coinbaseKey.GetPubKey().GetID()));
+        CWalletTx wtx(wallet.get(), MakeTransactionRef(funding));
+        wtx.SetMerkleBranch(chainActive.Tip(), 1);
+        QVERIFY(wallet->AddToWallet(wtx));
+        outpoint = COutPoint(wtx.GetHash(), 0);
+        wallet->BlockConnected(std::make_shared<CBlock>(), chainActive.Tip(), {});
+    }
+    auto node = interfaces::MakeNode();
+    OptionsModel options(*node);
+    std::unique_ptr<const PlatformStyle> style(PlatformStyle::instantiate("other"));
+    WalletModel model(interfaces::MakeWallet(wallet), *node, style.get(), &options);
+    for (QTimer* timer : model.findChildren<QTimer*>()) timer->stop();
+    OverviewPage page(style.get());
+    page.setWalletModel(&model);
+    interfaces::WalletBalances last;
+    int updates = 0;
+    connect(&model, &WalletModel::balanceChanged, [&](const interfaces::WalletBalances& balances) {
+        last = balances;
+        ++updates;
+    });
+    model.pollBalanceChanged();
+    QCOMPARE(updates, 1);
+    QCOMPARE(last.balance, 1000 * COIN);
+    QCOMPARE(last.spendable_balance, 1000 * COIN);
+    const int height = node->getNumBlocks();
+    model.pollBalanceChanged();
+    QCOMPARE(updates, 1);
+    model.wallet().lockCoin(outpoint);
+    model.pollBalanceChanged();
+    QCOMPARE(node->getNumBlocks(), height);
+    QCOMPARE(updates, 2);
+    QCOMPARE(last.balance, 1000 * COIN);
+    QCOMPARE(last.spendable_balance, CAmount{0});
+    model.wallet().unlockCoin(outpoint);
+    model.pollBalanceChanged();
+    QCOMPARE(updates, 3);
+    QCOMPARE(last.spendable_balance, 1000 * COIN);
+}
+catch (const std::exception& error)
+{
+    QFAIL(error.what());
 }
 
 void UIDisplayTests::walletShellLayout() try
@@ -720,11 +815,13 @@ void UIDisplayTests::walletShellLayout() try
 
     interfaces::WalletBalances balances;
     balances.balance = 12345678 * COIN;
-    balances.staked_balance = 20000000 * COIN;
+    balances.spendable_balance = balances.balance - 1000 * COIN;
+    balances.bonded_balance = 16000000 * COIN;
+    balances.unbonding_balance = 4000000 * COIN;
     balances.unconfirmed_balance = 125 * COIN;
     balances.immature_balance = 500000 * COIN;
     balances.legacy_balance = 500000 * COIN;
-    balances.pq_balance = balances.balance + balances.staked_balance + balances.unconfirmed_balance;
+    balances.pq_balance = balances.balance + balances.bonded_balance + balances.unbonding_balance + balances.unconfirmed_balance;
     balances.pq_enabled = true;
     overview->setBalance(balances);
 

@@ -346,7 +346,7 @@ struct TxMempoolInfo
     /** Time the transaction entered the mempool. */
     int64_t nTime;
 
-    /** Feerate of the transaction. */
+    /** Actual paid feerate of the transaction. */
     CFeeRate feeRate;
 
     /** The fee delta. */

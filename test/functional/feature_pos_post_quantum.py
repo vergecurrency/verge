@@ -10,12 +10,22 @@ from io import BytesIO
 from pathlib import Path
 
 from test_framework.authproxy import JSONRPCException
-from test_framework.messages import deser_compact_size, deser_string
+from test_framework.messages import COIN, MSG_TX, deser_compact_size, deser_string, msg_feefilter
+from test_framework.mininode import P2PInterface, mininode_lock
 from test_framework.test_framework import VergeTestFramework
 from test_framework.util import (
     assert_equal, assert_raises_rpc_error, connect_nodes_bi, disconnect_nodes,
     sync_blocks, sync_mempools, wait_until,
 )
+
+
+class FeeFilterPeer(P2PInterface):
+    def __init__(self):
+        super().__init__()
+        self.tx_invs = set()
+
+    def on_inv(self, message):
+        self.tx_invs.update(inv.hash for inv in message.inv if inv.type == MSG_TX)
 
 
 class PostQuantumTest(VergeTestFramework):
@@ -229,16 +239,20 @@ class PostQuantumTest(VergeTestFramework):
         output = next(v for v in owner.getrawtransaction(transfer, True)["vout"]
                       if recipient in v["scriptPubKey"].get("addresses", []))
         post = self.spend_output(owner, transfer, output["n"], destination)
+        self.log.info("Relay a PQ payment above a non-round peer fee filter")
+        relay_peer = owner.add_p2p_connection(FeeFilterPeer())
+        # Above the legacy fixed-fee report, but below this transaction's paid rate.
+        fee_filter = 210000
+        relay_peer.send_and_ping(msg_feefilter(fee_filter))
         returned = owner.sendrawtransaction(post)
-        def pools_synced():
-            if set(producer.getrawmempool()) == set(owner.getrawmempool()):
-                return True
-            # Keep simulated chain time progressing during the PoS relay wait.
-            self.timestamp += 30
-            for node in self.nodes:
-                node.setmocktime(self.timestamp)
-            return False
-        wait_until(pools_synced, timeout=60)
+        entry = owner.getmempoolentry(returned)
+        assert entry["fees"]["base"] * COIN * 1000 >= fee_filter * entry["size"], entry
+        wait_until(lambda: int(returned, 16) in relay_peer.tx_invs,
+                   lock=mininode_lock, timeout=60)
+        # Relay timers use wall time, not the mocked PoS slot clock.
+        sync_mempools([producer, owner])
+        assert returned in producer.getrawmempool()
+        owner.disconnect_p2ps()
         self.stake()
         sync_blocks([producer, owner])
         assert producer.getrawtransaction(returned, True)["confirmations"] > 0
@@ -257,6 +271,8 @@ class PostQuantumTest(VergeTestFramework):
         assert producer.getrawtransaction(released, True)["confirmations"] > 0
 
         self.log.info("Advance hybrid votes/finality and synchronize a fresh observer")
+        # An epoch-sized clock jump must not expire an in-flight block download.
+        sync_blocks([producer, owner])
         for _ in range(5):
             self.stake(slots=120)
             sync_blocks([producer, owner])

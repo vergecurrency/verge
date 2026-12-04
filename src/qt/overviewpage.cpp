@@ -141,11 +141,21 @@ OverviewPage::OverviewPage(const PlatformStyle *platformStyle, QWidget *parent) 
     ui->labelTotal->setObjectName("OverviewPrimaryBalance");
     ui->labelUnconfirmed->setObjectName("OverviewSecondaryBalance");
     ui->labelImmature->setObjectName("OverviewSecondaryBalance");
-    ui->labelStaked->setObjectName("OverviewSecondaryBalance");
+    ui->labelBonded->setObjectName("OverviewSecondaryBalance");
+    ui->labelUnbonding->setObjectName("OverviewSecondaryBalance");
+    ui->labelUnavailable->setObjectName("OverviewSecondaryBalance");
+    ui->labelBalance->setProperty("balanceCategory", "spendable");
+    ui->labelBonded->setProperty("balanceCategory", "bonded");
+    ui->labelUnbonding->setProperty("balanceCategory", "unbonding");
+    ui->labelUnavailable->setProperty("balanceCategory", "unavailable");
     ui->labelLegacy->setObjectName("OverviewSecondaryBalance");
     ui->labelPQ->setObjectName("OverviewSecondaryBalance");
     ui->migrateLegacyButton->setIcon(WalletTheme::icon("shield-check"));
     ui->labelPQ->setProperty("accent", true);
+    ui->labelBalanceText->setToolTip(tr("Coins available to send under the wallet's current coin-selection rules, before transaction fees."));
+    ui->labelBondedText->setToolTip(tr("Bond principal, including pending, maturing and eligible bonds."));
+    ui->labelUnbondingText->setToolTip(tr("Withdrawal principal awaiting confirmation or its withdrawal unlock height."));
+    ui->labelUnavailableText->setToolTip(tr("Other owned coins currently excluded from spending, including coins locked through coin control."));
     ui->labelLegacyText->setToolTip(tr("Owned legacy coins, including pending, immature, bonded and unbonding coins. Excludes watch-only coins."));
     ui->labelPQText->setToolTip(tr("Owned post-quantum coins, including pending, immature, bonded and unbonding coins. Excludes watch-only coins."));
     connect(ui->migrateLegacyButton, &QPushButton::clicked, this, &OverviewPage::migrateLegacyBalance);
@@ -158,7 +168,9 @@ OverviewPage::OverviewPage(const PlatformStyle *platformStyle, QWidget *parent) 
         ui->labelBalanceText,
         ui->labelPendingText,
         ui->labelImmatureText,
-        ui->labelStakedText,
+        ui->labelBondedText,
+        ui->labelUnbondingText,
+        ui->labelUnavailableText,
         ui->labelTotalText,
         ui->labelLegacyText,
         ui->labelPQText,
@@ -245,11 +257,16 @@ void OverviewPage::setBalance(const interfaces::WalletBalances& balances)
 {
     int unit = walletModel->getOptionsModel()->getDisplayUnit();
     m_balances = balances;
-    ui->labelBalance->setText(VERGEUnits::formatWithUnit(unit, balances.balance, false, VERGEUnits::separatorAlways));
+    ui->labelBalance->setText(VERGEUnits::formatWithUnit(unit, balances.spendable_balance, false, VERGEUnits::separatorAlways));
     ui->labelUnconfirmed->setText(VERGEUnits::formatWithUnit(unit, balances.unconfirmed_balance, false, VERGEUnits::separatorAlways));
     ui->labelImmature->setText(VERGEUnits::formatWithUnit(unit, balances.immature_balance, false, VERGEUnits::separatorAlways));
-    ui->labelStaked->setText(VERGEUnits::formatWithUnit(unit, balances.staked_balance, false, VERGEUnits::separatorAlways));
-    ui->labelTotal->setText(VERGEUnits::formatWithUnit(unit, balances.balance + balances.unconfirmed_balance + balances.immature_balance + balances.staked_balance, false, VERGEUnits::separatorAlways));
+    ui->labelBonded->setText(VERGEUnits::formatWithUnit(unit, balances.bonded_balance, false, VERGEUnits::separatorAlways));
+    ui->labelUnbonding->setText(VERGEUnits::formatWithUnit(unit, balances.unbonding_balance, false, VERGEUnits::separatorAlways));
+    const CAmount unavailable = balances.balance - balances.spendable_balance;
+    ui->labelUnavailable->setText(VERGEUnits::formatWithUnit(unit, unavailable, false, VERGEUnits::separatorAlways));
+    ui->labelUnavailable->setVisible(unavailable != 0);
+    ui->labelUnavailableText->setVisible(unavailable != 0);
+    ui->labelTotal->setText(VERGEUnits::formatWithUnit(unit, balances.balance + balances.unconfirmed_balance + balances.immature_balance + balances.bonded_balance + balances.unbonding_balance, false, VERGEUnits::separatorAlways));
     ui->labelLegacy->setText(VERGEUnits::formatWithUnit(unit, balances.legacy_balance, false, VERGEUnits::separatorAlways));
     ui->labelPQ->setText(VERGEUnits::formatWithUnit(unit, balances.pq_balance, false, VERGEUnits::separatorAlways));
     ui->migrateLegacyButton->setEnabled(balances.pq_enabled && balances.legacy_balance > 0);

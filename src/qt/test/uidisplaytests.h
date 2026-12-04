@@ -17,6 +17,7 @@ private Q_SLOTS:
     void badgeRendering();
     void numericBondSorting();
     void pqOverviewBalances();
+    void spendableBalanceUpdates();
     void pqReceiveFlow();
     void pqMigrationAddresses();
     void pqChatkeyEntry();

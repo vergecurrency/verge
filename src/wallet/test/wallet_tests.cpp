@@ -17,6 +17,7 @@
 #include <arith_uint256.h>
 #include <bech32.h>
 #include <chainparams.h>
+#include <interfaces/wallet.h>
 #include <key_io.h>
 #include <pos/stake.h>
 #include <pos/crypto.h>
@@ -964,7 +965,7 @@ public:
     ListCoinsTestingSetup()
     {
         CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
-        wallet = MakeUnique<CWallet>("mock", WalletDatabase::CreateMock());
+        wallet = std::make_shared<CWallet>("mock", WalletDatabase::CreateMock());
         bool firstRun;
         wallet->LoadWallet(firstRun);
         AddKey(*wallet, coinbaseKey);
@@ -1003,7 +1004,7 @@ public:
         return it->second;
     }
 
-    std::unique_ptr<CWallet> wallet;
+    std::shared_ptr<CWallet> wallet;
 };
 
 BOOST_FIXTURE_TEST_CASE(pq_balance_breakdown_and_legacy_migration, ListCoinsTestingSetup)
@@ -1044,9 +1045,24 @@ BOOST_FIXTURE_TEST_CASE(pq_balance_breakdown_and_legacy_migration, ListCoinsTest
     BOOST_CHECK_EQUAL(balances.legacy.available, before.legacy.available + 101000 * COIN);
     BOOST_CHECK_EQUAL(balances.legacy.immature, before.legacy.immature);
     BOOST_CHECK_EQUAL(balances.pq.available, 50000 * COIN);
-    BOOST_CHECK_EQUAL(balances.pq.staked, 5000 * COIN);
+    BOOST_CHECK_EQUAL(balances.pq.bonded, 2000 * COIN);
+    BOOST_CHECK_EQUAL(balances.pq.unbonding, 3000 * COIN);
     BOOST_CHECK_EQUAL(balances.pq.Total(), 55000 * COIN);
     BOOST_CHECK_EQUAL(wallet->GetBalance(ISMINE_WATCH_ONLY), 4000 * COIN);
+    auto wallet_interface = interfaces::MakeWallet(wallet);
+    const auto displayed = wallet_interface->getBalances();
+    BOOST_CHECK_EQUAL(displayed.spendable_balance, wallet->GetAvailableBalance());
+    BOOST_CHECK_EQUAL(displayed.balance - displayed.spendable_balance, 1000 * COIN);
+    BOOST_CHECK_EQUAL(displayed.bonded_balance, 2000 * COIN);
+    BOOST_CHECK_EQUAL(displayed.unbonding_balance, 3000 * COIN);
+    BOOST_CHECK_EQUAL(displayed.legacy_balance, balances.legacy.Total());
+    BOOST_CHECK_EQUAL(displayed.pq_balance, balances.pq.Total());
+    wallet->UnlockCoin(COutPoint(wtx.GetHash(), 0));
+    const auto unlocked = wallet_interface->getBalances();
+    BOOST_CHECK_EQUAL(unlocked.balance, displayed.balance);
+    BOOST_CHECK_EQUAL(unlocked.spendable_balance, displayed.spendable_balance + 1000 * COIN);
+    BOOST_CHECK(unlocked.balanceChanged(displayed));
+    wallet->LockCoin(COutPoint(wtx.GetHash(), 0));
 
     CReserveKey reserve(wallet.get());
     CTransactionRef tx;
@@ -1141,14 +1157,25 @@ BOOST_FIXTURE_TEST_CASE(pq_balance_pending_and_migration_activation, ListCoinsTe
     funding.vin.emplace_back(COutPoint(uint256S("ca12"), 0));
     funding.vout.emplace_back(2000 * COIN, GetPQScript(id));
     funding.vout.emplace_back(3000 * COIN, pos::GetBondScript(bond));
+    pos::UnbondData unbond;
+    unbond.version = 2;
+    unbond.pq_withdrawal_key_id = id;
+    unbond.unlock_height = chainActive.Height() + 1 + Params().GetConsensus().nPoSUnbondingBlocks;
+    funding.vout.emplace_back(1500 * COIN, pos::GetUnbondScript(unbond));
     CWalletTx wtx(wallet.get(), MakeTransactionRef(funding));
     BOOST_REQUIRE(wallet->AddToWallet(wtx));
     BOOST_CHECK_EQUAL(wallet->GetProtectionBalances().pq.Total(), 0);
     wallet->mapWallet.at(wtx.GetHash()).fInMempool = true;
     auto balances = wallet->GetProtectionBalances();
     BOOST_CHECK_EQUAL(balances.pq.available, 0);
-    BOOST_CHECK_EQUAL(balances.pq.pending, 5000 * COIN);
-    BOOST_CHECK_EQUAL(balances.pq.staked, 0);
+    BOOST_CHECK_EQUAL(balances.pq.pending, 2000 * COIN);
+    BOOST_CHECK_EQUAL(balances.pq.bonded, 3000 * COIN);
+    BOOST_CHECK_EQUAL(balances.pq.unbonding, 1500 * COIN);
+    BOOST_CHECK_EQUAL(balances.pq.Total(), 6500 * COIN);
+    const auto displayed = interfaces::MakeWallet(wallet)->getBalances();
+    BOOST_CHECK_EQUAL(displayed.bonded_balance, 3000 * COIN);
+    BOOST_CHECK_EQUAL(displayed.unbonding_balance, 1500 * COIN);
+    BOOST_CHECK_EQUAL(displayed.spendable_balance, wallet->GetAvailableBalance());
     wallet->mapWallet.at(wtx.GetHash()).setAbandoned();
     wallet->mapWallet.at(wtx.GetHash()).fInMempool = false;
     BOOST_CHECK_EQUAL(wallet->GetProtectionBalances().pq.Total(), 0);
@@ -1293,10 +1320,18 @@ BOOST_FIXTURE_TEST_CASE(unbond_balance_unlock_and_reorg, ListCoinsTestingSetup)
     BOOST_CHECK_EQUAL(wallet->GetBalance(), ordinary_balance + 1000 * COIN);
     BOOST_CHECK_EQUAL(wallet->GetLegacyBalance(ISMINE_SPENDABLE, 1, nullptr),
                       legacy_balance + 1000 * COIN);
+    const auto unlocked = wallet->GetProtectionBalances();
+    BOOST_CHECK_EQUAL(unlocked.legacy.available, ordinary_balance + 1000 * COIN);
+    BOOST_CHECK_EQUAL(unlocked.legacy.bonded, 2000 * COIN);
+    BOOST_CHECK_EQUAL(unlocked.legacy.unbonding, 0);
 
     // Reusing the credit cache must not expose locked funds after a rewind.
     chainActive.SetTip(unlocked_tip->pprev);
     BOOST_CHECK_EQUAL(stored.GetAvailableCredit(), 0);
+    const auto locked = wallet->GetProtectionBalances();
+    BOOST_CHECK_EQUAL(locked.legacy.bonded, 2000 * COIN);
+    BOOST_CHECK_EQUAL(locked.legacy.unbonding, 1000 * COIN);
+    BOOST_CHECK_EQUAL(locked.legacy.Total(), unlocked.legacy.Total());
     std::vector<COutput> coins;
     wallet->AvailableCoins(coins);
     BOOST_CHECK(std::none_of(coins.begin(), coins.end(),
@@ -1304,6 +1339,8 @@ BOOST_FIXTURE_TEST_CASE(unbond_balance_unlock_and_reorg, ListCoinsTestingSetup)
     chainActive.SetTip(unlocked_tip);
 
     BOOST_CHECK_EQUAL(stored.GetAvailableCredit(), 1000 * COIN);
+    BOOST_CHECK_EQUAL(wallet->GetProtectionBalances().legacy.unbonding, 0);
+    BOOST_CHECK_EQUAL(wallet->GetProtectionBalances().legacy.available, unlocked.legacy.available);
     wallet->AvailableCoins(coins);
     BOOST_CHECK(std::any_of(coins.begin(), coins.end(),
         [&wtx](const COutput& coin) {

@@ -2791,11 +2791,11 @@ WalletProtectionBalances CWallet::GetProtectionBalances() const
             auto& balance = IsPQOutputScript(output.scriptPubKey) ? result.pq : result.legacy;
             pos::BondData bond;
             pos::UnbondData unbond;
-            const bool locked = pos::ParseBondScript(output.scriptPubKey, bond) ||
-                (pos::ParseUnbondScript(output.scriptPubKey, unbond) &&
-                 static_cast<int64_t>(chainActive.Height()) + 1 < wtx.GetUnbondUnlockHeight(unbond));
+            const bool bonded = pos::ParseBondScript(output.scriptPubKey, bond);
+            const bool unbonding = !bonded && pos::ParseUnbondScript(output.scriptPubKey, unbond) &&
+                static_cast<int64_t>(chainActive.Height()) + 1 < wtx.GetUnbondUnlockHeight(unbond);
             CAmount& category = immature ? balance.immature :
-                locked ? (depth > 0 ? balance.staked : balance.pending) :
+                bonded ? balance.bonded : unbonding ? balance.unbonding :
                 trusted ? balance.available : balance.pending;
             category += output.nValue;
             if (!MoneyRange(balance.Total())) throw std::runtime_error("Wallet protection balance out of range");

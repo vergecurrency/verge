@@ -142,7 +142,7 @@
           <item row="0" column="0">
            <widget class="QLabel" name="labelBalanceText">
             <property name="text">
-             <string>Available balance</string>
+             <string>Spendable</string>
             </property>
            </widget>
           </item>
@@ -290,14 +290,14 @@
                <number>18</number>
               </property>
               <item row="0" column="0">
-               <widget class="QLabel" name="labelStakedText">
+               <widget class="QLabel" name="labelBondedText">
                 <property name="text">
-                 <string>Bonded / unbonding</string>
+                 <string>Bonded</string>
                 </property>
                </widget>
               </item>
               <item row="0" column="1">
-               <widget class="QLabel" name="labelStaked">
+               <widget class="QLabel" name="labelBonded">
                 <property name="text">
                  <string>0.000000 XVG</string>
                 </property>
@@ -310,14 +310,14 @@
                </widget>
               </item>
               <item row="1" column="0">
-               <widget class="QLabel" name="labelPendingText">
+               <widget class="QLabel" name="labelUnbondingText">
                 <property name="text">
-                 <string>Pending</string>
+                 <string>Unbonding</string>
                 </property>
                </widget>
               </item>
               <item row="1" column="1">
-               <widget class="QLabel" name="labelUnconfirmed">
+               <widget class="QLabel" name="labelUnbonding">
                 <property name="text">
                  <string>0.000000 XVG</string>
                 </property>
@@ -330,13 +330,33 @@
                </widget>
               </item>
               <item row="2" column="0">
+               <widget class="QLabel" name="labelPendingText">
+                <property name="text">
+                 <string>Pending</string>
+                </property>
+               </widget>
+              </item>
+              <item row="2" column="1">
+               <widget class="QLabel" name="labelUnconfirmed">
+                <property name="text">
+                 <string>0.000000 XVG</string>
+                </property>
+                <property name="alignment">
+                 <set>Qt::AlignRight|Qt::AlignVCenter</set>
+                </property>
+                <property name="textInteractionFlags">
+                 <set>Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard</set>
+                </property>
+               </widget>
+              </item>
+              <item row="3" column="0">
                <widget class="QLabel" name="labelImmatureText">
                 <property name="text">
                  <string>Immature</string>
                 </property>
                </widget>
               </item>
-              <item row="2" column="1">
+              <item row="3" column="1">
                <widget class="QLabel" name="labelImmature">
                 <property name="text">
                  <string>0.000000 XVG</string>
@@ -349,21 +369,41 @@
                 </property>
                </widget>
               </item>
-              <item row="3" column="0" colspan="2">
+              <item row="4" column="0">
+               <widget class="QLabel" name="labelUnavailableText">
+                <property name="text">
+                 <string>Unavailable</string>
+                </property>
+               </widget>
+              </item>
+              <item row="4" column="1">
+               <widget class="QLabel" name="labelUnavailable">
+                <property name="text">
+                 <string>0.000000 XVG</string>
+                </property>
+                <property name="alignment">
+                 <set>Qt::AlignRight|Qt::AlignVCenter</set>
+                </property>
+                <property name="textInteractionFlags">
+                 <set>Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard</set>
+                </property>
+               </widget>
+              </item>
+              <item row="5" column="0" colspan="2">
                <widget class="QFrame" name="line">
                 <property name="frameShape">
                  <enum>QFrame::HLine</enum>
                 </property>
                </widget>
               </item>
-              <item row="4" column="0">
+              <item row="6" column="0">
                <widget class="QLabel" name="labelLegacyText">
                 <property name="text">
                  <string>Legacy total</string>
                 </property>
                </widget>
               </item>
-              <item row="4" column="1">
+              <item row="6" column="1">
                <widget class="QLabel" name="labelLegacy">
                 <property name="text">
                  <string>0.000000 XVG</string>
@@ -376,14 +416,14 @@
                 </property>
                </widget>
               </item>
-              <item row="5" column="0">
+              <item row="7" column="0">
                <widget class="QLabel" name="labelPQText">
                 <property name="text">
                  <string>Post-quantum total</string>
                 </property>
                </widget>
               </item>
-              <item row="5" column="1">
+              <item row="7" column="1">
                <widget class="QLabel" name="labelPQ">
                 <property name="text">
                  <string>0.000000 XVG</string>
