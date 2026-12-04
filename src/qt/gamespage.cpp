@@ -21,7 +21,7 @@ GamesPage::GamesPage(QWidget* parent) : QWidget(parent)
     setObjectName("GamesPage");
 
     auto* outerLayout = new QVBoxLayout(this);
-    outerLayout->setContentsMargins(24, 24, 24, 24);
+    outerLayout->setContentsMargins(28, 26, 28, 24);
     outerLayout->setSpacing(16);
 
     auto* headerLayout = new QHBoxLayout();
@@ -36,6 +36,7 @@ GamesPage::GamesPage(QWidget* parent) : QWidget(parent)
 
     m_titleLabel = new QLabel(tr("Games"), this);
     m_titleLabel->setObjectName("GamesTitle");
+    m_titleLabel->setProperty("heading", true);
     headerLayout->addWidget(m_titleLabel, 1, Qt::AlignLeft);
     headerLayout->addStretch();
 
@@ -50,13 +51,6 @@ GamesPage::GamesPage(QWidget* parent) : QWidget(parent)
     auto* libraryLayout = new QVBoxLayout(m_libraryPage);
     libraryLayout->setContentsMargins(0, 0, 0, 0);
     libraryLayout->setSpacing(18);
-
-    auto* introLabel = new QLabel(
-        tr("Pick a game to play inside Verge Core."),
-        m_libraryPage);
-    introLabel->setObjectName("GamesIntroLabel");
-    introLabel->setWordWrap(true);
-    libraryLayout->addWidget(introLabel);
 
     auto* tetrisButton = new QPushButton(QIcon(QStringLiteral(":/games/icons/tetris")), tr("Tetris"), m_libraryPage);
     tetrisButton->setObjectName("GamesLauncherButton");

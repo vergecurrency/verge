@@ -7,11 +7,14 @@
 #include <qt/forms/ui_modaloverlay.h>
 
 #include <qt/guiutil.h>
+#include <qt/wallettheme.h>
 
 #include <chainparams.h>
 
 #include <QResizeEvent>
 #include <QPropertyAnimation>
+#include <QPushButton>
+#include <QStyle>
 
 ModalOverlay::ModalOverlay(QWidget *parent) :
 QWidget(parent),
@@ -22,6 +25,20 @@ layerIsVisible(false),
 userClosed(false)
 {
     ui->setupUi(this);
+    ui->bgWidget->setObjectName("SyncOverlayBackdrop");
+    ui->contentWidget->setObjectName("SyncOverlayPanel");
+    ui->contentWidget->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    ui->contentWidget->setMaximumWidth(840);
+    ui->verticalLayoutMain->setContentsMargins(24, 24, 24, 24);
+    ui->verticalLayoutMain->setAlignment(Qt::AlignCenter);
+    ui->verticalLayoutSub->setContentsMargins(24, 22, 24, 22);
+    ui->verticalLayoutSub->setStretch(0, 0);
+    ui->verticalLayoutSub->insertWidget(0, WalletTheme::pageTitle(tr("Synchronizing"), this));
+    ui->warningIcon->setIcon(style()->standardIcon(QStyle::SP_MessageBoxWarning));
+    ui->warningIcon->setIconSize(QSize(30, 30));
+    ui->formLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    ui->progressBar->setTextVisible(false);
+    WalletTheme::polish(this);
     connect(ui->closeButton, SIGNAL(clicked()), this, SLOT(closeClicked()));
     if (parent) {
         parent->installEventFilter(this);

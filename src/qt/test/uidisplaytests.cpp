@@ -8,6 +8,17 @@
 
 #include <qt/test/uidisplaytests.h>
 #include <qt/guiutil.h>
+#include <qt/clientmodel.h>
+#include <qt/networkstyle.h>
+#include <qt/vergegui.h>
+#include <qt/sendcoinsdialog.h>
+#include <qt/optionsdialog.h>
+#include <qt/transactiontablemodel.h>
+#include <qt/wallettheme.h>
+#include <qt/splashscreen.h>
+#include <qt/modaloverlay.h>
+#include <qt/rpcconsole.h>
+#include <qt/trafficgraphwidget.h>
 
 #include <qt/numerictablewidgetitem.h>
 #include <qt/transactionstatusdelegate.h>
@@ -59,10 +70,18 @@
 #include <QPlainTextEdit>
 #include <QClipboard>
 #include <QLineEdit>
+#include <QListView>
+#include <QSignalSpy>
+#include <QToolBar>
+#include <QToolButton>
+#include <QTabWidget>
+#include <QSettings>
+#include <QFrame>
 #include <QStandardItemModel>
 
 #include <limits>
 #include <memory>
+#include <cmath>
 
 namespace {
 struct WalletDatabaseCleanup {
@@ -72,6 +91,29 @@ struct WalletDatabaseCleanup {
         if (wallet) wallet->GetDBHandle().Flush(true);
     }
 };
+
+struct RestoreTheme {
+    QString id{WalletTheme::currentId()};
+    QVariant saved{QSettings().value("uiTheme")};
+    ~RestoreTheme()
+    {
+        WalletTheme::setTheme(id);
+        if (saved.isValid()) QSettings().setValue("uiTheme", saved);
+        else QSettings().remove("uiTheme");
+    }
+};
+
+double Contrast(const QColor& first, const QColor& second)
+{
+    const auto luminance = [](const QColor& c) {
+        const auto channel = [](double value) {
+            return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * channel(c.redF()) + 0.7152 * channel(c.greenF()) + 0.0722 * channel(c.blueF());
+    };
+    const double a = luminance(first), b = luminance(second);
+    return (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
+}
 }
 
 void UIDisplayTests::pqChatkeyEntry()
@@ -627,6 +669,319 @@ void UIDisplayTests::pqOverviewBalances()
                 QVERIFY(page.grab().save(screenshots + QString("/pq-overview-%1-%2.png").arg(points).arg(width)));
             }
         }
+    }
+}
+
+void UIDisplayTests::walletShellLayout() try
+{
+    RestoreTheme restore;
+    BasicTestingSetup setup(CBaseChainParams::REGTEST);
+    auto node = interfaces::MakeNode();
+    OptionsModel options(*node);
+    ClientModel client(*node, &options);
+    std::unique_ptr<const PlatformStyle> style(PlatformStyle::instantiate("other"));
+    std::unique_ptr<const NetworkStyle> network(NetworkStyle::instantiate("regtest"));
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    const fs::path directory = fs::path(temporary.path().toStdString()) / "wallet";
+    fs::create_directories(directory);
+    auto wallet = std::make_shared<CWallet>("Layout test", WalletDatabase::Create(directory));
+    WalletDatabaseCleanup cleanup{wallet};
+    bool first_run = false;
+    QVERIFY(wallet->LoadWallet(first_run) == DBErrors::LOAD_OK);
+    QVERIFY(wallet->SetMaxVersion(FEATURE_LATEST));
+    QVERIFY(wallet->EncryptWallet(SecureString{"isolated-layout-test"}));
+    WalletModel model(interfaces::MakeWallet(wallet), *node, style.get(), &options);
+    QSettings().setValue("SidebarCollapsed", false);
+    VERGEGUI window(*node, style.get(), network.get());
+    struct WindowCleanup {
+        VERGEGUI& window;
+        ~WindowCleanup() { window.setClientModel(nullptr); window.removeAllWallets(); }
+    } window_cleanup{window};
+    window.setClientModel(&client);
+    QVERIFY(window.addWallet(&model));
+    QVERIFY(window.setCurrentWallet(model.getWalletName()));
+    auto* sidebar = window.findChild<QToolBar*>("ShellToolbar");
+    auto* collapse = window.findChild<QToolButton*>("SidebarToggle");
+    auto* overview = window.findChild<OverviewPage*>();
+    QVERIFY(sidebar && collapse && overview);
+    QCOMPARE(window.toolBarArea(sidebar), Qt::LeftToolBarArea);
+    QTRY_COMPARE(sidebar->width(), 208);
+    QVERIFY(!WalletTheme::icon("layout-dashboard").isNull());
+
+    QSignalSpy sendRequested(overview, &OverviewPage::sendRequested);
+    auto* send = overview->findChild<QPushButton*>("quickSend");
+    QVERIFY(send);
+    send->click();
+    QCOMPARE(sendRequested.count(), 1);
+    QVERIFY(window.findChild<SendCoinsDialog*>()->isVisibleTo(&window));
+    QVERIFY(QMetaObject::invokeMethod(&window, "gotoOverviewPage"));
+
+    interfaces::WalletBalances balances;
+    balances.balance = 12345678 * COIN;
+    balances.staked_balance = 20000000 * COIN;
+    balances.unconfirmed_balance = 125 * COIN;
+    balances.immature_balance = 500000 * COIN;
+    balances.legacy_balance = 500000 * COIN;
+    balances.pq_balance = balances.balance + balances.staked_balance + balances.unconfirmed_balance;
+    balances.pq_enabled = true;
+    overview->setBalance(balances);
+
+    // Exercise the production delegates with deterministic, non-wallet transaction data.
+    // No transaction is constructed, signed or broadcast by this layout fixture.
+    QStandardItemModel sample(5, TransactionTableModel::Amount + 1);
+    const QList<qint64> amounts{2500 * COIN, -125 * COIN, 500000 * COIN, -1000000 * COIN, 75 * COIN};
+    for (int row = 0; row < sample.rowCount(); ++row) {
+        const bool confirmed = row != 1;
+        const QDateTime date = QDateTime::fromSecsSinceEpoch(1796358900 - row * 3600);
+        sample.setData(sample.index(row, TransactionTableModel::Date), date.toString("dd MMM yyyy, hh:mm"));
+        sample.setData(sample.index(row, TransactionTableModel::Type), amounts[row] < 0 ? "Sent to" : "Received with");
+        sample.setData(sample.index(row, TransactionTableModel::ToAddress), row % 2 == 0 ? "PQ savings" : "Development wallet");
+        sample.setData(sample.index(row, TransactionTableModel::Amount), VERGEUnits::formatWithUnit(VERGEUnits::XVG, amounts[row]));
+        for (int column = 0; column < sample.columnCount(); ++column) {
+            const QModelIndex index = sample.index(row, column);
+            sample.setData(index, amounts[row], TransactionTableModel::AmountRole);
+            sample.setData(index, date, TransactionTableModel::DateRole);
+            sample.setData(index, confirmed, TransactionTableModel::ConfirmedRole);
+            sample.setData(index, confirmed ? TransactionStatus::Confirmed : TransactionStatus::Unconfirmed, TransactionTableModel::StatusRole);
+            sample.setData(index, confirmed ? 12 : 0, TransactionTableModel::DepthRole);
+        }
+    }
+    sample.setHorizontalHeaderLabels({"Status", "Watch-only", "Date", "Type", "Label / address", "Amount (XVG)"});
+    auto* recent = overview->findChild<QListView*>("listTransactions");
+    QVERIFY(recent);
+    recent->setModel(&sample);
+    recent->setModelColumn(TransactionTableModel::ToAddress);
+    recent->show();
+    overview->findChild<QLabel*>("emptyTransactions")->hide();
+    for (QTimer* timer : model.findChildren<QTimer*>()) timer->stop();
+
+    const QString screenshots = qEnvironmentVariable("VERGE_QT_TEST_SCREENSHOTS");
+    if (auto* overlay = window.findChild<ModalOverlay*>()) {
+        overlay->closeClicked();
+        QTest::qWait(350);
+    }
+    if (!screenshots.isEmpty()) {
+        SplashScreen splash(*node, Qt::Window, network.get());
+        splash.showProgressMessage("Loading wallet...", 72, Qt::AlignLeft, QColor("#edf1f5"));
+        splash.show();
+        QCoreApplication::processEvents();
+        QVERIFY(splash.grab().save(screenshots + "/splash-vergeQX.png"));
+        splash.hide();
+    }
+    const QStringList pages{"gotoOverviewPage", "gotoSendCoinsPage", "gotoReceiveCoinsPage",
+        "gotoHistoryPage", "gotoMessagesPage", "gotoGamesPage"};
+    for (const QString& theme : WalletTheme::themeIds()) {
+        QVERIFY(WalletTheme::setTheme(theme));
+        for (const QSize size : {QSize(1280, 840), QSize(1000, 740)}) {
+            window.resize(size);
+            window.show();
+            QCoreApplication::processEvents();
+            QCOMPARE(window.width(), size.width());
+            for (const QString& page : pages) {
+                QVERIFY(QMetaObject::invokeMethod(&window, page.toLatin1().constData()));
+                QCoreApplication::processEvents();
+                QCOMPARE(window.width(), size.width());
+                if (page == "gotoOverviewPage") {
+                    const auto values = overview->findChildren<QLabel*>("OverviewPrimaryBalance");
+                    QCOMPARE(values.size(), 2);
+                    for (QLabel* value : values) {
+                        QVERIFY(value->fontMetrics().horizontalAdvance(value->text()) <= value->contentsRect().width());
+                    }
+                    const QRect first(values[0]->mapTo(overview, QPoint()), values[0]->size());
+                    const QRect second(values[1]->mapTo(overview, QPoint()), values[1]->size());
+                    QVERIFY(!first.intersects(second));
+                }
+                if (page == "gotoSendCoinsPage") {
+                    for (QToolButton* button : window.findChildren<QToolButton*>()) {
+                        if (!button->isVisibleTo(&window) || !button->objectName().startsWith("SendEntry")) continue;
+                        const QRect buttonRect(button->mapTo(&window, QPoint()), button->size());
+                        QVERIFY(window.rect().contains(buttonRect));
+                    }
+                }
+                if (!screenshots.isEmpty()) {
+                    QVERIFY(window.grab().save(screenshots + QString("/wallet-%1-%2-%3.png").arg(theme, page).arg(size.width())));
+                }
+            }
+            QVERIFY(QMetaObject::invokeMethod(&window, "gotoOverviewPage"));
+            collapse->setChecked(true);
+            QCoreApplication::processEvents();
+            QTRY_COMPARE(sidebar->width(), 72);
+            if (!screenshots.isEmpty()) {
+                QVERIFY(window.grab().save(screenshots + QString("/wallet-%1-collapsed-%2.png").arg(theme).arg(size.width())));
+            }
+            collapse->setChecked(false);
+            QCoreApplication::processEvents();
+            QTRY_COMPARE(sidebar->width(), 208);
+        }
+    }
+
+    OptionsDialog settings(nullptr, true);
+    settings.setModel(&options);
+    settings.setWalletModel(&model);
+    settings.resize(1000, 760);
+    settings.show();
+    QCoreApplication::processEvents();
+    auto* tabs = settings.findChild<QTabWidget*>();
+    QVERIFY(tabs);
+    for (int index = 0; index < tabs->count(); ++index) {
+        tabs->setCurrentIndex(index);
+        QCoreApplication::processEvents();
+        if (!screenshots.isEmpty()) {
+            QVERIFY(settings.grab().save(screenshots + QString("/settings-%1.png").arg(index)));
+        }
+    }
+    auto* themes = settings.findChild<QComboBox*>("ThemeSelector");
+    QVERIFY(themes);
+    tabs->setCurrentWidget(settings.findChild<QWidget*>("tabDisplay"));
+    for (const QString& id : WalletTheme::themeIds()) {
+        themes->setCurrentIndex(themes->findData(id));
+        QCoreApplication::processEvents();
+        QCOMPARE(WalletTheme::currentId(), id);
+        QCOMPARE(settings.grab().toImage().pixelColor(0, 0).name(),
+            WalletTheme::color(WalletTheme::Color::PopupBorder).name());
+        if (!screenshots.isEmpty()) {
+            QVERIFY(settings.grab().save(screenshots + QString("/settings-theme-%1.png").arg(id)));
+        }
+    }
+    settings.reject();
+}
+catch (const std::exception& error)
+{
+    QFAIL(error.what());
+}
+
+void UIDisplayTests::trafficGraphColors()
+{
+    QCOMPARE(TrafficGraphWidget::inboundColor(), QColor("#ff4fd8"));
+    QCOMPARE(TrafficGraphWidget::outboundColor(), QColor("#b46cff"));
+    auto node = interfaces::MakeNode();
+    OptionsModel options(*node);
+    ClientModel client(*node, &options);
+    std::unique_ptr<const PlatformStyle> style(PlatformStyle::instantiate("other"));
+    RPCConsole console(*node, style.get(), nullptr);
+    struct ConsoleCleanup {
+        RPCConsole& console;
+        ~ConsoleCleanup() { console.setClientModel(nullptr); }
+    } cleanup{console};
+    console.setClientModel(&client);
+    auto* tabs = console.findChild<QTabWidget*>();
+    QVERIFY(tabs);
+    tabs->setCurrentIndex(RPCConsole::TAB_GRAPH);
+    console.resize(1000, 720);
+    console.show();
+    QCoreApplication::processEvents();
+    QVERIFY(console.property("walletPopup").toBool());
+    QCOMPARE(console.grab().toImage().pixelColor(0, 0).name(),
+        WalletTheme::color(WalletTheme::Color::PopupBorder).name());
+    const QList<QPair<QString, QColor>> series{
+        {"TrafficReceivedLegend", TrafficGraphWidget::inboundColor()},
+        {"TrafficSentLegend", TrafficGraphWidget::outboundColor()}
+    };
+    for (const auto& item : series) {
+        auto* swatch = console.findChild<QFrame*>(item.first);
+        QVERIFY(swatch && swatch->isVisibleTo(&console));
+        const QImage image = swatch->grab().toImage();
+        QVERIFY(!image.isNull());
+        QCOMPARE(image.pixelColor(image.width() / 2, image.height() / 2), item.second);
+    }
+    const QString screenshots = qEnvironmentVariable("VERGE_QT_TEST_SCREENSHOTS");
+    if (!screenshots.isEmpty()) QVERIFY(console.grab().save(screenshots + "/rpc-traffic-colors.png"));
+}
+
+void UIDisplayTests::themeSelection()
+{
+    RestoreTheme restore;
+    BasicTestingSetup setup(CBaseChainParams::REGTEST);
+    auto node = interfaces::MakeNode();
+    OptionsModel options(*node);
+    QVERIFY(WalletTheme::setTheme("retrowave", true));
+    {
+        OptionsDialog settings(nullptr, false);
+        settings.setModel(&options);
+        auto* selector = settings.findChild<QComboBox*>("ThemeSelector");
+        QVERIFY(selector);
+        QCOMPARE(selector->count(), 5);
+        QCOMPARE(selector->currentData().toString(), QString("retrowave"));
+        selector->setCurrentIndex(selector->findData("daylight"));
+        QCOMPARE(WalletTheme::currentId(), QString("daylight"));
+        const int arcade = selector->findData("arcade");
+        QVERIFY(arcade >= 0);
+        QCOMPARE(selector->itemText(arcade), QString("Arcade"));
+        selector->setCurrentIndex(arcade);
+        QCOMPARE(WalletTheme::currentId(), QString("arcade"));
+        QCOMPARE(QSettings().value("uiTheme").toString(), QString("retrowave"));
+        settings.reject();
+        QCOMPARE(WalletTheme::currentId(), QString("retrowave"));
+    }
+    {
+        OptionsDialog settings(nullptr, false);
+        settings.setModel(&options);
+        auto* selector = settings.findChild<QComboBox*>("ThemeSelector");
+        QVERIFY(selector);
+        selector->setCurrentIndex(selector->findData("arcade"));
+        QVERIFY(QMetaObject::invokeMethod(&settings, "on_okButton_clicked"));
+        QCOMPARE(settings.result(), int(QDialog::Accepted));
+        QCOMPARE(QSettings().value("uiTheme").toString(), QString("arcade"));
+    }
+    QVERIFY(WalletTheme::setTheme("ember"));
+    WalletTheme::apply(*qApp);
+    QCOMPARE(WalletTheme::currentId(), QString("arcade"));
+    QVERIFY(!WalletTheme::setTheme("missing-theme", true));
+    QCOMPARE(WalletTheme::currentId(), QString("arcade"));
+    QCOMPARE(QSettings().value("uiTheme").toString(), QString("arcade"));
+    QSettings().setValue("uiTheme", "missing-theme");
+    WalletTheme::apply(*qApp);
+    QCOMPARE(WalletTheme::currentId(), QString("retrowave"));
+}
+
+void UIDisplayTests::popupFrames()
+{
+    RestoreTheme restore;
+    const QIcon icon = WalletTheme::icon("wallet");
+    std::unique_ptr<const PlatformStyle> style(PlatformStyle::instantiate("other"));
+    const QIcon legacyIcon = style->TextColorIcon(":/icons/export");
+    QWidget host;
+    host.resize(500, 320);
+    QDialog embedded(&host, Qt::Widget);
+    embedded.setWindowFlags(Qt::Widget);
+    QVERIFY(!embedded.isWindow());
+    embedded.resize(250, 180);
+    QDialog popup(&host);
+    popup.resize(320, 220);
+    for (const QString& id : WalletTheme::themeIds()) {
+        QVERIFY(WalletTheme::setTheme(id));
+        QVERIFY(!qApp->styleSheet().contains('@'));
+        using Color = WalletTheme::Color;
+        for (const Color background : {Color::Window, Color::Surface}) {
+            QVERIFY(Contrast(WalletTheme::color(Color::Text), WalletTheme::color(background)) >= 4.5);
+            QVERIFY(Contrast(WalletTheme::color(Color::Muted), WalletTheme::color(background)) >= 4.5);
+        }
+        QVERIFY(Contrast(WalletTheme::color(Color::Primary), WalletTheme::color(Color::PrimaryText)) >= 4.5);
+        for (const auto& item : {qMakePair(icon, Color::Icon), qMakePair(legacyIcon, Color::Text)}) {
+            const QImage image = item.first.pixmap(24, 24).toImage();
+            bool colored = false;
+            for (int y = 0; y < image.height() && !colored; ++y) {
+                for (int x = 0; x < image.width(); ++x) {
+                    if (image.pixelColor(x, y).alpha() != 255) continue;
+                    QCOMPARE(image.pixelColor(x, y).name(), WalletTheme::color(item.second).name());
+                    colored = true;
+                    break;
+                }
+            }
+            QVERIFY(colored);
+        }
+        host.show();
+        embedded.show();
+        popup.show();
+        QCoreApplication::processEvents();
+        QVERIFY(popup.property("walletPopup").toBool());
+        QVERIFY(!embedded.property("walletPopup").toBool());
+        QVERIFY(!host.property("walletPopup").toBool());
+        const QImage image = popup.grab().toImage();
+        QCOMPARE(image.pixelColor(0, 0).name(), WalletTheme::color(Color::PopupBorder).name());
+        QVERIFY(image.pixelColor(0, 0) != image.pixelColor(10, 10));
+        popup.hide();
     }
 }
 

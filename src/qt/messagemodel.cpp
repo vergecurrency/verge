@@ -4,6 +4,7 @@
 #include <qt/optionsmodel.h>
 #include <qt/walletmodel.h>
 #include <qt/messagemodel.h>
+#include <qt/wallettheme.h>
 #include <qt/addresstablemodel.h>
 #include <ui_interface.h>
 #include <base58.h>
@@ -509,14 +510,16 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const
         messageLabel = rec->from_address;
     }
     const QString html = QStringLiteral(
-        "<span style=\"color:#FF9A2F; font-size:12px;\">%1</span><br>"
-        "<span style=\"color:#FFFFFF;\">%2</span><br>"
-        "<span style=\"color:#5CFF7A;\">%3</span><br>"
-        "<span style=\"color:#AAAAAA;\">%4</span>")
+        "<span style=\"color:%5; font-size:12px;\">%1</span><br>"
+        "<span style=\"color:%6;\">%2</span><br>"
+        "<span style=\"color:%6;\">%3</span><br>"
+        "<span style=\"color:%5;\">%4</span>")
         .arg(rec->received_datetime.toString(),
              GUIUtil::HtmlEscape(messageLabel),
              GUIUtil::HtmlEscape(rec->message, true),
-             rec->post_quantum ? tr("PQ encrypted") : tr("Legacy encryption"));
+             rec->post_quantum ? tr("PQ encrypted") : tr("Legacy encryption"),
+             WalletTheme::color(WalletTheme::Color::Muted).name(),
+             WalletTheme::color(WalletTheme::Color::Text).name());
      switch(role)
     {
     /*

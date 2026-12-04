@@ -12,6 +12,7 @@
 #include <util/system.h>
 #include <qt/test/uritests.h>
 #include <qt/test/compattests.h>
+#include <qt/wallettheme.h>
 
 #ifdef ENABLE_WALLET
 #include <qt/test/addressbooktests.h>
@@ -76,6 +77,8 @@ int main(int argc, char *argv[])
     // QApplication:: and QCoreApplication:: in the tests
     QApplication app(argc, argv);
     app.setApplicationName("verge-qt-test");
+    Q_INIT_RESOURCE(verge);
+    WalletTheme::apply(app);
 
     SSL_library_init();
 

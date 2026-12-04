@@ -18,13 +18,14 @@
 #include <qt/transactionstatusdelegate.h>
 #include <qt/transactiontablemodel.h>
 #include <qt/walletmodel.h>
+#include <qt/wallettheme.h>
 #include <wallet/wallet.h>
 
 #include <QAbstractItemDelegate>
 #include <QDateTime>
 #include <QFrame>
 #include <QFontMetrics>
-#include <QGraphicsDropShadowEffect>
+#include <QResizeEvent>
 #include <QLabel>
 #include <QPainter>
 #include <QMessageBox>
@@ -34,157 +35,79 @@
 
 Q_DECLARE_METATYPE(interfaces::WalletBalances)
 
-namespace {
-void ApplyCardShadow(QWidget* widget)
-{
-    if (!widget) return;
-    QGraphicsDropShadowEffect* effect = new QGraphicsDropShadowEffect(widget);
-    effect->setBlurRadius(30.0);
-    effect->setOffset(0, 10);
-    effect->setColor(QColor(88, 28, 140, 96));
-    widget->setGraphicsEffect(effect);
-}
-}
-
 class TxViewDelegate : public QAbstractItemDelegate
 {
     Q_OBJECT
 public:
-    explicit TxViewDelegate(const PlatformStyle *_platformStyle, QObject *parent=nullptr):
-        QAbstractItemDelegate(parent), unit(VERGEUnits::XVG),
-        platformStyle(_platformStyle)
-    {
+    explicit TxViewDelegate(QObject* parent = nullptr) :
+        QAbstractItemDelegate(parent), unit(VERGEUnits::XVG) {}
 
-    }
-
-    inline void paint(QPainter *painter, const QStyleOptionViewItem &option,
-                      const QModelIndex &index ) const
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
     {
         painter->save();
-
-        QIcon icon = qvariant_cast<QIcon>(index.data(TransactionTableModel::RawDecorationRole));
-        QRect mainRect = option.rect;
-        QRect cardRect = mainRect.adjusted(0, 4, -2, -4);
-        painter->setRenderHint(QPainter::Antialiasing, true);
-        painter->setPen(QColor("#2a3347"));
-        painter->setBrush(QColor("#171d2a"));
-        painter->drawRoundedRect(cardRect, 12, 12);
-
-        QRect decorationRect(cardRect.left() + 16, cardRect.top() + 14, 18, 18);
-        int xspace = decorationRect.right() + 14;
-        const int amountWidth = qMax(170, cardRect.width() / 3);
-        const int typeWidth = 88;
-        QRect amountRect(cardRect.right() - amountWidth - 16, cardRect.top() + 8, amountWidth, 26);
-        QRect dateRect(xspace, cardRect.top() + 10, amountRect.left() - xspace - 12, 20);
-        QRect typeRect(xspace, cardRect.top() + 32, typeWidth, 22);
-        QRect addressRect(typeRect.right() + 10, cardRect.top() + 30, amountRect.left() - typeRect.right() - 28, 26);
-        icon = platformStyle->SingleColorIcon(icon);
-        if (!icon.isNull()) {
-            icon.paint(painter, decorationRect);
+        const QRect row = option.rect.adjusted(0, 0, -1, -1);
+        if (option.state & (QStyle::State_Selected | QStyle::State_MouseOver)) {
+            painter->fillRect(row, WalletTheme::color(WalletTheme::Color::Selection));
         }
+        painter->setPen(WalletTheme::color(WalletTheme::Color::Border));
+        painter->drawLine(row.bottomLeft(), row.bottomRight());
 
-        QDateTime date = index.data(TransactionTableModel::DateRole).toDateTime();
-        QString type = index.sibling(index.row(), TransactionTableModel::Type).data(Qt::DisplayRole).toString();
-        QString address = index.data(Qt::DisplayRole).toString();
-        qint64 amount = index.data(TransactionTableModel::AmountRole).toLongLong();
-        bool confirmed = index.data(TransactionTableModel::ConfirmedRole).toBool();
-        QVariant value = index.data(Qt::ForegroundRole);
-        QColor foreground = option.palette.color(QPalette::Text);
-        if(value.canConvert<QBrush>())
-        {
-            QBrush brush = qvariant_cast<QBrush>(value);
-            foreground = brush.color();
-        }
+        const qint64 amount = index.data(TransactionTableModel::AmountRole).toLongLong();
+        const bool confirmed = index.data(TransactionTableModel::ConfirmedRole).toBool();
+        const QColor direction = WalletTheme::color(amount < 0 ? WalletTheme::Color::Negative : WalletTheme::Color::Positive);
+        const QIcon directionIcon = WalletTheme::icon(amount < 0 ? "arrow-up-right" : "arrow-down-left");
+        const QRect decoration(row.left() + 8, row.top() + 15, 22, 22);
+        directionIcon.paint(painter, decoration);
 
-        const qreal basePointSize = option.font.pointSizeF() > 0 ? option.font.pointSizeF() : 11.0;
-        QFont dateFont = option.font;
-        dateFont.setPointSizeF(basePointSize * 1.08);
-        dateFont.setWeight(QFont::Medium);
-        QFont typeFont = option.font;
-        typeFont.setPointSizeF(basePointSize * 1.12);
-        typeFont.setWeight(QFont::DemiBold);
-        QFont addressFont = option.font;
-        addressFont.setPointSizeF(basePointSize * 1.15);
-        addressFont.setWeight(QFont::Medium);
-        QFont amountFont = option.font;
-        amountFont.setPointSizeF(basePointSize * 1.15);
-        amountFont.setWeight(QFont::DemiBold);
-        amountRect.setHeight(qMax(26, QFontMetrics(amountFont).height() + 4));
-        QFont badgeFont = option.font;
-        badgeFont.setWeight(QFont::DemiBold);
+        QFont amountFont = WalletTheme::fixedFont();
+        const QFontMetrics amountMetrics(amountFont);
+        const QString amountText = VERGEUnits::formatWithUnit(unit, amount, true, VERGEUnits::separatorAlways);
+        const int amountWidth = qMin(row.width() * 3 / 5, amountMetrics.horizontalAdvance(amountText) + 10);
+        const int left = row.left() + 42;
+        const QRect amountRect(row.right() - amountWidth - 4, row.top() + 12, amountWidth, 24);
+        const QRect typeRect(left, row.top() + 12, qMax(0, amountRect.left() - left - 8), 24);
+        QFont titleFont = option.font;
+        titleFont.setWeight(QFont::DemiBold);
+        painter->setFont(titleFont);
+        painter->setPen(direction);
+        const QString type = index.sibling(index.row(), TransactionTableModel::Type).data().toString();
+        painter->drawText(typeRect, Qt::AlignLeft | Qt::AlignVCenter,
+            QFontMetrics(titleFont).elidedText(type, Qt::ElideRight, typeRect.width()));
 
-        painter->setFont(dateFont);
-        painter->setPen(QColor("#8e9bb3"));
-        painter->drawText(dateRect, Qt::AlignLeft|Qt::AlignVCenter, GUIUtil::dateTimeStr(date));
-
-        QColor typeColor("#8ea2c4");
-        if (type == tr("Received")) {
-            typeColor = QColor("#4fd38a");
-        } else if (type == tr("Sent")) {
-            typeColor = QColor("#ff6f7d");
-        }
-        painter->setFont(typeFont);
-        painter->setPen(typeColor);
-        painter->drawText(typeRect, Qt::AlignLeft|Qt::AlignVCenter, type);
-
-        painter->setFont(addressFont);
-        painter->setPen(QColor("#ecf1ff"));
-        const QFontMetrics addressMetrics(addressFont);
-        const QString addressText = addressMetrics.elidedText(address, Qt::ElideRight, addressRect.width());
-        QRect boundingRect;
-        painter->drawText(addressRect, Qt::AlignLeft|Qt::AlignVCenter, addressText, &boundingRect);
-
-        if (index.data(TransactionTableModel::WatchonlyRole).toBool())
-        {
-            QIcon iconWatchonly = qvariant_cast<QIcon>(index.data(TransactionTableModel::WatchonlyDecorationRole));
-            QRect watchonlyRect(boundingRect.right() + 6, addressRect.top(), 16, addressRect.height());
-            iconWatchonly.paint(painter, watchonlyRect);
-        }
-
-        if(amount < 0)
-        {
-            foreground = COLOR_NEGATIVE;
-        }
-        else if(!confirmed)
-        {
-            foreground = COLOR_UNCONFIRMED;
-        }
-        else
-        {
-            foreground = option.palette.color(QPalette::Text);
-        }
         painter->setFont(amountFont);
-        painter->setPen(foreground);
-        QString amountText = VERGEUnits::formatWithUnit(unit, amount, true, VERGEUnits::separatorAlways);
-        if(!confirmed)
-        {
-            amountText = QString("[") + amountText + QString("]");
+        painter->setPen(WalletTheme::color(confirmed ? WalletTheme::Color::Text : WalletTheme::Color::Warning));
+        painter->drawText(amountRect, Qt::AlignRight | Qt::AlignVCenter,
+            amountMetrics.elidedText(amountText, Qt::ElideMiddle, amountRect.width()));
+        const QRect addressRect(left, row.top() + 37, qMax(0, row.right() - left - 8), 20);
+        painter->setFont(option.font);
+        painter->setPen(WalletTheme::color(WalletTheme::Color::Muted));
+        painter->drawText(addressRect, Qt::AlignLeft | Qt::AlignVCenter,
+            QFontMetrics(option.font).elidedText(index.data().toString(), Qt::ElideMiddle, addressRect.width()));
+
+        QFont small = option.font;
+        small.setPointSizeF(qMax(8.0, small.pointSizeF() - 1));
+        painter->setFont(small);
+        painter->setPen(WalletTheme::color(WalletTheme::Color::Muted));
+        const QSize badge = TransactionStatusDelegate::badgeSize(index, small);
+        const QRect badgeRect(row.right() - badge.width() - 4, row.top() + 61, badge.width(), badge.height());
+        const QRect dateRect(left, row.top() + 61, qMax(0, badgeRect.left() - left - 8), badge.height());
+        const QString date = GUIUtil::dateTimeStr(index.data(TransactionTableModel::DateRole).toDateTime());
+        painter->drawText(dateRect, Qt::AlignLeft | Qt::AlignVCenter,
+            QFontMetrics(small).elidedText(date, Qt::ElideRight, dateRect.width()));
+        TransactionStatusDelegate::paintBadge(painter, badgeRect, index, small);
+        if (index.data(TransactionTableModel::WatchonlyRole).toBool()) {
+            const QIcon watch = qvariant_cast<QIcon>(index.data(TransactionTableModel::WatchonlyDecorationRole));
+            watch.paint(painter, QRect(decoration.left(), row.top() + 57, 16, 16));
         }
-        painter->drawText(amountRect, Qt::AlignRight|Qt::AlignVCenter, amountText);
-
-        QSize badgeSize = TransactionStatusDelegate::badgeSize(index, badgeFont);
-        badgeSize.setWidth(qMin(badgeSize.width(), amountWidth));
-        const QRect badgeRect(amountRect.right() - badgeSize.width() + 1,
-                              amountRect.bottom() + 3, badgeSize.width(), badgeSize.height());
-        TransactionStatusDelegate::paintBadge(painter, badgeRect, index, badgeFont);
-
         painter->restore();
     }
 
-    inline QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex&) const override
     {
-        Q_UNUSED(index);
-        QFont amountFont = option.font;
-        const qreal pointSize = option.font.pointSizeF() > 0 ? option.font.pointSizeF() : 11.0;
-        amountFont.setPointSizeF(pointSize * 1.15);
-        const int height = QFontMetrics(amountFont).height() +
-            QFontMetrics(option.font).height() + 34;
-        return QSize(OVERVIEW_DECORATION_SIZE, qMax(80, height));
+        return QSize(320, qMax(86, QFontMetrics(option.font).height() * 4 + 20));
     }
 
     int unit;
-    const PlatformStyle *platformStyle;
-
 };
 #include <qt/overviewpage.moc>
 
@@ -193,9 +116,21 @@ OverviewPage::OverviewPage(const PlatformStyle *platformStyle, QWidget *parent) 
     ui(new Ui::OverviewPage),
     clientModel(0),
     walletModel(0),
-    txdelegate(new TxViewDelegate(platformStyle, this))
+    txdelegate(new TxViewDelegate(this))
 {
     ui->setupUi(this);
+    ui->balanceSummary->setObjectName("OverviewBalanceSummary");
+    ui->horizontalLayout->setAlignment(Qt::AlignTop);
+    ui->horizontalLayout->setStretch(0, 2);
+    ui->horizontalLayout->setStretch(1, 3);
+    ui->verticalLayout_4->addStretch();
+    ui->summaryLayout->setProperty("wide", true);
+    ui->summaryLayout->setHorizontalSpacing(28);
+    ui->quickSend->setIcon(WalletTheme::icon("arrow-up-right", true));
+    ui->quickReceive->setIcon(WalletTheme::icon("arrow-down-left"));
+    connect(ui->quickSend, &QPushButton::clicked, this, &OverviewPage::sendRequested);
+    connect(ui->quickReceive, &QPushButton::clicked, this, &OverviewPage::receiveRequested);
+    connect(ui->viewAllTransactions, &QPushButton::clicked, this, &OverviewPage::historyRequested);
     setObjectName("OverviewPage");
     ui->frame->setObjectName("OverviewBalanceCard");
     ui->frame_2->setObjectName("OverviewTransactionsCard");
@@ -209,7 +144,10 @@ OverviewPage::OverviewPage(const PlatformStyle *platformStyle, QWidget *parent) 
     ui->labelStaked->setObjectName("OverviewSecondaryBalance");
     ui->labelLegacy->setObjectName("OverviewSecondaryBalance");
     ui->labelPQ->setObjectName("OverviewSecondaryBalance");
-    ui->migrateLegacyButton->setIcon(platformStyle->SingleColorIcon(":/icons/send"));
+    ui->migrateLegacyButton->setIcon(WalletTheme::icon("shield-check"));
+    ui->labelPQ->setProperty("accent", true);
+    ui->labelLegacyText->setToolTip(tr("Owned legacy coins, including pending, immature, bonded and unbonding coins. Excludes watch-only coins."));
+    ui->labelPQText->setToolTip(tr("Owned post-quantum coins, including pending, immature, bonded and unbonding coins. Excludes watch-only coins."));
     connect(ui->migrateLegacyButton, &QPushButton::clicked, this, &OverviewPage::migrateLegacyBalance);
     ui->labelWatchAvailable->setObjectName("OverviewSecondaryBalance");
     ui->labelWatchPending->setObjectName("OverviewSecondaryBalance");
@@ -247,7 +185,8 @@ OverviewPage::OverviewPage(const PlatformStyle *platformStyle, QWidget *parent) 
     // Recent transactions
     ui->listTransactions->setItemDelegate(txdelegate);
     ui->listTransactions->setIconSize(QSize(OVERVIEW_DECORATION_SIZE, OVERVIEW_DECORATION_SIZE));
-    ui->listTransactions->setSpacing(8);
+    ui->listTransactions->setSpacing(0);
+    ui->listTransactions->setMouseTracking(true);
     QStyleOptionViewItem transactionOption;
     transactionOption.font = ui->listTransactions->font();
     ui->listTransactions->setMinimumHeight(
@@ -255,8 +194,7 @@ OverviewPage::OverviewPage(const PlatformStyle *platformStyle, QWidget *parent) 
         (NUM_ITEMS - 1) * ui->listTransactions->spacing() +
         2 * ui->listTransactions->frameWidth());
     ui->listTransactions->setAttribute(Qt::WA_MacShowFocusRect, false);
-    ApplyCardShadow(ui->frame);
-    ApplyCardShadow(ui->frame_2);
+    updateWatchOnlyLabels(false);
 
     connect(ui->listTransactions, SIGNAL(clicked(QModelIndex)), this, SLOT(handleTransactionClicked(QModelIndex)));
 
@@ -264,6 +202,27 @@ OverviewPage::OverviewPage(const PlatformStyle *platformStyle, QWidget *parent) 
     showOutOfSyncWarning(true);
     connect(ui->labelWalletStatus, SIGNAL(clicked()), this, SLOT(handleOutOfSyncWarningClicks()));
     connect(ui->labelTransactionsStatus, SIGNAL(clicked()), this, SLOT(handleOutOfSyncWarningClicks()));
+    WalletTheme::polish(this);
+}
+
+void OverviewPage::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+    const bool wide = width() >= 1000;
+    ui->horizontalLayout->setDirection(wide ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    ui->horizontalLayout->setStretch(0, wide ? 2 : 0);
+    ui->horizontalLayout->setStretch(1, wide ? 3 : 0);
+    const bool wideSummary = width() >= 900;
+    if (ui->summaryLayout->property("wide").toBool() != wideSummary) {
+        ui->summaryLayout->setProperty("wide", wideSummary);
+        for (QLabel* label : {ui->labelBalanceText, ui->labelBalance, ui->labelTotalText, ui->labelTotal}) {
+            ui->summaryLayout->removeWidget(label);
+        }
+        ui->summaryLayout->addWidget(ui->labelBalanceText, 0, 0);
+        ui->summaryLayout->addWidget(ui->labelBalance, 1, 0);
+        ui->summaryLayout->addWidget(ui->labelTotalText, wideSummary ? 0 : 2, wideSummary ? 1 : 0);
+        ui->summaryLayout->addWidget(ui->labelTotal, wideSummary ? 1 : 3, wideSummary ? 1 : 0);
+    }
 }
 
 void OverviewPage::handleTransactionClicked(const QModelIndex &index)
@@ -311,6 +270,7 @@ void OverviewPage::setBalance(const interfaces::WalletBalances& balances)
     ui->labelImmature->setVisible(showImmature || showWatchOnlyImmature);
     ui->labelImmatureText->setVisible(showImmature || showWatchOnlyImmature);
     ui->labelWatchImmature->setVisible(showWatchOnlyImmature); // show watch-only immature balance
+    ui->watchImmatureCaption->setVisible(showWatchOnlyImmature);
 }
 
 void OverviewPage::migrateLegacyBalance()
@@ -369,6 +329,7 @@ void OverviewPage::migrateLegacyBalance()
 // show/hide watch-only labels
 void OverviewPage::updateWatchOnlyLabels(bool showWatchOnly)
 {
+    ui->watchOnlyBalances->setVisible(showWatchOnly);
     ui->labelSpendable->setVisible(showWatchOnly);      // show spendable label (only when watch-only is active)
     ui->labelWatchonly->setVisible(showWatchOnly);      // show watch-only label
     ui->lineWatchBalance->setVisible(showWatchOnly);    // show watch-only balance separator line
@@ -407,6 +368,15 @@ void OverviewPage::setWalletModel(WalletModel *model)
 
         ui->listTransactions->setModel(filter.get());
         ui->listTransactions->setModelColumn(TransactionTableModel::ToAddress);
+        auto updateEmptyState = [this]() {
+            const bool empty = !filter || filter->rowCount() == 0;
+            ui->emptyTransactions->setVisible(empty);
+            ui->listTransactions->setVisible(!empty);
+        };
+        connect(filter.get(), &QAbstractItemModel::rowsInserted, this, updateEmptyState);
+        connect(filter.get(), &QAbstractItemModel::rowsRemoved, this, updateEmptyState);
+        connect(filter.get(), &QAbstractItemModel::modelReset, this, updateEmptyState);
+        updateEmptyState();
 
         // Keep up to date with wallet
         interfaces::Wallet& wallet = model->wallet();

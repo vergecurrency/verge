@@ -7,6 +7,7 @@
 
 #include <qt/receivecoinsdialog.h>
 #include <qt/forms/ui_receivecoinsdialog.h>
+#include <qt/wallettheme.h>
 
 #include <qt/addressbookpage.h>
 #include <qt/addresstablemodel.h>
@@ -28,7 +29,6 @@
 #include <QCursor>
 #include <QDialogButtonBox>
 #include <QGridLayout>
-#include <QGraphicsDropShadowEffect>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
@@ -55,15 +55,6 @@
 
 namespace {
 enum ReceiveAddressType { LEGACY_RECEIVE, STEALTH_RECEIVE, PQ_RECEIVE };
-void ApplyCardShadow(QWidget* widget)
-{
-    if (!widget) return;
-    QGraphicsDropShadowEffect* effect = new QGraphicsDropShadowEffect(widget);
-    effect->setBlurRadius(28.0);
-    effect->setOffset(0, 10);
-    effect->setColor(QColor(88, 28, 140, 92));
-    widget->setGraphicsEffect(effect);
-}
 
 bool ReceivingLabelExists(const AddressTableModel* model, const QString& label, const QString& exceptAddress = QString())
 {
@@ -267,6 +258,12 @@ ReceiveCoinsDialog::ReceiveCoinsDialog(const PlatformStyle *_platformStyle, QWid
     platformStyle(_platformStyle)
 {
     ui->setupUi(this);
+    ui->verticalLayout->setContentsMargins(28, 26, 28, 24);
+    ui->verticalLayout->setSpacing(20);
+    ui->verticalLayout->insertWidget(0, WalletTheme::pageTitle(tr("Receive"), this));
+    ui->verticalLayout_3->setContentsMargins(0, 0, 0, 12);
+    ui->gridLayout->setVerticalSpacing(12);
+    ui->label_5->setWordWrap(true);
     setObjectName("ReceiveCoinsDialog");
     ui->frame2->setObjectName("ReceiveRequestCard");
     ui->frame->setObjectName("ReceiveHistoryCard");
@@ -285,8 +282,6 @@ ReceiveCoinsDialog::ReceiveCoinsDialog(const PlatformStyle *_platformStyle, QWid
     ui->showRequestButton->setObjectName("ReceiveSecondaryButton");
     ui->removeRequestButton->setObjectName("ReceiveSecondaryButton");
     ui->recentRequestsView->setObjectName("ReceiveHistoryTable");
-    ApplyCardShadow(ui->frame2);
-    ApplyCardShadow(ui->frame);
 
     if (!_platformStyle->getImagesOnButtons()) {
         ui->clearButton->setIcon(QIcon());
@@ -295,16 +290,16 @@ ReceiveCoinsDialog::ReceiveCoinsDialog(const PlatformStyle *_platformStyle, QWid
         ui->showRequestButton->setIcon(QIcon());
         ui->removeRequestButton->setIcon(QIcon());
     } else {
-        ui->clearButton->setIcon(_platformStyle->SingleColorIcon(":/icons/remove"));
-        ui->receiveButton->setIcon(_platformStyle->SingleColorIcon(":/icons/receiving_addresses"));
-        ui->createChatkeyButton->setIcon(_platformStyle->SingleColorIcon(":/icons/editcopy"));
-        ui->showRequestButton->setIcon(_platformStyle->SingleColorIcon(":/icons/edit"));
-        ui->removeRequestButton->setIcon(_platformStyle->SingleColorIcon(":/icons/remove"));
+        ui->clearButton->setIcon(WalletTheme::icon("x"));
+        ui->receiveButton->setIcon(WalletTheme::icon("plus", true));
+        ui->createChatkeyButton->setIcon(WalletTheme::icon("messages-square", true));
+        ui->showRequestButton->setIcon(WalletTheme::icon("external-link"));
+        ui->removeRequestButton->setIcon(WalletTheme::icon("trash"));
     }
 
     ui->allowMessaging->setText(tr("Add chatkey to this address"));
-    ui->receiveButton->setText(tr("Make New Receiving Address"));
-    ui->label_5->setText(tr("Use this form to make a new receiving address. All fields are <b>optional</b>."));
+    ui->receiveButton->setText(tr("Create receiving address"));
+    ui->label_5->setText(tr("New payment request"));
     ui->createChatkeyButton->hide();
 
     // context menu actions
@@ -340,6 +335,7 @@ ReceiveCoinsDialog::ReceiveCoinsDialog(const PlatformStyle *_platformStyle, QWid
     connect(ui->addressType, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &ReceiveCoinsDialog::updateAddressType);
     updatePQAvailability(interfaces::WalletBalances{});
+    WalletTheme::polish(this);
 }
 
 void ReceiveCoinsDialog::setModel(WalletModel *_model)

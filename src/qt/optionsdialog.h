@@ -17,6 +17,7 @@ class WalletModel;
 
 QT_BEGIN_NAMESPACE
 class QDataWidgetMapper;
+class QComboBox;
 class QCloseEvent;
 class QLabel;
 class QPushButton;
@@ -93,6 +94,8 @@ private:
     QPushButton *unbondSelectedButton;
     QPushButton *unbondAllButton;
     QTimer *stakingRefreshTimer;
+    QString initialTheme;
+    QComboBox *themeSelector;
 
     void unbondRows(bool all);
 };

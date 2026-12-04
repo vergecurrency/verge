@@ -15,6 +15,7 @@
 #include <qt/numerictablewidgetitem.h>
 #include <qt/optionsmodel.h>
 #include <qt/walletmodel.h>
+#include <qt/wallettheme.h>
 
 #include <interfaces/node.h>
 #include <validation.h> // for DEFAULT_SCRIPTCHECK_THREADS and MAX_SCRIPTCHECK_THREADS
@@ -22,6 +23,7 @@
 #include <txdb.h> // for -dbcache defaults
 
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QDataWidgetMapper>
 #include <QDir>
 #include <QHeaderView>
@@ -33,6 +35,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QScrollArea>
 #include <QStyle>
 #include <QTableWidget>
 #include <QTimer>
@@ -53,16 +56,36 @@ OptionsDialog::OptionsDialog(QWidget *parent, bool enableWallet) :
     refreshBondsButton(new QPushButton(this)),
     unbondSelectedButton(new QPushButton(this)),
     unbondAllButton(new QPushButton(this)),
-    stakingRefreshTimer(new QTimer(this))
+    stakingRefreshTimer(new QTimer(this)),
+    initialTheme(WalletTheme::currentId()),
+    themeSelector(new QComboBox(this))
 {
     ui->setupUi(this);
+    setWindowTitle(tr("Settings"));
+    ui->verticalLayout->setStretch(0, 1);
+    ui->tabWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     GUIUtil::EnableThemedDialogChrome(this);
+    themeSelector->setObjectName(QStringLiteral("ThemeSelector"));
+    themeSelector->setMinimumWidth(190);
+    for (const QString& id : WalletTheme::themeIds()) {
+        themeSelector->addItem(WalletTheme::themeLabel(id), id);
+    }
+    themeSelector->setCurrentIndex(themeSelector->findData(initialTheme));
+    QLabel* themeLabel = new QLabel(tr("&Theme:"), ui->tabDisplay);
+    themeLabel->setBuddy(themeSelector);
+    QHBoxLayout* themeRow = new QHBoxLayout();
+    themeRow->addWidget(themeLabel);
+    themeRow->addWidget(themeSelector, 1);
+    ui->verticalLayout_Display->insertLayout(0, themeRow);
+    connect(themeSelector, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+        WalletTheme::setTheme(themeSelector->itemData(index).toString());
+    });
+    connect(this, &QDialog::finished, this, [this](int result) {
+        WalletTheme::setTheme(result == QDialog::Accepted
+            ? themeSelector->currentData().toString() : initialTheme, result == QDialog::Accepted);
+    });
     if (enableWallet) {
-#ifdef Q_OS_LINUX
-        setMinimumSize(760, 700);
-#else
-        setMinimumSize(700, 580);
-#endif
+        setMinimumSize(820, 640);
         ui->verticalLayout_Wallet->setContentsMargins(14, 14, 14, 14);
         ui->verticalLayout_Wallet->setSpacing(16);
         ui->stakingLayout->setContentsMargins(14, 20, 14, 14);
@@ -74,13 +97,6 @@ OptionsDialog::OptionsDialog(QWidget *parent, bool enableWallet) :
     ui->stakingGroup->setEnabled(false);
     connect(ui->enableStaking, SIGNAL(toggled(bool)),
             ui->stakingReserveBalance, SLOT(setEnabled(bool)));
-    ui->stakingReserveBalance->setStyleSheet(QStringLiteral(
-        "QAbstractSpinBox {"
-        " background-color: #171d2a; color: #d7dbe5;"
-        " border: 1px solid #313c52; border-radius: 8px; }"
-        "QAbstractSpinBox QLineEdit {"
-        " background-color: transparent; color: #d7dbe5; border: 0;"
-        " selection-background-color: #5b21b6; selection-color: #ffffff; }"));
 
     stakingSummaryLabel->setObjectName(QStringLiteral("StakingSummaryLabel"));
     stakingSummaryLabel->setWordWrap(true);
@@ -95,6 +111,8 @@ OptionsDialog::OptionsDialog(QWidget *parent, bool enableWallet) :
     bondTable->setAlternatingRowColors(true);
     bondTable->setMinimumHeight(180);
     bondTable->verticalHeader()->setVisible(false);
+    bondTable->verticalHeader()->setDefaultSectionSize(42);
+    bondTable->setShowGrid(false);
     bondTable->horizontalHeader()->setStretchLastSection(true);
     bondTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     bondTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
@@ -113,6 +131,8 @@ OptionsDialog::OptionsDialog(QWidget *parent, bool enableWallet) :
         tr("Begin unbonding each selected complete bond."));
     unbondAllButton->setObjectName(QStringLiteral("AddressBookDangerButton"));
     unbondAllButton->setText(tr("Unbond all"));
+    unbondSelectedButton->setIcon(WalletTheme::icon("arrow-up-right"));
+    unbondAllButton->setIcon(WalletTheme::icon("arrow-up-right"));
     unbondAllButton->setToolTip(
         tr("Disable automatic staking and begin unbonding every bond."));
 
@@ -124,6 +144,25 @@ OptionsDialog::OptionsDialog(QWidget *parent, bool enableWallet) :
     ui->stakingLayout->addWidget(stakingSummaryLabel);
     ui->stakingLayout->addWidget(bondTable);
     ui->stakingLayout->addLayout(bondActions);
+    ui->stakingLayout->setSizeConstraint(QLayout::SetMinimumSize);
+    if (enableWallet) {
+        QWidget* contents = new QWidget();
+        contents->setLayout(ui->tabWallet->layout());
+        contents->layout()->setSizeConstraint(QLayout::SetMinimumSize);
+        QScrollArea* scroll = new QScrollArea(ui->tabWallet);
+        scroll->setObjectName("WalletSettingsScroll");
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        scroll->setWidget(contents);
+        QVBoxLayout* page = new QVBoxLayout(ui->tabWallet);
+        page->setContentsMargins(0, 0, 0, 0);
+        page->addWidget(scroll);
+    }
+    for (int index = 0; index < ui->tabWidget->count(); ++index) {
+        QWidget* tab = ui->tabWidget->widget(index);
+        if (tab != ui->tabWallet && tab->layout()) tab->layout()->setContentsMargins(20, 20, 20, 20);
+    }
 
     connect(refreshBondsButton, SIGNAL(clicked()), this, SLOT(refreshStakeBonds()));
     connect(unbondSelectedButton, SIGNAL(clicked()), this, SLOT(unbondSelected()));
@@ -144,7 +183,7 @@ OptionsDialog::OptionsDialog(QWidget *parent, bool enableWallet) :
     ui->threadsScriptVerif->setMinimum(-GetNumCores());
     ui->threadsScriptVerif->setMaximum(MAX_SCRIPTCHECK_THREADS);
     ui->pruneWarning->setVisible(false);
-    ui->pruneWarning->setStyleSheet("QLabel { color: red; }");
+    ui->pruneWarning->setProperty("error", true);
 
     ui->pruneSize->setEnabled(false);
     connect(ui->prune, SIGNAL(toggled(bool)), ui->pruneSize, SLOT(setEnabled(bool)));
@@ -184,12 +223,12 @@ OptionsDialog::OptionsDialog(QWidget *parent, bool enableWallet) :
     /* Display elements init */
     QDir translations(":translations");
 
-    ui->vergeAtStartup->setToolTip(ui->vergeAtStartup->toolTip().arg(tr(PACKAGE_NAME)));
-    ui->vergeAtStartup->setText(ui->vergeAtStartup->text().arg(tr(PACKAGE_NAME)));
+    ui->vergeAtStartup->setToolTip(ui->vergeAtStartup->toolTip().arg(WalletTheme::name()));
+    ui->vergeAtStartup->setText(ui->vergeAtStartup->text().arg(WalletTheme::name()));
 
-    ui->openVERGEConfButton->setToolTip(ui->openVERGEConfButton->toolTip().arg(tr(PACKAGE_NAME)));
+    ui->openVERGEConfButton->setToolTip(ui->openVERGEConfButton->toolTip().arg(WalletTheme::name()));
 
-    ui->lang->setToolTip(ui->lang->toolTip().arg(tr(PACKAGE_NAME)));
+    ui->lang->setToolTip(ui->lang->toolTip().arg(WalletTheme::name()));
     ui->lang->addItem(QString("(") + tr("default") + QString(")"), QVariant(""));
     for (const QString &langStr : translations.entryList())
     {
@@ -235,6 +274,7 @@ OptionsDialog::OptionsDialog(QWidget *parent, bool enableWallet) :
     connect(ui->proxyIpTor, SIGNAL(validationDidChange(QValidatedLineEdit *)), this, SLOT(updateProxyValidationState()));
     connect(ui->proxyPort, SIGNAL(textChanged(const QString&)), this, SLOT(updateProxyValidationState()));
     connect(ui->proxyPortTor, SIGNAL(textChanged(const QString&)), this, SLOT(updateProxyValidationState()));
+    WalletTheme::polish(this);
 }
 
 OptionsDialog::~OptionsDialog()
@@ -693,7 +733,8 @@ void OptionsDialog::togglePruneWarning(bool enabled)
 
 void OptionsDialog::showRestartWarning(bool fPersistent)
 {
-    ui->statusLabel->setStyleSheet("QLabel { color: red; }");
+    ui->statusLabel->setProperty("error", true);
+    WalletTheme::polish(ui->statusLabel);
 
     if(fPersistent)
     {
@@ -728,7 +769,8 @@ void OptionsDialog::updateProxyValidationState()
     else
     {
         setOkButtonState(false);
-        ui->statusLabel->setStyleSheet("QLabel { color: red; }");
+        ui->statusLabel->setProperty("error", true);
+        WalletTheme::polish(ui->statusLabel);
         ui->statusLabel->setText(tr("The supplied proxy address is invalid."));
     }
 }

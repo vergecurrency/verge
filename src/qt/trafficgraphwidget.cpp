@@ -48,6 +48,16 @@ int TrafficGraphWidget::getGraphRangeMins() const
     return nMins;
 }
 
+QColor TrafficGraphWidget::inboundColor()
+{
+    return QColor("#ff4fd8");
+}
+
+QColor TrafficGraphWidget::outboundColor()
+{
+    return QColor("#b46cff");
+}
+
 void TrafficGraphWidget::paintPath(QPainterPath &path, QQueue<float> &samples)
 {
     int sampleCount = samples.size();
@@ -109,15 +119,17 @@ void TrafficGraphWidget::paintEvent(QPaintEvent *)
     if(!vSamplesIn.empty()) {
         QPainterPath p;
         paintPath(p, vSamplesIn);
-        painter.fillPath(p, QColor(0, 255, 0, 128));
-        painter.setPen(Qt::green);
+        const QColor color = inboundColor();
+        painter.fillPath(p, QColor(color.red(), color.green(), color.blue(), 128));
+        painter.setPen(color);
         painter.drawPath(p);
     }
     if(!vSamplesOut.empty()) {
         QPainterPath p;
         paintPath(p, vSamplesOut);
-        painter.fillPath(p, QColor(255, 0, 0, 128));
-        painter.setPen(Qt::red);
+        const QColor color = outboundColor();
+        painter.fillPath(p, QColor(color.red(), color.green(), color.blue(), 128));
+        painter.setPen(color);
         painter.drawPath(p);
     }
 }

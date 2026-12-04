@@ -83,6 +83,50 @@
         <file alias="youwin">games/spaceinvaders/res/you_win.png</file>
     </qresource>
     <qresource prefix="/fonts">
+        <file alias="inter">res/fonts/inter.ttf</file>
+        <file alias="space-grotesk">res/fonts/space-grotesk.ttf</file>
+        <file alias="jetbrains-mono">res/fonts/jetbrains-mono.ttf</file>
         <file alias="montserrat">res/fonts/montserrat.ttf</file>
+    </qresource>
+    <qresource prefix="/styles">
+        <file alias="retrowave">res/styles/retrowave.qss</file>
+    </qresource>
+    <qresource prefix="/licenses">
+        <file alias="inter">res/fonts/inter-OFL.txt</file>
+        <file alias="space-grotesk">res/fonts/space-grotesk-OFL.txt</file>
+        <file alias="jetbrains-mono">res/fonts/jetbrains-mono-OFL.txt</file>
+        <file alias="lucide">res/icons/lucide/LICENSE</file>
+    </qresource>
+    <qresource prefix="/lucide">
+        <file alias="chevron-down-light">res/icons/lucide/chevron-down-light.svg</file>
+        <file alias="chevron-up-light">res/icons/lucide/chevron-up-light.svg</file>
+        <file alias="chevron-right-light">res/icons/lucide/chevron-right-light.svg</file>
+        <file alias="check-light">res/icons/lucide/check-light.svg</file>
+        <file alias="minus-light">res/icons/lucide/minus-light.svg</file>
+        <file alias="layout-dashboard">res/icons/lucide/layout-dashboard.svg</file>
+        <file alias="arrow-up-right">res/icons/lucide/arrow-up-right.svg</file>
+        <file alias="arrow-down-left">res/icons/lucide/arrow-down-left.svg</file>
+        <file alias="arrow-right-left">res/icons/lucide/arrow-right-left.svg</file>
+        <file alias="messages-square">res/icons/lucide/messages-square.svg</file>
+        <file alias="repeat-2">res/icons/lucide/repeat-2.svg</file>
+        <file alias="gamepad-2">res/icons/lucide/gamepad-2.svg</file>
+        <file alias="settings-2">res/icons/lucide/settings-2.svg</file>
+        <file alias="wallet">res/icons/lucide/wallet.svg</file>
+        <file alias="shield-check">res/icons/lucide/shield-check.svg</file>
+        <file alias="chevron-down">res/icons/lucide/chevron-down.svg</file>
+        <file alias="chevron-up">res/icons/lucide/chevron-up.svg</file>
+        <file alias="chevron-right">res/icons/lucide/chevron-right.svg</file>
+        <file alias="check">res/icons/lucide/check.svg</file>
+        <file alias="minus">res/icons/lucide/minus.svg</file>
+        <file alias="x">res/icons/lucide/x.svg</file>
+        <file alias="search">res/icons/lucide/search.svg</file>
+        <file alias="copy">res/icons/lucide/copy.svg</file>
+        <file alias="clipboard-paste">res/icons/lucide/clipboard-paste.svg</file>
+        <file alias="plus">res/icons/lucide/plus.svg</file>
+        <file alias="download">res/icons/lucide/download.svg</file>
+        <file alias="trash">res/icons/lucide/trash.svg</file>
+        <file alias="external-link">res/icons/lucide/external-link.svg</file>
+        <file alias="panel-left-close">res/icons/lucide/panel-left-close.svg</file>
+        <file alias="panel-left-open">res/icons/lucide/panel-left-open.svg</file>
     </qresource>
 </RCC>

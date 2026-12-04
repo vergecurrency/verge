@@ -4,6 +4,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qt/guiutil.h>
+#include <qt/wallettheme.h>
 
 #include <qt/vergeaddressvalidator.h>
 #include <qt/vergeunits.h>
@@ -261,14 +262,10 @@ void setupAddressWidget(QValidatedLineEdit *widget, QWidget *parent)
 
     widget->setFont(fixedPitchFont());
 #if QT_VERSION >= 0x040700
-    // We don't want translators to use own addresses in translations
-    // and this is the only place, where this address is supplied.
     if(unsEnabled()){
-        widget->setPlaceholderText(QObject::tr("Enter a VERGE address or Web3 Domain(e.g. %1 or sunerok.wallet)").arg(
-            QString::fromStdString(DummyAddress(Params()))));
+        widget->setPlaceholderText(QObject::tr("Address or domain"));
     }else{
-        widget->setPlaceholderText(QObject::tr("Enter a VERGE address(e.g. %1)").arg(
-            QString::fromStdString(DummyAddress(Params()))));
+        widget->setPlaceholderText(QObject::tr("Recipient address"));
     }
 #endif
     widget->setValidator(new VERGEAddressEntryValidator(parent));
@@ -1177,14 +1174,16 @@ void EnableThemedDialogChrome(QDialog* dialog)
 
     auto* minimizeButton = new QToolButton(titleBar);
     minimizeButton->setObjectName("CustomTitleButton");
-    minimizeButton->setIcon(dialog->style()->standardIcon(QStyle::SP_TitleBarMinButton));
+    minimizeButton->setFixedSize(32, 28);
+    minimizeButton->setIcon(WalletTheme::themedIcon(dialog->style()->standardIcon(QStyle::SP_TitleBarMinButton)));
     minimizeButton->setToolTip(QObject::tr("Minimize"));
     QObject::connect(minimizeButton, &QToolButton::clicked, dialog, &QWidget::showMinimized);
     titleLayout->addWidget(minimizeButton);
 
     auto* closeButton = new QToolButton(titleBar);
     closeButton->setObjectName("CustomTitleCloseButton");
-    closeButton->setIcon(dialog->style()->standardIcon(QStyle::SP_TitleBarCloseButton));
+    closeButton->setFixedSize(32, 28);
+    closeButton->setIcon(WalletTheme::themedIcon(dialog->style()->standardIcon(QStyle::SP_TitleBarCloseButton)));
     closeButton->setToolTip(QObject::tr("Close"));
     QObject::connect(closeButton, &QToolButton::clicked, dialog, &QWidget::close);
     titleLayout->addWidget(closeButton);

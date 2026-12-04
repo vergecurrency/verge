@@ -9,6 +9,7 @@
 #include <qt/addresstablemodel.h>
 #include <qt/messagemodel.h>
 #include <qt/walletmodel.h>
+#include <qt/wallettheme.h>
 #include <base58.h>
 #include <smsg/smessage.h>
 
@@ -29,6 +30,11 @@ SendMessagesEntry::SendMessagesEntry(QWidget* parent) :
     paidMessageEnabled(true)
 {
     ui->setupUi(this);
+    ui->gridLayout->setContentsMargins(16, 16, 16, 16);
+    ui->sendToLayout->setSpacing(6);
+    ui->addressBookButton->setIcon(WalletTheme::icon("messages-square"));
+    ui->pasteButton->setIcon(WalletTheme::icon("clipboard-paste"));
+    ui->deleteButton->setIcon(WalletTheme::icon("x"));
 
 #ifdef Q_OS_MAC
     ui->addressBookButton->setIcon(QIcon());
@@ -41,16 +47,17 @@ SendMessagesEntry::SendMessagesEntry(QWidget* parent) :
     ui->sendTo->setPlaceholderText(tr("QXchat1 recipient chatkey"));
     ui->sendTo->setToolTip(tr("Recipient's complete post-quantum chatkey"));
     ui->messageText->setPlaceholderText(tr("Type an encrypted message"));
-    ui->addressBookButton->setFixedSize(28, 28);
-    ui->pasteButton->setFixedSize(28, 28);
-    ui->deleteButton->setFixedSize(28, 28);
+    ui->addressBookButton->setFixedSize(38, 38);
+    ui->pasteButton->setFixedSize(38, 38);
+    ui->deleteButton->setFixedSize(38, 38);
 
     messageCountLabel = new QLabel(this);
-    messageCountLabel->setStyleSheet(QStringLiteral("background-color: rgb(0, 0, 0); color: rgb(92, 255, 122);"));
+    messageCountLabel->setProperty("muted", true);
     ui->gridLayout->addWidget(messageCountLabel, 7, 2, 1, 1, Qt::AlignRight);
 
     connect(ui->messageText, SIGNAL(textChanged()), this, SLOT(updateMessageCountdown()));
     updateMessageCountdown();
+    WalletTheme::polish(this);
 }
 
 SendMessagesEntry::~SendMessagesEntry()

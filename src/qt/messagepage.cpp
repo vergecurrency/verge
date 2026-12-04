@@ -9,6 +9,7 @@
 #include <qt/guiconstants.h>
 #include <qt/guiutil.h>
 #include <qt/platformstyle.h>
+#include <qt/wallettheme.h>
 #include <smsg/smessage.h>
 #include <QSortFilterProxyModel>
 #include <QClipboard>
@@ -31,8 +32,8 @@
 static QString BuildConversationHtml(const QString& body, bool outgoing)
 {
     const QString align = outgoing ? QStringLiteral("right") : QStringLiteral("left");
-    return QStringLiteral("<p align=\"%1\" style=\"color:#5CFF7A; font-family:'Consolas','Courier New',monospace; font-size:22px; line-height:1.45; margin:0;\">%2</p>")
-        .arg(align, body);
+    return QStringLiteral("<p align=\"%1\" style=\"color:%3; font-family:Inter; font-size:14px; line-height:1.5; margin:8px;\">%2</p>")
+        .arg(align, body, WalletTheme::color(WalletTheme::Color::Text).name());
 }
 
 static QString FormatStorageUsage(uint64_t bytes)
@@ -76,7 +77,7 @@ protected:
     optionCopy.text = QString();
     style->drawControl(QStyle::CE_ItemViewItem, &optionCopy, painter);
      QAbstractTextDocumentLayout::PaintContext ctx;
-    ctx.palette.setColor(QPalette::Text, QColor(QStringLiteral("#5CFF7A")));
+    ctx.palette.setColor(QPalette::Text, WalletTheme::color(WalletTheme::Color::Text));
      QRect textRect = style->subElementRect(QStyle::SE_ItemViewItemText, &optionCopy);
     doc.setTextWidth( textRect.width() );
     painter->save();
@@ -112,6 +113,33 @@ MessagePage::MessagePage(const PlatformStyle *platformStyle, QWidget *parent) :
 {
     LogPrintf("GUI: MessagePage ctor begin\n");
     ui->setupUi(this);
+    setObjectName("MessagePage");
+    msgdelegate->setParent(this);
+    ui->verticalLayout_2->setContentsMargins(28, 26, 28, 24);
+    ui->verticalLayout_2->setSpacing(18);
+    ui->labelExplanation->setText(tr("Messages"));
+    ui->labelExplanation->setProperty("heading", true);
+    ui->horizontalLayout->removeWidget(ui->newButton);
+    ui->newButton->setText(tr("New conversation"));
+    ui->newButton->setIcon(WalletTheme::icon("plus"));
+    ui->sendButton->setProperty("primary", true);
+    ui->sendButton->setIcon(WalletTheme::icon("arrow-up-right", true));
+    ui->sendButton->setToolTip(tr("Send a secure message"));
+    QHBoxLayout* messageActions = new QHBoxLayout();
+    messageActions->setSpacing(10);
+    messageActions->addWidget(ui->newButton);
+    ui->verticalLayout_2->insertLayout(1, messageActions);
+    QHBoxLayout* storageControls = new QHBoxLayout();
+    storageControls->setSpacing(14);
+    ui->verticalLayout_2->addLayout(storageControls);
+    for (QPushButton* button : {ui->copyFromAddressButton, ui->copyToAddressButton, ui->deleteButton}) {
+        button->setAccessibleName(button->text().remove('&'));
+        button->setToolTip(button->accessibleName());
+        button->setText(QString());
+        button->setFixedSize(38, 38);
+        button->setIcon(WalletTheme::icon(button == ui->deleteButton ? "trash" : "copy"));
+    }
+    ui->deleteButton->setProperty("danger", true);
    
     
 #ifdef Q_OS_MAC // Icons on push buttons are very uncommon on Mac
@@ -119,11 +147,11 @@ MessagePage::MessagePage(const PlatformStyle *platformStyle, QWidget *parent) :
 #endif
     // Context menu actions
     replyAction           = new QAction(ui->sendButton->text(),            this);
-    copyFromAddressAction = new QAction(ui->copyFromAddressButton->text(), this);
-    copyToAddressAction   = new QAction(ui->copyToAddressButton->text(),   this);
-    deleteAction          = new QAction(ui->deleteButton->text(),          this);
+    copyFromAddressAction = new QAction(ui->copyFromAddressButton->accessibleName(), this);
+    copyToAddressAction   = new QAction(ui->copyToAddressButton->accessibleName(),   this);
+    deleteAction          = new QAction(ui->deleteButton->accessibleName(),          this);
      // Build context menu
-    contextMenu = new QMenu();
+    contextMenu = new QMenu(this);
      contextMenu->addAction(replyAction);
     contextMenu->addAction(copyFromAddressAction);
     contextMenu->addAction(copyToAddressAction);
@@ -138,9 +166,8 @@ MessagePage::MessagePage(const PlatformStyle *platformStyle, QWidget *parent) :
     ui->listConversation->setIconSize(QSize(MESSAGE_DECORATION_SIZE, MESSAGE_DECORATION_SIZE));
     ui->listConversation->setMinimumHeight(NUM_ITEMS * (MESSAGE_DECORATION_SIZE + 2));
     ui->listConversation->setAttribute(Qt::WA_MacShowFocusRect, false);
-    ui->listConversation->setStyleSheet("QListView { background-color: #000000; color: #5CFF7A; border: 1px solid #11331A; }");
     receiptLink = new QLabel(this);
-    receiptLink->setText(QStringLiteral("<a href=\"receipt\" style=\"color:#5CFF7A;\">receipt</a>"));
+    receiptLink->setText(QStringLiteral("<a href=\"receipt\">receipt</a>"));
     receiptLink->setTextFormat(Qt::RichText);
     receiptLink->setTextInteractionFlags(Qt::TextBrowserInteraction);
     receiptLink->setOpenExternalLinks(false);
@@ -151,22 +178,22 @@ MessagePage::MessagePage(const PlatformStyle *platformStyle, QWidget *parent) :
 
     auto* plainMessageEdit = qobject_cast<QPlainTextEdit*>(ui->messageEdit);
     if (plainMessageEdit) {
-        plainMessageEdit->setStyleSheet("QPlainTextEdit { background-color: #000000; color: #5CFF7A; border: 1px solid #11331A; font-family: 'Consolas', 'Courier New', monospace; font-size: 14pt; }");
+        plainMessageEdit->setPlaceholderText(tr("Message"));
     }
 
     flushButton = new QPushButton(tr("F&lush Storage"), this);
     flushButton->setToolTip(tr("Delete locally stored secure messages and queued message data"));
-    flushButton->setStyleSheet("background-color: rgb(80, 0, 120); color: rgb(255, 255, 255);");
-    ui->horizontalLayout->insertWidget(ui->horizontalLayout->count() - 1, flushButton);
+    flushButton->setProperty("danger", true);
+    flushButton->setIcon(WalletTheme::icon("trash"));
     connect(flushButton, SIGNAL(clicked()), this, SLOT(on_flushButton_clicked()));
 
     storageLabel = new QLabel(this);
-    storageLabel->setStyleSheet("color: rgb(92, 255, 122);");
-    ui->horizontalLayout->insertWidget(ui->horizontalLayout->count() - 1, storageLabel);
+    storageLabel->setProperty("muted", true);
+    storageControls->addWidget(storageLabel);
 
     messageCountLabel = new QLabel(this);
-    messageCountLabel->setStyleSheet("color: rgb(92, 255, 122);");
-    ui->horizontalLayout->insertWidget(2, messageCountLabel);
+    messageCountLabel->setProperty("muted", true);
+    ui->horizontalLayout->addWidget(messageCountLabel);
 
     retentionDaysSpinBox = new QSpinBox(this);
     retentionDaysSpinBox->setRange(1, 31);
@@ -174,26 +201,29 @@ MessagePage::MessagePage(const PlatformStyle *platformStyle, QWidget *parent) :
     retentionDaysSpinBox->setSuffix(tr(" days"));
     retentionDaysSpinBox->setEnabled(true);
     retentionDaysSpinBox->setToolTip(tr("Secure message retention."));
-    ui->horizontalLayout->insertWidget(3, retentionDaysSpinBox);
+    storageControls->addStretch();
+    storageControls->addWidget(retentionDaysSpinBox);
 
     paidFeeLabel = new QLabel(tr("Marker: 0.000001 XVG"), this);
-    paidFeeLabel->setStyleSheet("color: rgb(92, 255, 122);");
+    paidFeeLabel->setProperty("muted", true);
     paidFeeLabel->setVisible(true);
-    ui->horizontalLayout->insertWidget(4, paidFeeLabel);
+    storageControls->addWidget(paidFeeLabel);
 
     connect(ui->messageEdit, SIGNAL(textChanged()), this, SLOT(updateMessageCountdown()));
 
     addressBookButton = new QPushButton(tr("My &Chatkeys"), this);
     addressBookButton->setToolTip(tr("Open local chat-enabled addresses and share chatkey QR payloads"));
-    addressBookButton->setStyleSheet("background-color: rgb(80, 0, 120); color: rgb(255, 255, 255);");
     if (platformStyle && platformStyle->getImagesOnButtons()) {
-        addressBookButton->setIcon(platformStyle->SingleColorIcon(":/icons/address-book"));
+        addressBookButton->setIcon(WalletTheme::icon("messages-square"));
     }
-    ui->horizontalLayout->insertWidget(1, addressBookButton);
+    messageActions->addWidget(addressBookButton);
+    messageActions->addStretch();
+    messageActions->addWidget(flushButton);
     connect(addressBookButton, SIGNAL(clicked()), this, SLOT(on_addressBookButton_clicked()));
 
     refreshStorageUsage();
     updateMessageCountdown();
+    WalletTheme::polish(this);
     LogPrintf("GUI: MessagePage ctor end\n");
 }
 MessagePage::~MessagePage()
@@ -621,9 +651,9 @@ void MessagePage::showReceipt()
     const QString to = current.data(MessageModel::ToAddressRole).toString();
     const QString txHash = current.data(MessageModel::ReceiptTxHashRole).toString();
     const bool confirmed = current.data(MessageModel::ReceiptConfirmedRole).toBool();
-    const QString status = confirmed
-        ? QStringLiteral("<span style=\"color:#00AA00; font-weight:bold;\">Confirmed</span>")
-        : QStringLiteral("<span style=\"color:#CC0000; font-weight:bold;\">Not confirmed</span>");
+    const QString status = QStringLiteral("<span style=\"color:%1; font-weight:bold;\">%2</span>")
+        .arg(WalletTheme::color(confirmed ? WalletTheme::Color::Positive : WalletTheme::Color::Negative).name(),
+             confirmed ? tr("Confirmed") : tr("Not confirmed"));
 
     QMessageBox box(this);
     box.setWindowTitle(tr("SMSG Receipt"));

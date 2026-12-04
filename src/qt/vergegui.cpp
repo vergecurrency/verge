@@ -18,6 +18,7 @@
 #include <qt/platformstyle.h>
 #include <qt/rpcconsole.h>
 #include <qt/utilitydialog.h>
+#include <qt/wallettheme.h>
 
 #ifdef ENABLE_WALLET
 #include <qt/walletframe.h>
@@ -92,7 +93,7 @@ const std::string VERGEGUI::DEFAULT_UIPLATFORM =
         ;
 
 namespace {
-static const char* kGuiAppName = "Verge";
+static const char* kGuiAppName = "vergeQX";
 
 bool IsCountableSmsgPeer(const CNodeStats& stats)
 {
@@ -423,35 +424,22 @@ VERGEGUI::VERGEGUI(interfaces::Node& node, const PlatformStyle *_platformStyle, 
 {
     setObjectName("VERGEGUI");
 
-    // Use a predictable startup size with preset profiles and a wide aspect ratio.
+    // Keep the wallet usable on smaller desktops without overflowing the available screen.
     if (QScreen* const screen = QGuiApplication::primaryScreen()) {
         QSettings settings;
         const QString preset = settings.value("MainWindowStartupSizePreset", "medium").toString().toLower();
-        double areaRatio = 0.25;
-        if (preset == "small") areaRatio = 0.18;
-        else if (preset == "large") areaRatio = 0.33;
-
         const QRect available = screen->availableGeometry();
-        const double targetArea = static_cast<double>(available.width()) * static_cast<double>(available.height()) * areaRatio;
-        const double aspectRatio = 1.6; // width / height
-        int targetWidth = static_cast<int>(std::sqrt(targetArea * aspectRatio));
-        int targetHeight = static_cast<int>(std::sqrt(targetArea / aspectRatio));
-
-#if defined(Q_OS_LINUX)
-        targetWidth = static_cast<int>(targetWidth * 1.25);
-#endif
-#if defined(Q_OS_MAC)
-        targetWidth = static_cast<int>(targetWidth * 1.40);
-#endif
-
-        targetWidth = qMin(targetWidth, static_cast<int>(available.width() * 0.95));
-        targetHeight = qMin(targetHeight, static_cast<int>(available.height() * 0.95));
+        const QSize preferred = preset == "small" ? QSize(1080, 740)
+            : preset == "large" ? QSize(1480, 940) : QSize(1280, 840);
+        const int targetWidth = qMin(preferred.width(), available.width() - 32);
+        const int targetHeight = qMin(preferred.height(), available.height() - 32);
+        setMinimumSize(qMin(960, targetWidth), qMin(640, targetHeight));
 
         resize(targetWidth, targetHeight);
         move(available.center() - rect().center());
     }
 
-    QString windowTitle = tr(kGuiAppName) + " - ";
+    QString windowTitle = tr(kGuiAppName) + " v27 - ";
 #ifdef ENABLE_WALLET
     enableWallet = WalletModel::isWalletEnabled();
 #endif // ENABLE_WALLET
@@ -515,7 +503,7 @@ VERGEGUI::VERGEGUI(interfaces::Node& node, const PlatformStyle *_platformStyle, 
     // Create status bar
     statusBar();
     statusBar()->setObjectName("ShellStatusBar");
-    statusBar()->setMinimumHeight(52);
+    statusBar()->setMinimumHeight(38);
 
     // Disable size grip because it looks ugly and nobody needs it
     statusBar()->setSizeGripEnabled(false);
@@ -526,7 +514,7 @@ VERGEGUI::VERGEGUI(interfaces::Node& node, const PlatformStyle *_platformStyle, 
     frameBlocks->setContentsMargins(0,0,0,0);
     frameBlocks->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
     QHBoxLayout *frameBlocksLayout = new QHBoxLayout(frameBlocks);
-    frameBlocksLayout->setContentsMargins(10, 6, 10, 6);
+    frameBlocksLayout->setContentsMargins(10, 3, 10, 3);
     frameBlocksLayout->setSpacing(8);
     unitDisplayControl = new UnitDisplayStatusBarControl(platformStyle);
     unitDisplayControl->setObjectName("UnitDisplayStatusText");
@@ -653,7 +641,7 @@ VERGEGUI::VERGEGUI(interfaces::Node& node, const PlatformStyle *_platformStyle, 
 #endif
 
     polishShellWidgets();
-
+    WalletTheme::polish(this);
 }
 
 VERGEGUI::~VERGEGUI()
@@ -675,14 +663,14 @@ void VERGEGUI::createActions()
 {
     QActionGroup *tabGroup = new QActionGroup(this);
 
-    overviewAction = new QAction(platformStyle->SingleColorIcon(":/icons/overview"), tr("&Overview"), this);
+    overviewAction = new QAction(WalletTheme::icon("layout-dashboard"), tr("&Overview"), this);
     overviewAction->setStatusTip(tr("Show general overview of wallet"));
     overviewAction->setToolTip(overviewAction->statusTip());
     overviewAction->setCheckable(true);
     overviewAction->setShortcut(QKeySequence(Qt::ALT | Qt::Key_1));
     tabGroup->addAction(overviewAction);
 
-    sendCoinsAction = new QAction(platformStyle->SingleColorIcon(":/icons/send"), tr("&Send"), this);
+    sendCoinsAction = new QAction(WalletTheme::icon("arrow-up-right"), tr("&Send"), this);
     sendCoinsAction->setStatusTip(tr("Send coins to a VERGE address"));
     sendCoinsAction->setToolTip(sendCoinsAction->statusTip());
     sendCoinsAction->setCheckable(true);
@@ -693,7 +681,7 @@ void VERGEGUI::createActions()
     sendCoinsMenuAction->setStatusTip(sendCoinsAction->statusTip());
     sendCoinsMenuAction->setToolTip(sendCoinsMenuAction->statusTip());
 
-    receiveCoinsAction = new QAction(platformStyle->SingleColorIcon(":/icons/receiving_addresses"), tr("&Addresses"), this);
+    receiveCoinsAction = new QAction(WalletTheme::icon("arrow-down-left"), tr("&Receive"), this);
     receiveCoinsAction->setStatusTip(tr("Manage receiving addresses, get Qr codes for receiving XVG, and make new receiving addresses"));
     receiveCoinsAction->setToolTip(receiveCoinsAction->statusTip());
     receiveCoinsAction->setCheckable(true);
@@ -704,28 +692,28 @@ void VERGEGUI::createActions()
     receiveCoinsMenuAction->setStatusTip(receiveCoinsAction->statusTip());
     receiveCoinsMenuAction->setToolTip(receiveCoinsMenuAction->statusTip());
 
-    historyAction = new QAction(platformStyle->SingleColorIcon(":/icons/history"), tr("&Transactions"), this);
+    historyAction = new QAction(WalletTheme::icon("arrow-right-left"), tr("&Transactions"), this);
     historyAction->setStatusTip(tr("Browse transaction history"));
     historyAction->setToolTip(historyAction->statusTip());
     historyAction->setCheckable(true);
     historyAction->setShortcut(QKeySequence(Qt::ALT | Qt::Key_4));
     tabGroup->addAction(historyAction);
 
-    messagesAction = new QAction(platformStyle->SingleColorIcon(":/icons/messages"), tr("&Messages"), this);
+    messagesAction = new QAction(WalletTheme::icon("messages-square"), tr("&Messages"), this);
     messagesAction->setStatusTip(tr("Read and send secure messages"));
     messagesAction->setToolTip(messagesAction->statusTip());
     messagesAction->setCheckable(true);
     messagesAction->setShortcut(QKeySequence(Qt::ALT | Qt::Key_5));
     tabGroup->addAction(messagesAction);
 
-    tradeAction = new QAction(platformStyle->SingleColorIcon(":/icons/trade"), tr("&Trade"), this);
+    tradeAction = new QAction(WalletTheme::icon("repeat-2"), tr("&Trade"), this);
     tradeAction->setStatusTip(tr("Trade using the integrated StealthEX widget"));
     tradeAction->setToolTip(tradeAction->statusTip());
     tradeAction->setCheckable(true);
     tradeAction->setShortcut(QKeySequence(Qt::ALT | Qt::Key_6));
     tabGroup->addAction(tradeAction);
 
-    gamesAction = new QAction(platformStyle->SingleColorIcon(":/icons/games"), tr("&Games"), this);
+    gamesAction = new QAction(WalletTheme::icon("gamepad-2"), tr("&Games"), this);
     gamesAction->setStatusTip(tr("Play built-in games"));
     gamesAction->setToolTip(gamesAction->statusTip());
     gamesAction->setCheckable(true);
@@ -766,7 +754,7 @@ void VERGEGUI::createActions()
     aboutQtAction = new QAction(platformStyle->TextColorIcon(":/icons/about_qt"), tr("About &Qt"), this);
     aboutQtAction->setStatusTip(tr("Show information about Qt"));
     aboutQtAction->setMenuRole(QAction::AboutQtRole);
-    optionsAction = new QAction(platformStyle->TextColorIcon(":/icons/options"), tr("&Options..."), this);
+    optionsAction = new QAction(WalletTheme::icon("settings-2"), tr("&Settings"), this);
     optionsAction->setStatusTip(tr("Modify configuration options for %1").arg(tr(kGuiAppName)));
     optionsAction->setMenuRole(QAction::PreferencesRole);
     optionsAction->setEnabled(false);
@@ -905,15 +893,15 @@ void VERGEGUI::createMainWindowChrome()
         QToolButton* button = new QToolButton(windowControls);
         button->setObjectName(objectName);
         button->setAutoRaise(true);
-        button->setIcon(style()->standardIcon(icon));
+        button->setIcon(WalletTheme::themedIcon(style()->standardIcon(icon)));
         button->setToolTip(tooltip);
         button->setFixedSize(34, 26);
         return button;
     };
 
-    minimizeWindowButton = makeButton("ShellWindowControlButton", QStyle::SP_TitleBarMinButton, tr("Minimize"));
-    maximizeWindowButton = makeButton("ShellWindowControlButton", QStyle::SP_TitleBarMaxButton, tr("Maximize"));
-    closeWindowButton = makeButton("ShellWindowCloseButton", QStyle::SP_TitleBarCloseButton, tr("Close"));
+    minimizeWindowButton = makeButton("ShellWindowButton", QStyle::SP_TitleBarMinButton, tr("Minimize"));
+    maximizeWindowButton = makeButton("ShellWindowButton", QStyle::SP_TitleBarMaxButton, tr("Maximize"));
+    closeWindowButton = makeButton("ShellCloseButton", QStyle::SP_TitleBarCloseButton, tr("Close"));
 
     controlsLayout->addWidget(minimizeWindowButton);
     controlsLayout->addWidget(maximizeWindowButton);
@@ -941,134 +929,124 @@ void VERGEGUI::updateMainWindowChromeButtons()
     }
 
     const bool maximized = isMaximized();
-    maximizeWindowButton->setIcon(style()->standardIcon(maximized ? QStyle::SP_TitleBarNormalButton : QStyle::SP_TitleBarMaxButton));
+    maximizeWindowButton->setIcon(WalletTheme::themedIcon(style()->standardIcon(maximized ? QStyle::SP_TitleBarNormalButton : QStyle::SP_TitleBarMaxButton)));
     maximizeWindowButton->setToolTip(maximized ? tr("Restore") : tr("Maximize"));
 }
 
 void VERGEGUI::createToolBars()
 {
-    if(walletFrame)
-    {
-        QToolBar *toolbar = addToolBar(tr("Tabs toolbar"));
-        appToolBar = toolbar;
-        toolbar->setObjectName("ShellToolbar");
-        toolbar->setContextMenuPolicy(Qt::PreventContextMenu);
-        toolbar->setMovable(false);
-        toolbar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        toolbar->setIconSize(QSize(TOOLBAR_ICONSIZE, TOOLBAR_ICONSIZE));
-        toolbar->addAction(overviewAction);
-        toolbar->addAction(sendCoinsAction);
-        toolbar->addAction(receiveCoinsAction);
-        toolbar->addAction(historyAction);
-        toolbar->addAction(messagesAction);
-        toolbar->addAction(tradeAction);
-        toolbar->addAction(gamesAction);
-        overviewAction->setChecked(true);
+    if (!walletFrame) return;
+    QToolBar* toolbar = new QToolBar(tr("Wallet navigation"), this);
+    appToolBar = toolbar;
+    toolbar->setObjectName("ShellToolbar");
+    toolbar->setContextMenuPolicy(Qt::PreventContextMenu);
+    toolbar->setMovable(false);
+    toolbar->setFloatable(false);
+    toolbar->setAllowedAreas(Qt::LeftToolBarArea);
+    toolbar->setOrientation(Qt::Vertical);
+    toolbar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    toolbar->setIconSize(QSize(20, 20));
+    addToolBar(Qt::LeftToolBarArea, toolbar);
+
+    QWidget* brand = new QWidget(toolbar);
+    QHBoxLayout* brandLayout = new QHBoxLayout(brand);
+    brandLayout->setContentsMargins(6, 12, 4, 22);
+    brandLayout->setSpacing(10);
+    QLabel* logo = new QLabel(brand);
+    logo->setPixmap(QIcon(":/icons/verge").pixmap(32, 32));
+    logo->setFixedSize(32, 32);
+    brandLayout->addWidget(logo);
+    QWidget* brandText = new QWidget(brand);
+    QVBoxLayout* brandLabels = new QVBoxLayout(brandText);
+    brandLabels->setContentsMargins(0, 0, 0, 0);
+    brandLabels->setSpacing(0);
+    QLabel* title = new QLabel(WalletTheme::name(), brandText);
+    title->setObjectName("ShellBrand");
+    QLabel* subtitle = new QLabel(tr("v27 / CORE WALLET"), brandText);
+    subtitle->setObjectName("ShellBrandCaption");
+    brandLabels->addWidget(title);
+    brandLabels->addWidget(subtitle);
+    brandLayout->addWidget(brandText);
+    brandLayout->addStretch();
+    toolbar->addWidget(brand);
+
+    const QList<QAction*> navigation{overviewAction, sendCoinsAction, receiveCoinsAction,
+        historyAction, messagesAction, tradeAction, gamesAction};
+    for (QAction* action : navigation) {
+        toolbar->addAction(action);
+        if (QWidget* button = toolbar->widgetForAction(action)) {
+            button->setObjectName("ShellNavButton");
+            button->setMinimumHeight(44);
+        }
+    }
+    overviewAction->setChecked(true);
+    QWidget* spacer = new QWidget(toolbar);
+    spacer->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    toolbar->addWidget(spacer);
 
 #ifdef ENABLE_WALLET
-        QWidget *spacer = new QWidget();
-        spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        toolbar->addWidget(spacer);
-
-        m_wallet_selector = new QComboBox();
-        connect(m_wallet_selector, SIGNAL(currentIndexChanged(int)), this, SLOT(setCurrentWalletBySelectorIndex(int)));
+    QWidget* walletSelector = new QWidget(toolbar);
+    QVBoxLayout* walletLayout = new QVBoxLayout(walletSelector);
+    walletLayout->setContentsMargins(3, 4, 3, 12);
+    walletLayout->setSpacing(4);
+    m_wallet_selector = new QComboBox(walletSelector);
+    m_wallet_selector->setObjectName("ShellWalletSelector");
+    m_wallet_selector->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_wallet_selector->setMinimumContentsLength(8);
+    m_wallet_selector->setToolTip(tr("Current wallet"));
+    m_wallet_selector_label = new QLabel(tr("Wallet"), walletSelector);
+    m_wallet_selector_label->setObjectName("ShellWalletSelectorLabel");
+    m_wallet_selector_label->setBuddy(m_wallet_selector);
+    walletLayout->addWidget(m_wallet_selector_label);
+    walletLayout->addWidget(m_wallet_selector);
+    QAction* selectorAction = toolbar->addWidget(walletSelector);
+    selectorAction->setObjectName("WalletSelectorAction");
+    selectorAction->setVisible(false);
+    connect(m_wallet_selector, SIGNAL(currentIndexChanged(int)), this, SLOT(setCurrentWalletBySelectorIndex(int)));
 #endif
-    }
+
+    toolbar->addAction(optionsAction);
+    toolbar->widgetForAction(optionsAction)->setObjectName("ShellNavButton");
+    toolbar->addSeparator();
+    QLabel* network = new QLabel(Params().NetworkIDString() == CBaseChainParams::MAIN
+        ? tr("Main network") : Params().NetworkIDString() == CBaseChainParams::TESTNET
+        ? tr("Test network") : tr("Regression test"), toolbar);
+    network->setObjectName("ShellNetwork");
+    toolbar->addWidget(network);
+    QToolButton* collapse = new QToolButton(toolbar);
+    collapse->setObjectName("SidebarToggle");
+    collapse->setCheckable(true);
+    collapse->setAccessibleName(tr("Collapse navigation"));
+    toolbar->addWidget(collapse);
+    auto setCollapsed = [=](bool collapsed) {
+        toolbar->setProperty("collapsed", collapsed);
+        toolbar->setToolButtonStyle(collapsed ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
+        brandText->setVisible(!collapsed);
+        network->setVisible(!collapsed);
+        collapse->setIcon(WalletTheme::icon(collapsed ? "panel-left-open" : "panel-left-close"));
+        collapse->setToolTip(collapsed ? tr("Expand navigation") : tr("Collapse navigation"));
+        collapse->setAccessibleName(collapse->toolTip());
+        for (QAction* action : navigation) {
+            toolbar->widgetForAction(action)->setFixedWidth(collapsed ? 48 : 184);
+        }
+        toolbar->widgetForAction(optionsAction)->setFixedWidth(collapsed ? 48 : 184);
+        toolbar->setFixedWidth(collapsed ? 72 : 208);
+        toolbar->updateGeometry();
+#ifdef ENABLE_WALLET
+        selectorAction->setVisible(!collapsed && m_wallet_selector->count() > 1);
+#endif
+        QSettings().setValue("SidebarCollapsed", collapsed);
+    };
+    connect(collapse, &QToolButton::toggled, this, setCollapsed);
+    const bool collapsed = QSettings().value("SidebarCollapsed", false).toBool();
+    collapse->setChecked(collapsed);
+    setCollapsed(collapsed);
 }
 
 void VERGEGUI::polishShellWidgets()
 {
-    if (appToolBar) {
-        const QList<QAction*> navigationActions{overviewAction, sendCoinsAction, receiveCoinsAction, historyAction, messagesAction, tradeAction, gamesAction};
-        for (QAction* action : navigationActions) {
-            if (!action) {
-                continue;
-            }
-            if (QWidget* button = appToolBar->widgetForAction(action)) {
-                button->setObjectName("ShellNavButton");
-                InstallHoverGlow(button,
-                                 QColor(7, 12, 20, 0),
-                                 QColor(93, 169, 255, 130),
-                                 8.0,
-                                 24.0,
-                                 QPointF(0.0, 2.0),
-                                 QPointF(0.0, 8.0));
-            }
-        }
-    }
-
-    if (m_wallet_selector_label) {
-        m_wallet_selector_label->setObjectName("ShellWalletSelectorLabel");
-    }
-    if (m_wallet_selector) {
-        m_wallet_selector->setObjectName("ShellWalletSelector");
-    }
-
-    InstallHoverGlow(unitDisplayControl,
-                     QColor(3, 6, 12, 0),
-                     QColor(102, 170, 255, 88),
-                     6.0,
-                     18.0,
-                     QPointF(0.0, 2.0),
-                     QPointF(0.0, 6.0));
-    InstallHoverGlow(networkStatusChip,
-                     QColor(3, 6, 12, 0),
-                     QColor(43, 179, 138, 110),
-                     8.0,
-                     22.0,
-                     QPointF(0.0, 2.0),
-                     QPointF(0.0, 7.0));
-    InstallHoverGlow(chainStatusChip,
-                     QColor(3, 6, 12, 0),
-                     QColor(99, 159, 255, 116),
-                     8.0,
-                     22.0,
-                     QPointF(0.0, 2.0),
-                     QPointF(0.0, 7.0));
-    InstallHoverGlow(proxyStatusChip,
-                     QColor(3, 6, 12, 0),
-                     QColor(255, 189, 92, 96),
-                     8.0,
-                     20.0,
-                     QPointF(0.0, 2.0),
-                     QPointF(0.0, 6.0));
-
-    const QList<QPushButton*> pushButtons = findChildren<QPushButton*>();
-    for (QPushButton* button : pushButtons) {
-        const QString objectName = button->objectName();
-        if (objectName == "TransactionsExportButton" ||
-            objectName.endsWith("PrimaryButton") ||
-            objectName.endsWith("SecondaryButton") ||
-            objectName.endsWith("ActionButton")) {
-            InstallHoverGlow(button,
-                             QColor(3, 6, 12, 0),
-                             objectName.contains("Primary")
-                                 ? QColor(92, 169, 255, 104)
-                                 : QColor(98, 121, 164, 78),
-                             8.0,
-                             18.0,
-                             QPointF(0.0, 2.0),
-                             QPointF(0.0, 6.0));
-        }
-    }
-
-    const QList<QToolButton*> toolButtons = findChildren<QToolButton*>();
-    for (QToolButton* button : toolButtons) {
-        const QString objectName = button->objectName();
-        if (objectName == "SendEntryToolButton" ||
-            objectName == "SendEntryDeleteButton" ||
-            objectName == "SignVerifyIconButton") {
-            InstallHoverGlow(button,
-                             QColor(3, 6, 12, 0),
-                             objectName.contains("Delete")
-                                 ? QColor(198, 89, 107, 100)
-                                 : QColor(87, 145, 239, 92),
-                             6.0,
-                             16.0,
-                             QPointF(0.0, 2.0),
-                             QPointF(0.0, 5.0));
-        }
-    }
+    // Icon-only tools retain their accessible names and hover descriptions.
+    if (m_wallet_selector) m_wallet_selector->setObjectName("ShellWalletSelector");
 }
 
 void VERGEGUI::setClientModel(ClientModel *_clientModel)
@@ -1146,12 +1124,9 @@ bool VERGEGUI::addWallet(WalletModel *walletModel)
     setWalletActionsEnabled(true);
     m_wallet_selector->addItem(display_name, name);
     if (m_wallet_selector->count() == 2) {
-        m_wallet_selector_label = new QLabel();
-        m_wallet_selector_label->setText(tr("Wallet:") + " ");
-        m_wallet_selector_label->setBuddy(m_wallet_selector);
-        appToolBar->addWidget(m_wallet_selector_label);
-        appToolBar->addWidget(m_wallet_selector);
-        polishShellWidgets();
+        if (QAction* selector = appToolBar->findChild<QAction*>("WalletSelectorAction")) {
+            selector->setVisible(!appToolBar->property("collapsed").toBool());
+        }
     }
     rpcConsole->addWallet(walletModel);
     return walletFrame->addWallet(walletModel);
@@ -1464,8 +1439,7 @@ void VERGEGUI::updateNetworkState()
     QString statusText;
     QString networkState = "warming";
     QString tooltip;
-    QColor signalColor(255, 120, 227);
-    QColor signalIdleColor(255, 120, 227, 56);
+    QColor signalColor = WalletTheme::color(WalletTheme::Color::Secondary);
     int litBars = 0;
 
     if (m_node.getNetworkActive()) {
@@ -1481,19 +1455,19 @@ void VERGEGUI::updateNetworkState()
         }
         litBars = ConnectionSignalBarsForPeerCount(count);
         if (count > 0) {
-            signalColor = QColor(118, 236, 255);
-            signalIdleColor = QColor(118, 236, 255, 52);
+            signalColor = WalletTheme::color(WalletTheme::Color::Primary);
         }
     } else {
         tooltip = tr("Network activity disabled.") + QString("<br>") + tr("Click to enable network activity again.");
         statusText = tr("Offline");
         networkState = "offline";
-        signalColor = QColor(255, 106, 174);
-        signalIdleColor = QColor(255, 106, 174, 48);
+        signalColor = WalletTheme::color(WalletTheme::Color::Negative);
     }
 
     // Don't word-wrap this (fixed-width) tooltip
     tooltip = QString("<nobr>") + tooltip + QString("</nobr>");
+    QColor signalIdleColor = signalColor;
+    signalIdleColor.setAlpha(64);
     connectionsControl->setToolTip(tooltip);
     connectionsControl->setPixmap(CreateConnectionSignalBarsPixmap(litBars, signalColor, signalIdleColor));
     if (networkStatusLabel) {
@@ -1513,7 +1487,7 @@ void VERGEGUI::updateSmsgStatusIcon()
     }
 
     if (!clientModel) {
-        labelSmsgIcon->setPixmap(CreateChatBubblePixmap(QColor(255, 86, 113)));
+        labelSmsgIcon->setPixmap(CreateChatBubblePixmap(WalletTheme::color(WalletTheme::Color::Negative)));
         labelSmsgIcon->setToolTip(tr("Secure messaging relay is not ready.<br>The blockchain is still loading."));
         return;
     }
@@ -1541,7 +1515,7 @@ void VERGEGUI::updateSmsgStatusIcon()
     const bool blockchainReady = !m_node.isInitialBlockDownload() &&
         lastBlockTime > 0 &&
         GetTime() - lastBlockTime < 90 * 60;
-    const QColor color = hasSmsgPeer ? QColor(82, 225, 116) : QColor(255, 86, 113);
+    const QColor color = WalletTheme::color(hasSmsgPeer ? WalletTheme::Color::Positive : WalletTheme::Color::Negative);
     labelSmsgIcon->setPixmap(CreateChatBubblePixmap(color));
 
     QString tooltip;
@@ -1597,30 +1571,8 @@ void VERGEGUI::updateHeadersSyncProgressLabel()
 
 void VERGEGUI::updateSyncProgressBarStyle()
 {
-    const double center = static_cast<double>(m_syncProgressBarOffset) / 100.0;
-    const double leftFade = qMax(0.0, center - 0.13);
-    const double rightFade = qMin(1.0, center + 0.13);
-    progressBar->setStyleSheet(QString(
-        "QProgressBar#SyncStatusProgress {"
-        " background-color: #13091f;"
-        " border: 1px solid #6d31a3;"
-        " border-radius: 9px;"
-        " padding: 1px;"
-        " min-height: 18px;"
-        " text-align: center;"
-        " color: #fff6ff;"
-        " font-weight: 600;"
-        "}"
-        "QProgressBar#SyncStatusProgress::chunk {"
-        " background: QLinearGradient(x1: 0, y1: 0, x2: 1, y2: 0,"
-        " stop: 0.00 #ffb6f4,"
-        " stop: %1 #ff70dc,"
-        " stop: %2 #9f54ff,"
-        " stop: %3 #79eeff,"
-        " stop: 1.00 #ffb6f4);"
-          " border-radius: 8px;"
-          " margin: 0px;"
-          "}").arg(leftFade, 0, 'f', 2).arg(center, 0, 'f', 2).arg(rightFade, 0, 'f', 2));
+    // The shared theme owns the progress colors; spinner updates do not rebuild the stylesheet.
+    progressBar->update();
 }
 
 void VERGEGUI::updateSyncSpinnerIcon()
@@ -1631,8 +1583,8 @@ void VERGEGUI::updateSyncSpinnerIcon()
 
     labelBlocksIcon->setPixmap(CreateSyncSpinnerPixmap(
         spinnerFrame,
-        QColor(122, 238, 255),
-        QColor(116, 52, 168)));
+        WalletTheme::color(WalletTheme::Color::Primary),
+        WalletTheme::color(WalletTheme::Color::Secondary)));
 }
 
 void VERGEGUI::setNumBlocks(int count, const QDateTime& blockDate, double nVerificationProgress, bool header)
@@ -1718,7 +1670,7 @@ void VERGEGUI::setNumBlocks(int count, const QDateTime& blockDate, double nVerif
     if(secs < 90*60)
     {
         tooltip = tr("Up to date") + QString(".<br>") + tooltip;
-        labelBlocksIcon->setPixmap(CreateSyncedCheckPixmap(QColor(82, 225, 116)));
+        labelBlocksIcon->setPixmap(CreateSyncedCheckPixmap(WalletTheme::color(WalletTheme::Color::Positive)));
         syncState = "synced";
         chainStateText = tr("Synced");
 
@@ -1856,6 +1808,16 @@ void VERGEGUI::message(const QString &title, const QString &message, unsigned in
 void VERGEGUI::changeEvent(QEvent *e)
 {
     QMainWindow::changeEvent(e);
+    if (e->type() == QEvent::PaletteChange && clientModel) {
+        updateNetworkState();
+        labelProxyIcon->clear();
+        updateProxyIcon();
+#ifdef ENABLE_WALLET
+        updateWalletStatus();
+#endif
+        if (progressBar->isVisible()) updateSyncSpinnerIcon();
+        else labelBlocksIcon->setPixmap(CreateSyncedCheckPixmap(WalletTheme::color(WalletTheme::Color::Positive)));
+    }
 #ifndef Q_OS_MAC // Ignored on Mac
     if(e->type() == QEvent::WindowStateChange)
     {

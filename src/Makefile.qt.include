@@ -191,6 +191,7 @@ PROTOBUF_H = qt/paymentrequest.pb.h
 PROTOBUF_PROTO = qt/paymentrequest.proto
 
 VERGE_QT_H = \
+  qt/wallettheme.h \
   qt/addressbookpage.h \
   qt/addresstablemodel.h \
   qt/askpassphrasedialog.h \
@@ -336,6 +337,12 @@ RES_GAMES = \
   qt/games/spaceinvaders/res/you_win.png
 
 RES_FONTS = \
+  qt/res/fonts/inter.ttf \
+  qt/res/fonts/inter-OFL.txt \
+  qt/res/fonts/space-grotesk.ttf \
+  qt/res/fonts/space-grotesk-OFL.txt \
+  qt/res/fonts/jetbrains-mono.ttf \
+  qt/res/fonts/jetbrains-mono-OFL.txt \
   qt/res/fonts/Montserrat-BlackItalic.ttf \
   qt/res/fonts/Montserrat-LightItalic.ttf \
   qt/res/fonts/Montserrat-Black.ttf \
@@ -355,7 +362,42 @@ RES_FONTS = \
   qt/res/fonts/Montserrat-Italic.ttf \
   qt/res/fonts/montserrat.ttf
 
+RES_THEME = \
+  qt/res/styles/retrowave.qss \
+  qt/res/icons/lucide/chevron-down-light.svg \
+  qt/res/icons/lucide/chevron-up-light.svg \
+  qt/res/icons/lucide/chevron-right-light.svg \
+  qt/res/icons/lucide/check-light.svg \
+  qt/res/icons/lucide/minus-light.svg \
+  qt/res/icons/lucide/LICENSE \
+  qt/res/icons/lucide/arrow-down-left.svg \
+  qt/res/icons/lucide/arrow-right-left.svg \
+  qt/res/icons/lucide/arrow-up-right.svg \
+  qt/res/icons/lucide/check.svg \
+  qt/res/icons/lucide/chevron-down.svg \
+  qt/res/icons/lucide/chevron-right.svg \
+  qt/res/icons/lucide/chevron-up.svg \
+  qt/res/icons/lucide/clipboard-paste.svg \
+  qt/res/icons/lucide/copy.svg \
+  qt/res/icons/lucide/download.svg \
+  qt/res/icons/lucide/external-link.svg \
+  qt/res/icons/lucide/gamepad-2.svg \
+  qt/res/icons/lucide/layout-dashboard.svg \
+  qt/res/icons/lucide/messages-square.svg \
+  qt/res/icons/lucide/minus.svg \
+  qt/res/icons/lucide/panel-left-close.svg \
+  qt/res/icons/lucide/panel-left-open.svg \
+  qt/res/icons/lucide/plus.svg \
+  qt/res/icons/lucide/repeat-2.svg \
+  qt/res/icons/lucide/search.svg \
+  qt/res/icons/lucide/settings-2.svg \
+  qt/res/icons/lucide/shield-check.svg \
+  qt/res/icons/lucide/trash.svg \
+  qt/res/icons/lucide/wallet.svg \
+  qt/res/icons/lucide/x.svg
+
 VERGE_QT_BASE_CPP = \
+  qt/wallettheme.cpp \
   qt/bantablemodel.cpp \
   qt/vergeaddressvalidator.cpp \
   qt/vergeamountfield.cpp \
@@ -442,7 +484,7 @@ qt_libvergeqt_a_CXXFLAGS = $(AM_CXXFLAGS) $(QT_PIE_FLAGS) $(QT_CXXFLAGS)
 qt_libvergeqt_a_OBJCXXFLAGS = $(AM_OBJCXXFLAGS) $(QT_PIE_FLAGS)
 
 qt_libvergeqt_a_SOURCES = $(VERGE_QT_CPP) $(VERGE_QT_H) $(QT_FORMS_UI) \
-  $(QT_QRC) $(QT_QRC_LOCALE) $(QT_TS) $(PROTOBUF_PROTO) $(RES_ICONS) $(RES_GAMES) $(RES_IMAGES) $(RES_FONTS)
+  $(QT_QRC) $(QT_QRC_LOCALE) $(QT_TS) $(PROTOBUF_PROTO) $(RES_ICONS) $(RES_GAMES) $(RES_IMAGES) $(RES_FONTS) $(RES_THEME)
 
 nodist_qt_libvergeqt_a_SOURCES = $(QT_MOC_CPP) $(QT_MOC) $(PROTOBUF_CC) \
   $(PROTOBUF_H) $(QT_QRC_CPP) $(QT_QRC_LOCALE_CPP)
@@ -512,7 +554,7 @@ $(QT_QRC_LOCALE_CPP): $(QT_QRC_LOCALE) $(QT_QM)
 	  $(SED) -e '/^\*\*.*Created:/d' -e '/^\*\*.*by:/d' > $@
 	@rm $(@D)/temp_$(<F)
 
-$(QT_QRC_CPP): $(QT_QRC) $(QT_FORMS_H) $(RES_ICONS) $(RES_GAMES) $(RES_IMAGES) $(PROTOBUF_H)
+$(QT_QRC_CPP): $(QT_QRC) $(QT_FORMS_H) $(RES_ICONS) $(RES_GAMES) $(RES_IMAGES) $(RES_FONTS) $(RES_THEME) $(PROTOBUF_H)
 	@test -f $(RCC)
 	$(AM_V_GEN) QT_SELECT=$(QT_SELECT) $(RCC) -name verge $< | \
 	  $(SED) -e '/^\*\*.*Created:/d' -e '/^\*\*.*by:/d' > $@

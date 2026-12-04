@@ -42,6 +42,9 @@ public Q_SLOTS:
     void setBalance(const interfaces::WalletBalances& balances);
 
 Q_SIGNALS:
+    void sendRequested();
+    void receiveRequested();
+    void historyRequested();
     void transactionClicked(const QModelIndex &index);
     void outOfSyncWarningClicked();
 
@@ -54,6 +57,9 @@ private:
 
     TxViewDelegate *txdelegate;
     std::unique_ptr<TransactionFilterProxy> filter;
+
+protected:
+    void resizeEvent(QResizeEvent* event) override;
 
 private Q_SLOTS:
     void updateDisplayUnit();

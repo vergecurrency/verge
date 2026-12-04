@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying file COPYING.
 
 #include <qt/test/uidisplaytests.h>
+#include <qt/wallettheme.h>
 #include <chainparams.h>
 #include <pos/pqcrypto.h>
 #include <smsg/pqcrypto.h>
@@ -9,7 +10,6 @@
 
 #include <QApplication>
 #include <QDir>
-#include <QFontDatabase>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTest>
@@ -26,9 +26,7 @@ int main(int argc, char* argv[])
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, temporary.path());
     Q_INIT_RESOURCE(verge);
-    const int font = QFontDatabase::addApplicationFont(":/fonts/montserrat");
-    if (font < 0 || QFontDatabase::applicationFontFamilies(font).isEmpty()) return 1;
-    app.setFont(QFont(QFontDatabase::applicationFontFamilies(font).front(), 11));
+    WalletTheme::apply(app);
     SetupEnvironment();
     SetupNetworking();
     const QString data = temporary.path() + "/data";

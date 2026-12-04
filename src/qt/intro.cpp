@@ -12,6 +12,7 @@
 #include <qt/forms/ui_intro.h>
 
 #include <qt/guiutil.h>
+#include <qt/wallettheme.h>
 
 #include <interfaces/node.h>
 #include <util/system.h>
@@ -122,16 +123,17 @@ Intro::Intro(QWidget *parent) :
     signalled(false)
 {
     ui->setupUi(this);
-    ui->welcomeLabel->setText(ui->welcomeLabel->text().arg(tr(PACKAGE_NAME)));
-    ui->storageLabel->setText(ui->storageLabel->text().arg(tr(PACKAGE_NAME)));
+    ui->welcomeLabel->setText(ui->welcomeLabel->text().arg(WalletTheme::name()));
+    ui->welcomeLabel->setProperty("heading", true);
+    ui->storageLabel->setText(ui->storageLabel->text().arg(WalletTheme::name()));
 
     ui->lblExplanation1->setText(ui->lblExplanation1->text()
-        .arg(tr(PACKAGE_NAME))
+        .arg(WalletTheme::name())
         .arg(BLOCK_CHAIN_SIZE)
         .arg(2017)
         .arg(tr("VERGE"))
     );
-    ui->lblExplanation2->setText(ui->lblExplanation2->text().arg(tr(PACKAGE_NAME)));
+    ui->lblExplanation2->setText(ui->lblExplanation2->text().arg(WalletTheme::name()));
 
     uint64_t pruneTarget = std::max<int64_t>(0, gArgs.GetArg("-prune", 0));
     requiredSpace = BLOCK_CHAIN_SIZE;
@@ -148,7 +150,7 @@ Intro::Intro(QWidget *parent) :
     }
     requiredSpace += CHAIN_STATE_SIZE;
     ui->sizeWarningLabel->setText(
-        tr("%1 will download and store a copy of the VERGE block chain.").arg(tr(PACKAGE_NAME)) + " " +
+        tr("%1 will download and store a copy of the VERGE block chain.").arg(WalletTheme::name()) + " " +
         storageRequiresMsg.arg(requiredSpace) + " " +
         tr("The wallet will also be stored in this directory.")
     );

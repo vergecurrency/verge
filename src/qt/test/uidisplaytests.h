@@ -20,6 +20,10 @@ private Q_SLOTS:
     void pqReceiveFlow();
     void pqMigrationAddresses();
     void pqChatkeyEntry();
+    void walletShellLayout();
+    void trafficGraphColors();
+    void themeSelection();
+    void popupFrames();
 };
 
 #endif // VERGE_QT_TEST_UIDISPLAYTESTS_H

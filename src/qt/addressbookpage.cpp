@@ -15,6 +15,7 @@
 #include <qt/csvmodelwriter.h>
 #include <qt/editaddressdialog.h>
 #include <qt/guiutil.h>
+#include <qt/wallettheme.h>
 #include <qt/platformstyle.h>
 #include <qt/receiverequestdialog.h>
 #include <qt/walletmodel.h>
@@ -22,7 +23,6 @@
 #include <smsg/smessage.h>
 #include <wallet/wallet.h>
 
-#include <QGraphicsDropShadowEffect>
 #include <QIcon>
 #include <QInputDialog>
 #include <QLineEdit>
@@ -32,15 +32,6 @@
 #include <QSortFilterProxyModel>
 
 namespace {
-void ApplyCardShadow(QWidget* widget)
-{
-    if (!widget) return;
-    QGraphicsDropShadowEffect* effect = new QGraphicsDropShadowEffect(widget);
-    effect->setBlurRadius(28.0);
-    effect->setOffset(0, 10);
-    effect->setColor(QColor(88, 28, 140, 92));
-    widget->setGraphicsEffect(effect);
-}
 
 QString GetLocalChatkey(const QString& address)
 {
@@ -165,7 +156,6 @@ AddressBookPage::AddressBookPage(const PlatformStyle *platformStyle, Mode _mode,
     ui->deleteAddress->setObjectName("AddressBookDangerButton");
     ui->exportButton->setObjectName("AddressBookSecondaryButton");
     ui->closeButton->setObjectName("DialogSecondaryButton");
-    ApplyCardShadow(ui->tableView);
 
     if (!platformStyle->getImagesOnButtons()) {
         ui->newAddress->setIcon(QIcon());
@@ -260,6 +250,7 @@ AddressBookPage::AddressBookPage(const PlatformStyle *platformStyle, Mode _mode,
     }
 
     connect(ui->closeButton, SIGNAL(clicked()), this, SLOT(accept()));
+    WalletTheme::polish(this);
 }
 
 AddressBookPage::~AddressBookPage()
