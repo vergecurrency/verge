@@ -99,6 +99,45 @@ class PQRunnerTests(unittest.TestCase):
                                               'wallet_pq_*.py', 'feature_smsg_post_quantum.py') for path in root.glob(pattern)}
         self.assertFalse(expected - listed, "Uncovered PQ functional tests: {}".format(expected - listed))
 
+    def test_workflow_installs_qt_xcb_link_dependencies(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/pq-tests.yml").read_text()
+        packages = {
+            "X11": "libx11-dev", "X11-xcb": "libx11-xcb-dev", "xcb": "libxcb1-dev",
+            "xkbcommon": "libxkbcommon-dev", "xkbcommon-x11": "libxkbcommon-x11-dev",
+            "fontconfig": "libfontconfig-dev", "freetype": "libfreetype-dev",
+            "xcb-cursor": "libxcb-cursor-dev", "xcb-icccm": "libxcb-icccm4-dev",
+            "xcb-util": "libxcb-util-dev", "xcb-image": "libxcb-image0-dev",
+            "xcb-keysyms": "libxcb-keysyms1-dev", "xcb-randr": "libxcb-randr0-dev",
+            "xcb-render-util": "libxcb-render-util0-dev", "xcb-shm": "libxcb-shm0-dev",
+            "xcb-sync": "libxcb-sync-dev", "xcb-xfixes": "libxcb-xfixes0-dev",
+            "xcb-render": "libxcb-render0-dev", "xcb-shape": "libxcb-shape0-dev",
+            "xcb-xkb": "libxcb-xkb-dev",
+        }
+        qt_macros = (root / "build-aux/m4/bitcoin_qt.m4").read_text()
+        link_libraries = set(re.search(r'qt6_xcb_tail_deps="([^"]+)"', qt_macros).group(1).split())
+        self.assertEqual(link_libraries - {"-ldl", "-lm", "-lrt"}, {"-l" + name for name in packages})
+        install_step = workflow.split("- name: Install build and Qt test dependencies", 1)[1].split("- name:", 1)[0]
+        for package in packages.values():
+            self.assertIn(package, install_step)
+        self.assertIn("qt6-qpa-plugins", install_step)
+        self.assertIn('qtpaths6 --query QT_INSTALL_PLUGINS', workflow)
+        self.assertIn('--with-qt-plugindir="$QT_PLUGIN_DIR"', workflow)
+        self.assertIn('-L$QT_PLUGIN_DIR/platforms', workflow)
+
+    def test_workflow_checks_configured_qt_linkage_before_build(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/pq-tests.yml").read_text()
+        preflight = workflow.index("- name: Verify Qt test linkage and headless platform")
+        build = workflow.index("- name: Build shared test binaries once")
+        self.assertLess(preflight, build)
+        check = workflow[preflight:build]
+        self.assertIn("set -euo pipefail", check)
+        self.assertIn("$(QT_TEST_LIBS) $(QT_LIBS)", check)
+        self.assertIn("$(QT_CXXFLAGS)", check)
+        self.assertIn("$(QT_PIE_FLAGS)", check)
+        self.assertIn('QT_QPA_PLATFORM=offscreen "$RUNNER_TEMP/pq-qt-link-check"', check)
+
     def test_all_pq_native_sources_are_built(self):
         root = Path(__file__).resolve().parents[1] / "src"
         makefile = (root / "Makefile.test.include").read_text()
