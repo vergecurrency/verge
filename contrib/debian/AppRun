@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export SSL_CERT_FILE="$HERE/usr/ssl/ca-certificates.crt"
+export OPENSSL_CONF="$HERE/usr/ssl/openssl.cnf"
+
+if [ -x "$HERE/usr/bin/verge-qt" ]; then
+    export QT_PLUGIN_PATH="$HERE/usr/plugins"
+    export QT_QPA_PLATFORM_PLUGIN_PATH="$HERE/usr/plugins/platforms"
+    export XDG_DATA_DIRS="$HERE/usr/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
+    export QTWEBENGINEPROCESS_PATH="$HERE/usr/bin/QtWebEngineProcess"
+    export QTWEBENGINE_RESOURCES_PATH="$HERE/usr/resources"
+    export QTWEBENGINE_LOCALES_PATH="$HERE/usr/translations/qtwebengine_locales"
+    exec "$HERE/usr/bin/verge-qt" "$@"
+fi
+for binary in verged verge-cli verge-tx; do
+    if [ -x "$HERE/usr/bin/$binary" ]; then
+        exec "$HERE/usr/bin/$binary" "$@"
+    fi
+done
+echo 'Missing Verge executable in AppImage' >&2
+exit 1

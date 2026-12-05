@@ -1,0 +1,92 @@
+name: Debian AppImages
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Debian ${{ matrix.debian }} x86_64
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - debian: '12'
+            runtime_versions: '12 13'
+          - debian: '13'
+            runtime_versions: '13'
+    env:
+      DEBIAN_VERSION: ${{ matrix.debian }}
+      RUNTIME_VERSIONS: ${{ matrix.runtime_versions }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Check packaging helpers
+        run: |
+          bash -n contrib/debian/build.sh contrib/debian/package.sh contrib/debian/AppRun
+          python3 -m unittest discover -s test -p debian_packaging_tests.py
+
+      - name: Cache Debian non-Qt dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            depends/built
+            depends/x86_64-linux-gnu
+            depends/sources
+          key: depends-debian${{ matrix.debian }}-x86_64-v1-${{ hashFiles('contrib/debian/Dockerfile', 'depends/packages/**', 'depends/patches/**', 'depends/hosts/**', 'depends/**.mk', 'depends/Makefile') }}
+
+      - name: Build Debian toolchain container
+        run: |
+          docker build --pull --target builder --build-arg "DEBIAN_VERSION=$DEBIAN_VERSION" \
+            --tag "verge-debian$DEBIAN_VERSION-builder" contrib/debian
+
+      - name: Build and package on Debian
+        run: |
+          set -euo pipefail
+          docker run --rm --user "$(id -u):$(id -g)" \
+            --env HOME=/tmp/verge-build-home --env GITHUB_SHA --env BUILD_JOBS=4 \
+            --volume "$GITHUB_WORKSPACE:/workspace" --workdir /workspace \
+            "verge-debian$DEBIAN_VERSION-builder" bash contrib/debian/build.sh \
+            2>&1 | tee "$RUNNER_TEMP/debian$DEBIAN_VERSION-build.log"
+
+      - name: Test packaged Debian runtimes
+        run: |
+          set -euo pipefail
+          read -r -a RUNTIMES <<< "$RUNTIME_VERSIONS"
+          for RUNTIME_VERSION in "${RUNTIMES[@]}"; do
+            docker build --pull --target runtime --build-arg "DEBIAN_VERSION=$RUNTIME_VERSION" \
+              --tag "verge-debian$RUNTIME_VERSION-runtime" contrib/debian
+            docker run --rm --init --network none --shm-size=512m \
+              --user "$(id -u):$(id -g)" --env HOME=/tmp/verge-runtime-home \
+              --volume "$GITHUB_WORKSPACE:/workspace:ro" --workdir /tmp \
+              "verge-debian$RUNTIME_VERSION-runtime" \
+              python3 /workspace/contrib/debian/smoke.py \
+                "/workspace/release/debian$DEBIAN_VERSION" --debian "$DEBIAN_VERSION"
+          done
+
+      - name: Upload Debian AppImages
+        uses: actions/upload-artifact@v4
+        with:
+          name: verge-debian${{ matrix.debian }}
+          if-no-files-found: error
+          path: |
+            release/debian${{ matrix.debian }}/*-debian${{ matrix.debian }}-x86_64.AppImage
+            release/debian${{ matrix.debian }}/verge-debian${{ matrix.debian }}-appimages.zip
+            release/debian${{ matrix.debian }}/verge-debian${{ matrix.debian }}-SHA256SUMS
+
+      - name: Upload Debian build diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debian${{ matrix.debian }}-build-diagnostics
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/debian${{ matrix.debian }}-build.log
+            config.log
+            src/tor/config.log

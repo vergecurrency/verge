@@ -5,6 +5,10 @@ on:
   pull_request:
 
 jobs:
+  debian:
+    name: Debian 12 and 13 (x86_64)
+    uses: ./.github/workflows/build-debian.yml
+
   macos-26:
     name: macOS 26 (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}

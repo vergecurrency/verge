@@ -12,6 +12,10 @@ on:
     types: [published]
 
 jobs:
+  debian:
+    name: Debian 12 and 13 (x86_64)
+    uses: ./.github/workflows/build-debian.yml
+
   macos-26:
     name: macOS 26 (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -2115,6 +2119,7 @@ jobs:
     needs:
       - macos-26-notarize
       - ubuntu24
+      - debian
       - raspberrypi
       - windows64
     if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/')
@@ -2149,6 +2154,18 @@ jobs:
           name: verge-aarch64-pi5
           path: release-assets/raspberrypi
 
+      - name: Download Debian 12 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: verge-debian12
+          path: release-assets/debian12
+
+      - name: Download Debian 13 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: verge-debian13
+          path: release-assets/debian13
+
       - name: Download Windows 64 artifact
         uses: actions/download-artifact@v4
         with:
@@ -2177,6 +2194,10 @@ jobs:
           cp "$(find_one release-assets/macos26-arm64 'Verge-Qt.dmg')" dist/Verge-Qt-macos26-arm64.dmg
           cp "$(find_one release-assets/ubuntu24 'verge-ubuntu24-appimages.zip')" dist/
           cp "$(find_one release-assets/ubuntu26 'verge-ubuntu26-appimages.zip')" dist/
+          cp "$(find_one release-assets/debian12 'verge-debian12-appimages.zip')" dist/
+          cp "$(find_one release-assets/debian12 'verge-debian12-SHA256SUMS')" dist/
+          cp "$(find_one release-assets/debian13 'verge-debian13-appimages.zip')" dist/
+          cp "$(find_one release-assets/debian13 'verge-debian13-SHA256SUMS')" dist/
 
           cp "$(find_one release-assets/windows64 'verge-windows64-setup.exe')" dist/
           if [ -d release-assets/windows64/windows64 ]; then
@@ -2202,6 +2223,10 @@ jobs:
             dist/Verge-Qt-macos26-arm64.dmg
             dist/verge-ubuntu24-appimages.zip
             dist/verge-ubuntu26-appimages.zip
+            dist/verge-debian12-appimages.zip
+            dist/verge-debian12-SHA256SUMS
+            dist/verge-debian13-appimages.zip
+            dist/verge-debian13-SHA256SUMS
             dist/verge-aarch64-pi5-appimages.zip
             dist/verge-windows64-setup.exe
             dist/verge-windows64bit.zip
