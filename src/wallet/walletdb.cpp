@@ -16,6 +16,8 @@
 #include <util/system.h>
 #include <util/time.h>
 #include <wallet/wallet.h>
+#include <pos/pqcrypto.h>
+#include <script/pq.h>
 
 #include <atomic>
 
@@ -93,6 +95,61 @@ bool WalletBatch::WriteMasterKey(unsigned int nID, const CMasterKey& kMasterKey)
     return WriteIC(std::make_pair(std::string("mkey"), nID), kMasterKey, true);
 }
 
+bool WalletBatch::WritePQMultisigPolicy(const uint256& id, const std::vector<unsigned char>& encoded)
+{
+    PQMultisigPolicy policy;
+    return DecodePQMultisigPolicy(encoded, policy) && GetPQMultisigPolicyId(policy) == id &&
+        WriteIC(std::make_pair(std::string("pqpolicy"), id), encoded, false);
+}
+
+bool WalletBatch::WritePQKey(const std::vector<unsigned char>& public_key,
+                              const CKeyingMaterial& seed)
+{
+    const uint256 id = pos::experimental::GetMLDSA44KeyId(public_key);
+    return !id.IsNull() && seed.size() == pos::experimental::MLDSA44_SEED_SIZE &&
+        WriteIC(std::make_pair(std::string("pqkey"), id), std::make_pair(public_key, seed), false);
+}
+
+bool WalletBatch::WritePQPool(const uint256& id, bool backed_up)
+{
+    return !id.IsNull() && WriteIC(std::make_pair(std::string("pqpool"), id), backed_up);
+}
+
+bool WalletBatch::ErasePQPool(const uint256& id)
+{
+    return EraseIC(std::make_pair(std::string("pqpool"), id));
+}
+
+bool WalletBatch::WriteSmsgPQKey(const CKeyID& address, const std::vector<unsigned char>& public_key,
+                                const CKeyingMaterial& seed, const std::vector<unsigned char>& ciphertext)
+{
+    smsg::PQMessagingPublicKey key;
+    if (!smsg::PQMessagingPublicKey::Decode(public_key, key) || key.classical.GetID() != address) return false;
+    if (ciphertext.empty()) {
+        return seed.size() == smsg::PQ_MESSAGING_SEED_SIZE &&
+            WriteIC(std::make_pair(std::string("smsgpqkey"), address), std::make_pair(public_key, seed), false);
+    }
+    if (!seed.empty() || ciphertext.size() != 112 ||
+        !WriteIC(std::make_pair(std::string("csmsgpqkey"), address), std::make_pair(public_key, ciphertext), false)) return false;
+    return EraseIC(std::make_pair(std::string("smsgpqkey"), address));
+}
+
+bool WalletBatch::WriteSmsgPQContact(const CKeyID& address, const std::vector<unsigned char>& public_key)
+{
+    return WriteIC(std::make_pair(std::string("smsgpqcontact"), address), public_key, false);
+}
+
+bool WalletBatch::WriteCryptedPQKey(const std::vector<unsigned char>& public_key,
+                                     const std::vector<unsigned char>& ciphertext,
+                                     bool erase_plaintext)
+{
+    const uint256 id = pos::experimental::GetMLDSA44KeyId(public_key);
+    if (id.IsNull() || ciphertext.size() != 48 ||
+        !WriteIC(std::make_pair(std::string("cpqkey"), id),
+                 std::make_pair(public_key, ciphertext), false)) return false;
+    return !erase_plaintext || EraseIC(std::make_pair(std::string("pqkey"), id));
+}
+
 bool WalletBatch::WriteStealthKeyMeta(const CKeyID& keyId, const CStealthKeyMetadata& sxKeyMeta)
 {
     return WriteIC(std::make_pair(std::string("sxKeyMeta"), keyId), sxKeyMeta, true);
@@ -105,12 +162,29 @@ bool WalletBatch::EraseStealthKeyMeta(const CKeyID& keyId)
 
 bool WalletBatch::WriteStealthAddress(const CStealthAddress& sxAddr)
 {
-    return WriteIC(std::make_pair(std::string("sxAddr"), sxAddr.scan_pubkey), sxAddr, true);
+    const auto key = std::make_pair(std::string("sxAddr"),
+                                    std::make_pair(sxAddr.scan_pubkey, sxAddr.spend_pubkey));
+    if (!WriteIC(key, sxAddr, true)) {
+        return false;
+    }
+    // Remove a matching legacy scan-key-only record after successfully writing
+    // the collision-safe key. Preserve it if it belongs to a different spend key.
+    const auto legacy_key = std::make_pair(std::string("sxAddr"), sxAddr.scan_pubkey);
+    CStealthAddress legacy_address;
+    if (m_batch.Read(legacy_key, legacy_address) &&
+        legacy_address.spend_pubkey == sxAddr.spend_pubkey) {
+        m_batch.Erase(legacy_key);
+    }
+    return true;
 }
 
 bool WalletBatch::ReadStealthAddress(CStealthAddress& sxAddr)
 {
-    // -- set scan_pubkey before reading
+    const auto key = std::make_pair(std::string("sxAddr"),
+                                    std::make_pair(sxAddr.scan_pubkey, sxAddr.spend_pubkey));
+    if (m_batch.Read(key, sxAddr)) {
+        return true;
+    }
     return m_batch.Read(std::make_pair(std::string("sxAddr"), sxAddr.scan_pubkey), sxAddr);
 }
 
@@ -150,6 +224,21 @@ bool WalletBatch::ReadBestBlock(CBlockLocator& locator)
 bool WalletBatch::WriteOrderPosNext(int64_t nOrderPosNext)
 {
     return WriteIC(std::string("orderposnext"), nOrderPosNext);
+}
+
+bool WalletBatch::WritePQFirst()
+{
+    return WriteIC(std::string("pqfirst"), uint8_t{1});
+}
+
+bool WalletBatch::WriteStakingEnabled(bool enabled)
+{
+    return WriteIC(std::string("staking_enabled"), enabled);
+}
+
+bool WalletBatch::WriteStakingReserveBalance(CAmount reserve)
+{
+    return WriteIC(std::string("staking_reserve_balance"), reserve);
 }
 
 bool WalletBatch::ReadPool(int64_t nPool, CKeyPool& keypool)
@@ -250,12 +339,33 @@ void WalletBatch::ListAccountCreditDebit(const std::string& strAccount, std::lis
 
 class CWalletScanState {
 public:
+    struct PQAddressRecord {
+        std::string type;
+        std::string address;
+        std::string key;
+        std::string value;
+        CTxDestination destination;
+    };
+    std::vector<PQAddressRecord> pq_address_records;
+
+    void RecordPQAddress(const std::string& type, const std::string& address,
+                         const std::string& key, const std::string& value,
+                         const CTxDestination& destination)
+    {
+        if ((boost::get<PQKeyHash>(&destination) || boost::get<PQPolicyHash>(&destination)) &&
+            EncodeDestination(destination) != address) {
+            pq_address_records.push_back({type, address, key, value, destination});
+        }
+    }
+
     unsigned int nKeys;
     unsigned int nCKeys;
     unsigned int nWatchKeys;
     unsigned int nKeyMeta;
     unsigned int m_unknown_records;
     bool fIsEncrypted;
+    bool fHasPQKeys{false};
+    bool fHasSmsgPQKeys{false};
     bool fAnyUnordered;
     int nFileVersion;
     std::vector<uint256> vWalletUpgrade;
@@ -277,17 +387,15 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
         // Taking advantage of the fact that pair serialization
         // is just the two items serialized one after the other
         ssKey >> strType;
-        if (strType == "name")
+        if (strType == "name" || strType == "purpose")
         {
-            std::string strAddress;
+            std::string strAddress, value;
             ssKey >> strAddress;
-            ssValue >> pwallet->mapAddressBook[DecodeDestination(strAddress)].name;
-        }
-        else if (strType == "purpose")
-        {
-            std::string strAddress;
-            ssKey >> strAddress;
-            ssValue >> pwallet->mapAddressBook[DecodeDestination(strAddress)].purpose;
+            ssValue >> value;
+            const auto destination = DecodeDestination(strAddress);
+            wss.RecordPQAddress(strType, strAddress, "", value, destination);
+            auto& entry = pwallet->mapAddressBook[destination];
+            (strType == "name" ? entry.name : entry.purpose) = value;
         }
         else if (strType == "tx")
         {
@@ -423,6 +531,120 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                 return false;
             }
         }
+        else if (strType == "smsgpqcontact" || strType == "smsgpqkey" || strType == "csmsgpqkey")
+        {
+            CKeyID address;
+            ssKey >> address;
+            if (!ssKey.empty() || ReadCompactSize(ssValue) != smsg::PQ_MESSAGING_PUBLIC_SIZE) {
+                strErr = "Invalid PQ messaging public key length";
+                return false;
+            }
+            std::vector<unsigned char> public_key(smsg::PQ_MESSAGING_PUBLIC_SIZE);
+            ssValue.read(reinterpret_cast<char*>(public_key.data()), public_key.size());
+            bool valid = false;
+            if (strType == "smsgpqcontact") {
+                valid = ssValue.empty() && pwallet->LoadSmsgPQContact(address, public_key);
+            } else {
+                const bool encrypted = strType == "csmsgpqkey";
+                const size_t size = encrypted ? 112 : smsg::PQ_MESSAGING_SEED_SIZE;
+                if (ReadCompactSize(ssValue) != size || ssValue.size() != size) {
+                    strErr = "Invalid PQ messaging secret length";
+                    return false;
+                }
+                smsg::PQSecret seed;
+                std::vector<unsigned char> ciphertext;
+                if (encrypted) {
+                    ciphertext.resize(size);
+                    ssValue.read(reinterpret_cast<char*>(ciphertext.data()), size);
+                    wss.fIsEncrypted = true;
+                } else {
+                    seed.resize(size);
+                    ssValue.read(reinterpret_cast<char*>(seed.data()), size);
+                }
+                valid = pwallet->LoadSmsgPQKey(address, public_key, seed, ciphertext);
+            }
+            if (!valid) {
+                strErr = "Corrupt or unsupported PQ messaging key";
+                return false;
+            }
+            wss.fHasSmsgPQKeys = true;
+        }
+        else if (strType == "pqpool")
+        {
+            uint256 id;
+            uint8_t backed_up;
+            ssKey >> id;
+            ssValue >> backed_up;
+            if (!ssKey.empty() || !ssValue.empty() || backed_up > 1 ||
+                !pwallet->LoadPQKeyPool(id, backed_up != 0)) {
+                strErr = "Corrupt PQ internal key pool";
+                return false;
+            }
+            wss.fHasPQKeys = true;
+        }
+        else if (strType == "pqpolicy")
+        {
+            uint256 id;
+            ssKey >> id;
+            const size_t size = ReadCompactSize(ssValue);
+            if (!ssKey.empty() || size > PQ_MULTISIG_MAX_POLICY_BYTES || ssValue.size() != size) {
+                strErr = "Invalid PQ multisig policy encoding";
+                return false;
+            }
+            std::vector<unsigned char> encoded(size);
+            ssValue.read(reinterpret_cast<char*>(encoded.data()), size);
+            PQMultisigPolicy policy;
+            if (!DecodePQMultisigPolicy(encoded, policy) || GetPQMultisigPolicyId(policy) != id ||
+                !pwallet->LoadPQMultisigPolicy(encoded)) {
+                strErr = "Corrupt PQ multisig policy";
+                return false;
+            }
+            wss.fHasPQKeys = true;
+        }
+        else if (strType == "pqkey" || strType == "cpqkey")
+        {
+            if (!pos::experimental::MLDSA44Available()) {
+                strErr = "Wallet requires an ML-DSA-44 backend";
+                return false;
+            }
+            uint256 id;
+            ssKey >> id;
+            if (!ssKey.empty() || ReadCompactSize(ssValue) != pos::experimental::MLDSA44_PUBLIC_KEY_SIZE) {
+                strErr = "Invalid PQ wallet key encoding";
+                return false;
+            }
+            std::vector<unsigned char> public_key(pos::experimental::MLDSA44_PUBLIC_KEY_SIZE);
+            ssValue.read(reinterpret_cast<char*>(public_key.data()), public_key.size());
+            const size_t expected_size = strType == "pqkey" ? 32 : 48;
+            if (pos::experimental::GetMLDSA44KeyId(public_key) != id ||
+                ReadCompactSize(ssValue) != expected_size || ssValue.size() != expected_size) {
+                strErr = "Invalid PQ wallet secret encoding";
+                return false;
+            }
+            if (strType == "pqkey") {
+                CKeyingMaterial seed(expected_size);
+                ssValue.read(reinterpret_cast<char*>(seed.data()), seed.size());
+                pos::experimental::MLDSA44Key key;
+                std::vector<unsigned char> derived;
+                if (!key.SetSeed(seed.data(), seed.size()) ||
+                    !key.GetPublicKey(derived) || derived != public_key ||
+                    !pwallet->LoadPQKey(key, public_key)) {
+                    strErr = "Corrupt PQ wallet key";
+                    return false;
+                }
+                ++wss.nKeys;
+            } else {
+                std::vector<unsigned char> ciphertext(expected_size);
+                ssValue.read(reinterpret_cast<char*>(ciphertext.data()), ciphertext.size());
+                if (!pwallet->LoadCryptedPQKey(public_key, ciphertext)) {
+                    strErr = "Corrupt encrypted PQ wallet key";
+                    return false;
+                }
+                wss.fIsEncrypted = true;
+                ++wss.nCKeys;
+            }
+            wss.fHasPQKeys = true;
+        }
         else if (strType == "mkey")
         {
             unsigned int nID;
@@ -507,6 +729,16 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
 
             pwallet->LoadKeyPool(nIndex, keypool);
         }
+        else if (strType == "minversion")
+        {
+            int version;
+            ssValue >> version;
+            if (!ssKey.empty() || !ssValue.empty() || version < 0 || version > CLIENT_VERSION) {
+                strErr = "Invalid wallet minimum version";
+                return false;
+            }
+            pwallet->LoadMinVersion(version);
+        }
         else if (strType == "version")
         {
             ssValue >> wss.nFileVersion;
@@ -529,17 +761,48 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
         {
             ssValue >> pwallet->nOrderPosNext;
         }
+        else if (strType == "pqfirst")
+        {
+            uint8_t enabled = 0;
+            ssValue >> enabled;
+            if (!ssKey.empty() || !ssValue.empty() || enabled != 1) return false;
+            pwallet->LoadPQFirst(true);
+        }
+        else if (strType == "staking_enabled")
+        {
+            bool enabled = false;
+            ssValue >> enabled;
+            pwallet->LoadStakingEnabled(enabled);
+        }
+        else if (strType == "staking_reserve_balance")
+        {
+            CAmount reserve = 0;
+            ssValue >> reserve;
+            if (!MoneyRange(reserve)) return false;
+            pwallet->LoadStakingReserveBalance(reserve);
+        }
+        else if (strType == "possigning")
+        {
+            PoSSigningKey key;
+            PoSSigningHistory history;
+            ssKey >> key;
+            ssValue >> history;
+            if (!ssKey.empty() || !ssValue.empty() ||
+                !pwallet->LoadPoSSigningHistory(key, history)) return false;
+        }
         else if (strType == "destdata")
         {
             std::string strAddress, strKey, strValue;
             ssKey >> strAddress;
             ssKey >> strKey;
             ssValue >> strValue;
-            if (!pwallet->LoadDestData(DecodeDestination(strAddress), strKey, strValue))
+            const auto destination = DecodeDestination(strAddress);
+            if (!pwallet->LoadDestData(destination, strKey, strValue))
             {
                 strErr = "Error reading wallet database: LoadDestData failed";
                 return false;
             }
+            wss.RecordPQAddress(strType, strAddress, strKey, strValue, destination);
         }
         else if (strType == "hdchain")
         {
@@ -563,7 +826,9 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
 bool WalletBatch::IsKeyType(const std::string& strType)
 {
     return (strType== "key" || strType == "wkey" ||
-            strType == "mkey" || strType == "ckey");
+            strType == "mkey" || strType == "ckey" ||
+            strType == "pqkey" || strType == "cpqkey" || strType == "pqpolicy" || strType == "pqfirst" || strType == "pqpool" ||
+            strType == "smsgpqkey" || strType == "csmsgpqkey" || strType == "smsgpqcontact");
 }
 
 DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
@@ -610,7 +875,8 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
             {
                 // losing keys is considered a catastrophic error, anything else
                 // we assume the user can live with:
-                if (IsKeyType(strType) || strType == "defaultkey")
+                if (IsKeyType(strType) || strType == "defaultkey" || strType == "minversion" ||
+                    strType == "possigning")
                     result = DBErrors::CORRUPT;
                 else
                 {
@@ -640,6 +906,18 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
     // upgrading, we don't want to make it worse.
     if (result != DBErrors::LOAD_OK)
         return result;
+    if ((wss.fHasPQKeys || pwallet->IsPQFirst()) && pwallet->GetVersion() < FEATURE_PQ_KEYS) {
+        LogPrintf("PQ wallet keys lack their downgrade-protection version\n");
+        return DBErrors::CORRUPT;
+    }
+    if (!pwallet->CheckPQKeyPool()) {
+        LogPrintf("PQ internal key pool references a missing private key\n");
+        return DBErrors::CORRUPT;
+    }
+    if (wss.fHasSmsgPQKeys && pwallet->GetVersion() < FEATURE_SMSG_PQ_KEYS) {
+        LogPrintf("PQ messaging keys lack their downgrade-protection version\n");
+        return DBErrors::CORRUPT;
+    }
 
     LogPrintf("nFileVersion = %d\n", wss.nFileVersion);
 
@@ -656,6 +934,45 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
     // Rewrite encrypted wallets of versions 0.4.0 and 0.5.0rc:
     if (wss.fIsEncrypted && (wss.nFileVersion == 40000 || wss.nFileVersion == 50000))
         return DBErrors::NEED_REWRITE;
+
+    if (!wss.pq_address_records.empty()) {
+        // Bound BDB locks while renaming metadata; canonical records take precedence.
+        const auto move_record = [&](const auto& old_key, const auto& new_key, std::string& value) {
+            if (m_batch.Exists(new_key)) {
+                if (!m_batch.Read(new_key, value)) return false;
+            } else if (!WriteIC(new_key, value)) {
+                return false;
+            }
+            return EraseIC(old_key);
+        };
+        constexpr size_t BATCH_SIZE = 1000;
+        for (size_t start = 0; start < wss.pq_address_records.size(); start += BATCH_SIZE) {
+            if (!TxnBegin()) return DBErrors::LOAD_FAIL;
+            bool ok = true;
+            const size_t end = std::min(start + BATCH_SIZE, wss.pq_address_records.size());
+            for (size_t i = start; i < end && ok; ++i) {
+                auto& record = wss.pq_address_records[i];
+                const auto canonical = EncodeDestination(record.destination);
+                if (record.type == "destdata") {
+                    ok = move_record(std::make_pair(record.type, std::make_pair(record.address, record.key)),
+                                     std::make_pair(record.type, std::make_pair(canonical, record.key)), record.value);
+                } else {
+                    ok = move_record(std::make_pair(record.type, record.address),
+                                     std::make_pair(record.type, canonical), record.value);
+                }
+            }
+            if (!ok || !TxnCommit(true)) {
+                TxnAbort();
+                return DBErrors::LOAD_FAIL;
+            }
+        }
+        for (const auto& record : wss.pq_address_records) {
+            auto& entry = pwallet->mapAddressBook[record.destination];
+            if (record.type == "name") entry.name = record.value;
+            else if (record.type == "purpose") entry.purpose = record.value;
+            else entry.destdata[record.key] = record.value;
+        }
+    }
 
     if (wss.nFileVersion < CLIENT_VERSION) // Update
         WriteVersion(CLIENT_VERSION);
@@ -843,7 +1160,8 @@ bool WalletBatch::RecoverKeysOnlyFilter(void *callbackData, CDataStream ssKey, C
         fReadOK = ReadKeyValue(dummyWallet, ssKey, ssValue,
                                dummyWss, strType, strErr);
     }
-    if (!IsKeyType(strType) && strType != "hdchain")
+    if (!IsKeyType(strType) && strType != "hdchain" && strType != "possigning" &&
+        strType != "minversion")
         return false;
     if (!fReadOK)
     {
@@ -885,9 +1203,15 @@ bool WalletBatch::TxnBegin()
     return m_batch.TxnBegin();
 }
 
-bool WalletBatch::TxnCommit()
+bool WalletBatch::WritePoSSigningHistory(const PoSSigningKey& key,
+                                       const PoSSigningHistory& history)
 {
-    return m_batch.TxnCommit();
+    return WriteIC(std::make_pair(std::string("possigning"), key), history);
+}
+
+bool WalletBatch::TxnCommit(bool sync)
+{
+    return m_batch.TxnCommit(sync);
 }
 
 bool WalletBatch::TxnAbort()

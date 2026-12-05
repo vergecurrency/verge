@@ -15,6 +15,8 @@ class CBlockIndex;
 class CCoinsViewCache;
 class CTransaction;
 class CValidationState;
+namespace Consensus { struct Params; }
+namespace pos { class State; }
 
 /** Transaction validation functions */
 
@@ -22,13 +24,18 @@ class CValidationState;
 bool CheckTransaction(const CTransaction& tx, CValidationState& state, bool fCheckDuplicateInputs=true);
 
 namespace Consensus {
+/** Validate PoS-reserved output encodings for every transaction, including coinbase. */
+bool CheckPoSOutputs(const CTransaction& tx, CValidationState& state,
+                     int nHeight, const Params& params);
+
 /**
  * Check whether all inputs of this transaction are valid (no double spends and amounts)
  * This does not modify the UTXO set. This does not check scripts and sigs.
  * @param[out] txfee Set to the transaction fee if successful.
  * Preconditions: tx.IsCoinBase() is false.
  */
-bool CheckTxInputs(const CTransaction& tx, CValidationState& state, const CCoinsViewCache& inputs, int nSpendHeight, CAmount& txfee);
+bool CheckTxInputs(const CTransaction& tx, CValidationState& state, const CCoinsViewCache& inputs, int nSpendHeight, CAmount& txfee,
+                   const Params& params, const pos::State* pos_state = nullptr);
 } // namespace Consensus
 
 /** Auxiliary functions for transaction validation (ideally should not be exposed) */

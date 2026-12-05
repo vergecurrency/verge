@@ -23,6 +23,7 @@
 #include <qt/transactiontablemodel.h>
 #include <qt/transactionview.h>
 #include <qt/walletmodel.h>
+#include <qt/wallettheme.h>
 
 #include <interfaces/node.h>
 #include <ui_interface.h>
@@ -46,21 +47,22 @@ WalletView::WalletView(const PlatformStyle *_platformStyle, QWidget *parent):
     transactionsPage = new QWidget(this);
     transactionsPage->setObjectName("TransactionsPage");
     QVBoxLayout *vbox = new QVBoxLayout();
-    vbox->setContentsMargins(0, 0, 0, 0);
+    vbox->setContentsMargins(28, 26, 28, 24);
     vbox->setSpacing(14);
     QHBoxLayout *hbox_buttons = new QHBoxLayout();
     hbox_buttons->setContentsMargins(0, 0, 0, 0);
     transactionView = new TransactionView(platformStyle, this);
-    vbox->addWidget(transactionView);
     QPushButton *exportButton = new QPushButton(tr("&Export"), this);
     exportButton->setObjectName("TransactionsExportButton");
     exportButton->setToolTip(tr("Export the data in the current tab to a file"));
     if (platformStyle->getImagesOnButtons()) {
-        exportButton->setIcon(platformStyle->SingleColorIcon(":/icons/export"));
+        exportButton->setIcon(WalletTheme::icon("download"));
     }
+    hbox_buttons->addWidget(WalletTheme::pageTitle(tr("Transactions"), transactionsPage));
     hbox_buttons->addStretch();
     hbox_buttons->addWidget(exportButton);
     vbox->addLayout(hbox_buttons);
+    vbox->addWidget(transactionView);
     transactionsPage->setLayout(vbox);
 
     receiveCoinsPage = new ReceiveCoinsDialog(platformStyle);
@@ -114,6 +116,9 @@ void WalletView::setVERGEGUI(VERGEGUI *gui)
 {
     if (gui)
     {
+        connect(overviewPage, SIGNAL(sendRequested()), gui, SLOT(gotoSendCoinsPage()));
+        connect(overviewPage, SIGNAL(receiveRequested()), gui, SLOT(gotoReceiveCoinsPage()));
+        connect(overviewPage, SIGNAL(historyRequested()), gui, SLOT(gotoHistoryPage()));
         // Clicking on a transaction on the overview page simply sends you to transaction history page
         connect(overviewPage, SIGNAL(transactionClicked(QModelIndex)), gui, SLOT(gotoHistoryPage()));
 
@@ -307,6 +312,9 @@ void WalletView::backupWallet()
     if (filename.isEmpty())
         return;
 
+    WalletModel::UnlockContext unlock(walletModel->wallet().getBalances().pq_enabled ?
+        walletModel->requestUnlock() : WalletModel::UnlockContext(walletModel, true, false));
+    if (!unlock.isValid()) return;
     if (!walletModel->wallet().backupWallet(filename.toLocal8Bit().data())) {
         Q_EMIT message(tr("Backup Failed"), tr("There was an error trying to save the wallet data to %1.").arg(filename),
             CClientUIInterface::MSG_ERROR);

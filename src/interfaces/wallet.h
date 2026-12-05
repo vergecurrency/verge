@@ -12,6 +12,7 @@
 #include <script/standard.h>           // For CTxDestination
 #include <support/allocators/secure.h> // For SecureString
 #include <ui_interface.h>              // For ChangeType
+#include <uint256.h>
 
 #include <functional>
 #include <map>
@@ -29,6 +30,7 @@ class CWallet;
 enum class FeeReason;
 enum class OutputType;
 struct CRecipient;
+struct WalletPQMigration;
 
 namespace interfaces {
 
@@ -39,6 +41,28 @@ struct WalletBalances;
 struct WalletTx;
 struct WalletTxOut;
 struct WalletTxStatus;
+
+struct WalletStakeBond
+{
+    uint256 txid;
+    uint32_t vout{0};
+    CAmount amount{0};
+    int confirmations{0};
+    bool mature{false};
+    bool eligible{false};
+    bool eligibility_locked{false};
+    bool withdrawal_locked{false};
+    bool unbond_pending{false};
+    int64_t unlock_height{0};
+    int64_t blocks_until_unlock{0};
+};
+
+struct WalletUnbond
+{
+    uint256 txid;
+    int64_t unlock_height{0};
+    CAmount amount{0};
+};
 
 using WalletOrderForm = std::vector<std::pair<std::string, std::string>>;
 using WalletValueMap = std::map<std::string, std::string>;
@@ -76,6 +100,15 @@ public:
 
     //! Get wallet name.
     virtual std::string getWalletName() = 0;
+
+    //! Get and update the wallet's automatic staking policy.
+    virtual bool isStakingEnabled() = 0;
+    virtual CAmount getStakingReserveBalance() = 0;
+    virtual bool setStakingPolicy(bool enabled, CAmount reserve) = 0;
+    virtual uint32_t getStakeUnbondingBlocks() = 0;
+    virtual std::vector<WalletStakeBond> getStakeBonds() = 0;
+    virtual bool unbondStake(const uint256& txid, uint32_t vout,
+                             WalletUnbond& result, std::string& error) = 0;
 
     // Get key from pool.
     virtual bool getKeyFromPool(bool internal, CPubKey& pub_key) = 0;
@@ -142,6 +175,9 @@ public:
         int& change_pos,
         CAmount& fee,
         std::string& fail_reason) = 0;
+
+    virtual std::unique_ptr<PendingWalletTx> createLegacyPQMigration(WalletPQMigration& migration,
+                                                                   std::string& error) = 0;
 
     //! Return whether transaction can be abandoned.
     virtual bool transactionCanBeAbandoned(const uint256& txid) = 0;
@@ -269,6 +305,12 @@ public:
     //! Register handler for watchonly changed messages.
     using WatchOnlyChangedFn = std::function<void(bool have_watch_only)>;
     virtual std::unique_ptr<Handler> handleWatchOnlyChanged(WatchOnlyChangedFn fn) = 0;
+
+    //! Persist a new, network-gated PQ receiving key and address-book entry.
+    virtual bool createPQReceiveAddress(const std::string& label, std::string& address, std::string& error) = 0;
+
+    //! Get committed legacy-to-PQ transfers without copying unrelated transactions.
+    virtual std::vector<WalletTx> getLegacyPQMigrationTxs() = 0;
 };
 
 //! Tracking object returned by CreateTransaction and passed to CommitTransaction.
@@ -308,8 +350,14 @@ struct WalletAddress
 struct WalletBalances
 {
     CAmount balance = 0;
+    CAmount spendable_balance = 0;
     CAmount unconfirmed_balance = 0;
     CAmount immature_balance = 0;
+    CAmount bonded_balance = 0;
+    CAmount unbonding_balance = 0;
+    CAmount legacy_balance = 0;
+    CAmount pq_balance = 0;
+    bool pq_enabled = false;
     bool have_watch_only = false;
     CAmount watch_only_balance = 0;
     CAmount unconfirmed_watch_only_balance = 0;
@@ -317,8 +365,12 @@ struct WalletBalances
 
     bool balanceChanged(const WalletBalances& prev) const
     {
-        return balance != prev.balance || unconfirmed_balance != prev.unconfirmed_balance ||
-               immature_balance != prev.immature_balance || watch_only_balance != prev.watch_only_balance ||
+        return balance != prev.balance || spendable_balance != prev.spendable_balance ||
+               unconfirmed_balance != prev.unconfirmed_balance || immature_balance != prev.immature_balance ||
+               bonded_balance != prev.bonded_balance || unbonding_balance != prev.unbonding_balance ||
+               legacy_balance != prev.legacy_balance || pq_balance != prev.pq_balance ||
+               pq_enabled != prev.pq_enabled ||
+               watch_only_balance != prev.watch_only_balance ||
                unconfirmed_watch_only_balance != prev.unconfirmed_watch_only_balance ||
                immature_watch_only_balance != prev.immature_watch_only_balance;
     }

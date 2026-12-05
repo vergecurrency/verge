@@ -16,6 +16,7 @@
 #include <qt/intro.h>
 #include <qt/paymentrequestplus.h>
 #include <qt/guiutil.h>
+#include <qt/wallettheme.h>
 
 #include <clientversion.h>
 #include <init.h>
@@ -26,6 +27,7 @@
 
 #include <QCloseEvent>
 #include <QDialog>
+#include <QFile>
 #include <QLabel>
 #include <QMainWindow>
 #include <QRegularExpression>
@@ -43,7 +45,7 @@ HelpMessageDialog::HelpMessageDialog(interfaces::Node& node, QWidget *parent, bo
     GUIUtil::EnableThemedDialogChrome(this);
     ui->aboutMessage->setObjectName("HelpAboutMessage");
 
-    QString version = tr(PACKAGE_NAME) + " " + tr("version") + " " + QString::fromStdString(FormatFullVersion());
+    QString version = WalletTheme::name() + " " + QString::fromStdString(FormatFullVersion());
     /* On x86 add a bit specifier to the version so that users can distinguish between
      * 32 and 64 bit builds. On other architectures, 32/64 bit may be more ambiguous.
      */
@@ -55,10 +57,15 @@ HelpMessageDialog::HelpMessageDialog(interfaces::Node& node, QWidget *parent, bo
 
     if (about)
     {
-        setWindowTitle(tr("About %1").arg(tr(PACKAGE_NAME)));
+        setWindowTitle(tr("About %1").arg(WalletTheme::name()));
 
         /// HTML-format the license message from the core
         QString licenseInfo = QString::fromStdString(LicenseInfo());
+        for (const QString& path : {QStringLiteral(":/licenses/bc-ur"), QStringLiteral(":/licenses/bc-ur-notice"),
+                                    QStringLiteral(":/licenses/cgif")}) {
+            QFile license(path);
+            if (license.open(QIODevice::ReadOnly)) licenseInfo += QStringLiteral("\n\n") + QString::fromUtf8(license.readAll());
+        }
         QString licenseInfoHTML = licenseInfo;
         // Make URLs clickable
         const QRegularExpression uri("<(.*?)>");
@@ -67,7 +74,6 @@ HelpMessageDialog::HelpMessageDialog(interfaces::Node& node, QWidget *parent, bo
         licenseInfoHTML.replace("\n", "<br>");
 
         ui->aboutMessage->setTextFormat(Qt::RichText);
-        ui->aboutMessage->setStyleSheet("QLabel#HelpAboutMessage { color: #d7dbe5; } QLabel#HelpAboutMessage a { color: #9bc2ff; }");
         ui->scrollArea->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
         text = version + "\n" + licenseInfo;
         ui->aboutMessage->setText(version + "<br><br>" + licenseInfoHTML);
@@ -160,7 +166,7 @@ QDialog(parent, f)
     setModal(false);
 
     QLabel* msgLabel = new QLabel(
-        tr("%1 is shutting down...").arg(tr("Verge Core")) + "<br /><br />" +
+        tr("%1 is shutting down...").arg(WalletTheme::name()) + "<br /><br />" +
         tr("Do not shut down the computer until this window disappears."));
     msgLabel->setObjectName("ShutdownMessage");
     msgLabel->setWordWrap(true);

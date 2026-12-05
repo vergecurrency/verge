@@ -4,8 +4,10 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <chainparams.h>
-#include <validation.h>
+#include <chainparamsbase.h>
 #include <net.h>
+#include <pow.h>
+#include <validation.h>
 
 #include <test/setup_common.h>
 
@@ -13,6 +15,17 @@
 #include <boost/test/unit_test.hpp>
 
 BOOST_FIXTURE_TEST_SUITE(main_tests, TestingSetup)
+
+BOOST_AUTO_TEST_CASE(network_specific_rpc_ports)
+{
+    const auto mainParams = CreateBaseChainParams(CBaseChainParams::MAIN);
+    const auto testParams = CreateBaseChainParams(CBaseChainParams::TESTNET);
+    const auto regtestParams = CreateBaseChainParams(CBaseChainParams::REGTEST);
+
+    BOOST_CHECK_EQUAL(mainParams->RPCPort(), 20102);
+    BOOST_CHECK_EQUAL(testParams->RPCPort(), 20104);
+    BOOST_CHECK_EQUAL(regtestParams->RPCPort(), 18334);
+}
 
 static void TestBlockSubsidyHalvings(const Consensus::Params& consensusParams)
 {
@@ -97,6 +110,59 @@ BOOST_AUTO_TEST_CASE(subsidy_limit_test)
     BOOST_CHECK_MESSAGE(MoneyRange(nSum), "Subsidy is exceeding the total supply");
 }
 
+BOOST_AUTO_TEST_CASE(pos_consensus_parameters)
+{
+    const auto mainParams = CreateChainParams(CBaseChainParams::MAIN);
+    const auto testParams = CreateChainParams(CBaseChainParams::TESTNET);
+    const auto regtestParams = CreateChainParams(CBaseChainParams::REGTEST);
+
+    BOOST_CHECK_EQUAL(mainParams->GetConsensus().nPoSNetworkId, 1U);
+    BOOST_CHECK_EQUAL(testParams->GetConsensus().nPoSNetworkId, 2U);
+    BOOST_CHECK_EQUAL(regtestParams->GetConsensus().nPoSNetworkId, 3U);
+    BOOST_CHECK_EQUAL(mainParams->GetConsensus().nPoSActivationHeight, 9780000);
+    BOOST_CHECK_EQUAL(testParams->GetConsensus().nPoSActivationHeight, 5000);
+    BOOST_CHECK_EQUAL(regtestParams->GetConsensus().nPoSActivationHeight, std::numeric_limits<int>::max());
+    BOOST_CHECK_EQUAL(testParams->MessageStart()[0], 0xb5);
+    BOOST_CHECK_EQUAL(testParams->MessageStart()[1], 0x7a);
+    BOOST_CHECK_EQUAL(testParams->MessageStart()[2], 0x5a);
+    BOOST_CHECK_EQUAL(testParams->MessageStart()[3], 0x6e);
+    BOOST_CHECK_EQUAL(testParams->GenesisBlock().GetHash(),
+                      uint256S("000005e0bb94e3a30a565d1a14ad95a189d47ca45c5bbbe48ee7a32eab8cb980"));
+    BOOST_CHECK_EQUAL(testParams->GenesisBlock().hashMerkleRoot,
+                      uint256S("2ebf7632df1eac8f32e205e6628a0508181f191c0a1ec0c57277c7bfee9e9765"));
+    BOOST_CHECK_EQUAL(testParams->GenesisBlock().nTime, 1792251000U);
+    BOOST_CHECK_EQUAL(testParams->GenesisBlock().nNonce, 4607376U);
+    BOOST_CHECK_EQUAL(testParams->GenesisBlock().nBits, 0x1e0fffffU);
+    BOOST_CHECK(CheckProofOfWork(testParams->GenesisBlock().GetPoWHash(ALGO_SCRYPT),
+                                 testParams->GenesisBlock().nBits,
+                                 testParams->GetConsensus()));
+    BOOST_CHECK(testParams->GetConsensus().nMinimumChainWork.IsNull());
+    BOOST_CHECK(testParams->GetConsensus().defaultAssumeValid.IsNull());
+    BOOST_CHECK_EQUAL(testParams->TxData().nTime, 0);
+    BOOST_CHECK_EQUAL(testParams->TxData().nTxCount, 0);
+    BOOST_CHECK_EQUAL(testParams->TxData().dTxRate, 0.0);
+
+    const Consensus::Params& pos = mainParams->GetConsensus();
+    BOOST_CHECK_EQUAL(pos.nPoSMinStake, 1000 * COIN);
+    BOOST_CHECK_EQUAL(pos.nPoSBondRulesHeight, 9759120);
+    BOOST_CHECK_EQUAL(pos.nPoSStakeMaturity, 720U);
+    BOOST_CHECK_EQUAL(pos.nPoSSlotSeconds, 30U);
+    BOOST_CHECK_EQUAL(pos.nPoSEpochSlots, 120U);
+    BOOST_CHECK_EQUAL(pos.nPoSSnapshotDelayEpochs, 2U);
+    BOOST_CHECK_EQUAL(pos.nPoSUnbondingBlocks, 20160U);
+    BOOST_CHECK(pos.nPoSBondRulesHeight +
+                    static_cast<int>(pos.nPoSStakeMaturity) <=
+                pos.nPoSActivationHeight);
+    BOOST_CHECK_EQUAL(pos.nPoSActivationHeight -
+                          static_cast<int>(pos.nPoSStakeMaturity) -
+                          pos.nPoSBondRulesHeight,
+                      20160);
+    BOOST_CHECK(!pos.IsPoSActive(9779999));
+    BOOST_CHECK(pos.IsPoSActive(9780000));
+    const Consensus::Params& test_pos = testParams->GetConsensus();
+    BOOST_CHECK(!test_pos.IsPoSActive(4999));
+    BOOST_CHECK(test_pos.IsPoSActive(5000));
+}
 static bool ReturnFalse() { return false; }
 static bool ReturnTrue() { return true; }
 

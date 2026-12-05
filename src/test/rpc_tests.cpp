@@ -338,4 +338,34 @@ BOOST_AUTO_TEST_CASE(rpc_convert_values_generatetoaddress)
     BOOST_CHECK_EQUAL(result[2].get_int(), 9);
 }
 
+BOOST_AUTO_TEST_CASE(rpc_convert_values_setstaking)
+{
+    UniValue result = RPCConvertValues("setstaking", {"true"});
+    BOOST_REQUIRE_EQUAL(result.size(), 1U);
+    BOOST_CHECK(result[0].isBool());
+    BOOST_CHECK(result[0].get_bool());
+
+    result = RPCConvertValues("setstaking", {"true", "10000"});
+    BOOST_REQUIRE_EQUAL(result.size(), 2U);
+    BOOST_CHECK(result[1].isNum());
+
+    result = RPCConvertNamedValues("setstaking", {"enabled=false", "reserve=2500"});
+    BOOST_REQUIRE(result.exists("enabled"));
+    BOOST_CHECK(result["enabled"].isBool());
+    BOOST_CHECK(!result["enabled"].get_bool());
+    BOOST_REQUIRE(result.exists("reserve"));
+    BOOST_CHECK(result["reserve"].isNum());
+}
+
+BOOST_AUTO_TEST_CASE(rpc_convert_values_getbondinfo)
+{
+    const std::string txid(64, '1');
+    UniValue result = RPCConvertValues("getbondinfo", {txid, "2"});
+    BOOST_REQUIRE_EQUAL(result.size(), 2U);
+    BOOST_CHECK(result[0].isStr());
+    BOOST_CHECK_EQUAL(result[0].get_str(), txid);
+    BOOST_CHECK(result[1].isNum());
+    BOOST_CHECK_EQUAL(result[1].get_int(), 2);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

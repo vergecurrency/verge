@@ -9,15 +9,21 @@
 #include <init.h>
 #include <net.h>
 #include <scheduler.h>
+#include <shutdown.h>
 #include <smsg/rpcsmessage.h>
 #include <smsg/smessage.h>
+#include <threadinterrupt.h>
 #include <util/system.h>
 #include <util/moneystr.h>
 #include <validation.h>
 #include <walletinitinterface.h>
 #include <wallet/rpcwallet.h>
+#include <wallet/staker.h>
 #include <wallet/wallet.h>
 #include <wallet/walletutil.h>
+
+#include <chrono>
+#include <thread>
 
 class WalletInit : public WalletInitInterface {
 public:
@@ -42,6 +48,8 @@ public:
     //! Complete startup of wallets.
     void Start(CScheduler& scheduler) const override;
 
+    void StopStaking() const override;
+
     //! Flush all wallets in preparation for shutdown.
     void Flush() const override;
 
@@ -50,13 +58,17 @@ public:
 
     //! Close all wallets.
     void Close() const override;
+
+private:
+    mutable CThreadInterrupt m_staking_interrupt;
+    mutable std::thread m_staking_thread;
 };
 
 const WalletInitInterface& g_wallet_init_interface = WalletInit();
 
 void WalletInit::AddWalletOptions() const
 {
-    gArgs.AddArg("-addresstype", strprintf("What type of addresses to use (\"legacy\", default: \"%s\")", FormatOutputType(DEFAULT_ADDRESS_TYPE)), false, OptionsCategory::WALLET);
+    gArgs.AddArg("-addresstype", "Override receiving addresses with \"legacy\". New wallets created with PQ rules active otherwise default to PQ; existing wallets retain their default.", false, OptionsCategory::WALLET);
     gArgs.AddArg("-changetype", "What type of change to use (\"legacy\"). Default is same as -addresstype", false, OptionsCategory::WALLET);
     gArgs.AddArg("-disablewallet", "Do not load the wallet and disable wallet RPC calls", false, OptionsCategory::WALLET);
     gArgs.AddArg("-discardfee=<amt>", strprintf("The fee rate (in %s/kB) that indicates your tolerance for discarding change by adding it to the fee (default: %s). "
@@ -71,6 +83,8 @@ void WalletInit::AddWalletOptions() const
                                                             CURRENCY_UNIT, FormatMoney(CFeeRate{DEFAULT_PAY_TX_FEE}.GetFeePerK())), false, OptionsCategory::WALLET);
     gArgs.AddArg("-rescan", "Rescan the block chain for missing wallet transactions on startup", false, OptionsCategory::WALLET);
     gArgs.AddArg("-salvagewallet", "Attempt to recover private keys from a corrupt wallet on startup", false, OptionsCategory::WALLET);
+    gArgs.AddArg("-staking", "Enable automatic proof-of-stake production and bonding", false, OptionsCategory::WALLET);
+    gArgs.AddArg("-stakingreservebalance=<amt>", strprintf("Keep this amount of %s liquid when automatically bonding (default: 0)", CURRENCY_UNIT), false, OptionsCategory::WALLET);
     gArgs.AddArg("-spendzeroconfchange", strprintf("Spend unconfirmed change when sending transactions (default: %u)", DEFAULT_SPEND_ZEROCONF_CHANGE), false, OptionsCategory::WALLET);
     gArgs.AddArg("-txconfirmtarget=<n>", strprintf("If paytxfee is not set, include enough fee so transactions begin confirmation on average within n blocks (default: %u)", DEFAULT_TX_CONFIRM_TARGET), false, OptionsCategory::WALLET);
     gArgs.AddArg("-upgradewallet", "Upgrade wallet to latest format on startup", false, OptionsCategory::WALLET);
@@ -157,6 +171,15 @@ bool WalletInit::ParameterInteraction() const
     if (::minRelayTxFee.GetFeePerK() > HIGH_TX_FEE_PER_KB)
         InitWarning(AmountHighWarn("-minrelaytxfee") + " " +
                     _("The wallet will avoid paying less than the minimum relay fee."));
+
+    if (gArgs.IsArgSet("-stakingreservebalance")) {
+        CAmount reserve = 0;
+        if (!ParseMoney(gArgs.GetArg("-stakingreservebalance", ""), reserve) ||
+            !MoneyRange(reserve)) {
+            return InitError(AmountErrMsg("stakingreservebalance",
+                                          gArgs.GetArg("-stakingreservebalance", "")));
+        }
+    }
 
     if (gArgs.IsArgSet("-maxtxfee"))
     {
@@ -257,6 +280,17 @@ void WalletInit::Start(CScheduler& scheduler) const
 {
     uiInterface.InitMessage(_("Reaccepting wallet transactions..."));
     for (const std::shared_ptr<CWallet>& pwallet : GetWallets()) {
+        {
+            LOCK(pwallet->cs_wallet);
+            if (gArgs.IsArgSet("-stakingreservebalance")) {
+                CAmount reserve = 0;
+                ParseMoney(gArgs.GetArg("-stakingreservebalance", ""), reserve);
+                pwallet->SetStakingReserveBalance(reserve);
+            }
+            if (gArgs.IsArgSet("-staking")) {
+                pwallet->SetStakingEnabled(gArgs.GetBoolArg("-staking", false));
+            }
+        }
         pwallet->postInitProcess();
     }
 
@@ -272,6 +306,26 @@ void WalletInit::Start(CScheduler& scheduler) const
     // Run a thread to flush wallet periodically
     uiInterface.InitMessage(_("Starting wallet database maintenance..."));
     scheduler.scheduleEvery(MaybeCompactWalletDB, 500);
+    if (!wallets.empty() && !m_staking_thread.joinable()) {
+        m_staking_interrupt.reset();
+        m_staking_thread = std::thread([this] {
+            TraceThread("staking", [this] {
+                // Block activation may wait for validation callbacks on the
+                // scheduler, so staking must run on a separate thread.
+                while (!m_staking_interrupt && !ShutdownRequested()) {
+                    StakeWallets();
+                    if (!m_staking_interrupt.sleep_for(
+                            std::chrono::milliseconds{1000})) break;
+                }
+            });
+        });
+    }
+}
+
+void WalletInit::StopStaking() const
+{
+    m_staking_interrupt();
+    if (m_staking_thread.joinable()) m_staking_thread.join();
 }
 
 void WalletInit::Flush() const

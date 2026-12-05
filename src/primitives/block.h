@@ -7,6 +7,7 @@
 #ifndef VERGE_PRIMITIVES_BLOCK_H
 #define VERGE_PRIMITIVES_BLOCK_H
 
+#include <pos/block.h>
 #include <primitives/transaction.h>
 #include <script/standard.h>
 #include <key.h>
@@ -99,6 +100,9 @@ public:
     uint32_t nBits;
     uint32_t nNonce;
 
+    // Commits the complete signed PoS extension into the PoS block ID.
+    uint256 hashPoSData;
+
     uint256 hash;
 
     CBlockHeader()
@@ -117,8 +121,15 @@ public:
         READWRITE(nTime);
         READWRITE(nBits);
         READWRITE(nNonce);
+        if (pos::IsPoSVersion(nVersion)) {
+            READWRITE(hashPoSData);
+        } else if (ser_action.ForRead()) {
+            hashPoSData.SetNull();
+        }
         if(ser_action.ForRead()){
-            this->hash = GetPoWHash(ALGO_SCRYPT);
+            this->hash.SetNull();
+            this->hash = pos::IsPoSVersion(nVersion)
+                ? GetSerializedHash() : GetPoWHash(ALGO_SCRYPT);
         }
     }
 
@@ -131,11 +142,12 @@ public:
         nTime = 0;
         nBits = 0;
         nNonce = 0;
+        hashPoSData.SetNull();
     }
 
     bool IsNull() const
     {
-        return (nBits == 0);
+        return (nVersion == 0);
     }
 
     uint256 GetHash() const;
@@ -183,6 +195,9 @@ public:
     // ppcoin: block signature - signed by one of the coin base txout[N]'s owner
     std::vector<unsigned char> vchBlockSig;
 
+    // Present only when the dedicated PoS version bit is set.
+    pos::BlockExtension posExtension;
+
     // memory only
     mutable bool fChecked;
 
@@ -203,13 +218,21 @@ public:
     inline void SerializationOp(Stream& s, Operation ser_action) {
         READWRITE(*(CBlockHeader*)this);
         READWRITE(vtx);
-        if (!(s.GetType() & (SER_GETHASH|SER_BLOCKHEADERONLY)))
-        {
+        const bool header_only =
+            (s.GetVersion() & SER_BLOCKHEADERONLY) != 0;
+        if (!(s.GetType() & SER_GETHASH) &&
+            (!header_only || !ser_action.ForRead())) {
             READWRITE(vchBlockSig);
+            if (!header_only && pos::IsPoSVersion(nVersion)) {
+                READWRITE(posExtension);
+            } else if (ser_action.ForRead()) {
+                const_cast<CBlock*>(this)->posExtension = pos::BlockExtension();
+            }
         }
         else if (ser_action.ForRead())
         {
             const_cast<CBlock*>(this)->vchBlockSig.clear();
+            const_cast<CBlock*>(this)->posExtension = pos::BlockExtension();
         }
     }
 
@@ -218,6 +241,7 @@ public:
         CBlockHeader::SetNull();
         vtx.clear();
         vchBlockSig.clear();
+        posExtension = pos::BlockExtension();
         fChecked = false;
     }
 
@@ -230,6 +254,7 @@ public:
         block.nTime          = nTime;
         block.nBits          = nBits;
         block.nNonce         = nNonce;
+        block.hashPoSData    = hashPoSData;
         return block;
     }
 

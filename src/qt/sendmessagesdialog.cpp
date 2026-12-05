@@ -12,6 +12,7 @@
 #include <qt/sendmessagesentry.h>
 #include <qt/vergeunits.h>
 #include <qt/walletmodel.h>
+#include <qt/wallettheme.h>
 #include <smsg/smessage.h>
 
 #include <QApplication>
@@ -57,82 +58,27 @@ SendMessagesDialog::SendMessagesDialog(Mode mode, Type type, QWidget* parent) : 
                                                                                 paidFeeLabel(nullptr)
 {
     ui->setupUi(this);
+    ui->verticalLayout->setContentsMargins(24, 24, 24, 24);
+    ui->verticalLayout->setSpacing(18);
+    ui->verticalLayout->insertWidget(0, WalletTheme::pageTitle(tr("New message"), this));
+    ui->sendButton->setProperty("primary", true);
+    ui->sendButton->setIcon(WalletTheme::icon("arrow-up-right", true));
+    ui->addButton->setIcon(WalletTheme::icon("plus"));
+    ui->clearButton->setIcon(WalletTheme::icon("x"));
     setObjectName(QStringLiteral("SendMessagesDialog"));
     setAttribute(Qt::WA_StyledBackground, true);
-    setStyleSheet(QStringLiteral(
-        "#SendMessagesDialog {"
-        " background-color: #14051f;"
-        " color: #f3e9ff;"
-        "}"
-        "QFrame#frameAddressFrom {"
-        " background-color: #1c082b;"
-        " border: 1px solid #7d2cff;"
-        " border-radius: 6px;"
-        "}"
-        "QScrollArea {"
-        " background-color: #14051f;"
-        " border: 1px solid #54207f;"
-        " border-radius: 6px;"
-        "}"
-        "QScrollArea > QWidget > QWidget {"
-        " background-color: #14051f;"
-        "}"
-        "QLabel {"
-        " color: #f3e9ff;"
-        " background: transparent;"
-        "}"
-        "QComboBox, QPushButton, QToolButton {"
-        " background-color: #2a0b44;"
-        " color: #f3e9ff;"
-        " border: 1px solid #8c39ff;"
-        " border-radius: 5px;"
-        " padding: 5px 8px;"
-        "}"
-        "QComboBox::drop-down {"
-        " border: 0px;"
-        "}"
-        "QComboBox QAbstractItemView {"
-        " background-color: #1a0829;"
-        " color: #f3e9ff;"
-        " selection-background-color: #7d2cff;"
-        " selection-color: #ffffff;"
-        " border: 1px solid #8c39ff;"
-        "}"
-        "QPushButton:hover, QToolButton:hover, QComboBox:hover {"
-        " background-color: #3a1260;"
-        " border-color: #b06cff;"
-        "}"
-        "QPushButton:pressed, QToolButton:pressed {"
-        " background-color: #4b1780;"
-        "}"
-        "QPushButton#sendButton {"
-        " background-color: #7d2cff;"
-        " border-color: #c08dff;"
-        " font-weight: 600;"
-        "}"
-        "QPushButton#sendButton:hover {"
-        " background-color: #9247ff;"
-        "}"
-        "QPushButton#closeButton, QPushButton#clearButton {"
-        " background-color: #220934;"
-        "}"
-    ));
     ui->frameAddressFrom->setAttribute(Qt::WA_StyledBackground, true);
     ui->scrollArea->setAttribute(Qt::WA_StyledBackground, true);
     ui->scrollAreaWidgetContents->setAttribute(Qt::WA_StyledBackground, true);
-    resize(width(), 460);
+    resize(800, 640);
     ui->addressFrom->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    ui->addressFrom->setMinimumWidth(420);
+    ui->addressFrom->setMinimumWidth(220);
     ui->addressFrom->setInsertPolicy(QComboBox::NoInsert);
     ui->addressFrom->setView(new QListView(ui->addressFrom));
     ui->addressFrom->view()->setTextElideMode(Qt::ElideMiddle);
-    ui->addressFrom->setStyleSheet(ui->addressFrom->styleSheet() + QStringLiteral("QComboBox { padding-left: 8px; text-align: left; }"));
     if (ui->scrollArea->viewport()) {
         ui->scrollArea->viewport()->setAttribute(Qt::WA_StyledBackground, true);
-        ui->scrollArea->viewport()->setStyleSheet(QStringLiteral("background-color: #14051f;"));
     }
-    ui->scrollArea->setStyleSheet(QStringLiteral("background-color: #14051f; border: 1px solid #54207f; border-radius: 6px;"));
-    ui->scrollAreaWidgetContents->setStyleSheet(QStringLiteral("background-color: #14051f;"));
     retentionDaysSpinBox = new QSpinBox(this);
     retentionDaysSpinBox->setRange(1, 31);
     retentionDaysSpinBox->setValue(31);
@@ -161,6 +107,7 @@ SendMessagesDialog::SendMessagesDialog(Mode mode, Type type, QWidget* parent) : 
         ui->frameAddressFrom->hide();
     if (type == SendMessagesDialog::Page)
         ui->closeButton->hide();
+    WalletTheme::polish(this);
 }
 void SendMessagesDialog::setModel(MessageModel* model)
 {
@@ -222,6 +169,7 @@ void SendMessagesDialog::on_sendButton_clicked()
 {
     QList<SendMessagesRecipient> recipients;
     bool valid = true;
+    QString validationError;
     if (!model)
         return;
     if (mode == SendMessagesDialog::Encrypted
@@ -238,13 +186,15 @@ void SendMessagesDialog::on_sendButton_clicked()
         if (entry) {
             if (entry->validate())
                 recipients.append(entry->getValue());
-            else
+            else {
                 valid = false;
+                if (validationError.isEmpty()) validationError = entry->validationError();
+            }
         }
     }
     if (!valid || recipients.isEmpty()) {
         QMessageBox::warning(this, tr("Send Secure Message"),
-            tr("A recipient address, an encrypted message, and a known recipient chatkey are required. Shared chatkeys must use the address-chatkey format."),
+            validationError.isEmpty() ? tr("A recipient PQ chatkey and a message are required.") : validationError,
             QMessageBox::Ok, QMessageBox::Ok);
         return;
     }

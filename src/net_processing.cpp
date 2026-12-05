@@ -20,6 +20,8 @@
 #include <netbase.h>
 #include <policy/fees.h>
 #include <policy/policy.h>
+#include <pos/validation.h>
+#include <pos/votepool.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <random.h>
@@ -72,6 +74,16 @@ static std::vector<std::pair<uint256, CTransactionRef>> vExtraTxnForCompact GUAR
 static const uint64_t RANDOMIZER_ID_ADDRESS_RELAY = 0x3cac0035b5866b90ULL; // SHA256("main address relay")[0:8]
 static const int64_t MAX_ADDR_PROCESSING_TOKENS = 5000;
 static const int64_t ADDR_PROCESSING_TOKENS_PER_SECOND = 100;
+static const int64_t MAX_POS_VOTE_PROCESSING_TOKENS = 256;
+static const int64_t POS_VOTE_PROCESSING_TOKENS_PER_MINUTE = 64;
+static const int64_t POS_HEADER_BLOCK_TIMEOUT = 60;
+static const int64_t POS_FUTURE_HEADER_TIMEOUT = 60;
+static constexpr size_t MAX_POS_PREFETCH_BLOCKS = 8;
+static constexpr size_t MAX_POS_PREFETCH_BYTES = 2 * 1024 * 1024;
+static constexpr int64_t POS_PREFETCH_TIMEOUT = 60;
+static const int64_t EMPTY_HEADERS_RETRY_INTERVAL = 60 * 1000000;
+static const int64_t MAX_POS_EVIDENCE_PROCESSING_TOKENS = 32;
+static const int64_t POS_EVIDENCE_PROCESSING_TOKENS_PER_MINUTE = 8;
 
 /// Age after which a stale block will no longer be served if requested as
 /// protection against fingerprinting. Set to one month, denominated in seconds.
@@ -94,6 +106,11 @@ namespace {
      * punished if the block is invalid.
      */
     std::map<uint256, std::pair<NodeId, bool>> mapBlockSource;
+
+    // Only one untrusted full-block batch may be outstanding across all peers.
+    NodeId g_pos_prefetch_peer = -1;
+    uint256 g_pos_prefetch_anchor;
+    int64_t g_pos_prefetch_time = 0;
 
     /**
      * Filter for transactions that were recently rejected by
@@ -190,6 +207,8 @@ struct CNodeState {
     bool fSyncStarted;
     //! When to potentially disconnect peer for stalling headers download
     int64_t nHeadersSyncTimeout;
+    //! Earliest retry after this peer supplied no headers during IBD.
+    int64_t nHeadersSyncRetryTime;
     //! Since when we're stalling block download progress (in microseconds), or 0.
     int64_t nStallingSince;
     std::list<QueuedBlock> vBlocksInFlight;
@@ -251,6 +270,20 @@ struct CNodeState {
     //! Token bucket for inbound addr processing.
     int64_t m_addr_process_tokens;
     int64_t m_addr_process_time;
+    int64_t m_pos_vote_process_tokens;
+    int64_t m_pos_vote_process_time;
+    int64_t m_pos_evidence_process_tokens;
+    int64_t m_pos_evidence_process_time;
+    uint256 m_pending_pos_block;
+    int64_t m_pending_pos_block_time;
+    CBlockHeader m_deferred_pos_header;
+    int64_t m_deferred_pos_header_time;
+    uint256 m_last_pos_header_request;
+    bool m_pos_prefetch_disabled{false};
+    PoSBlockValidationBudget m_pos_block_budget;
+    int64_t m_pos_block_retry{0};
+    int64_t m_pos_prefetch_serve_time{0};
+    int64_t m_pos_prefetch_serve_tokens{32};
 
     CNodeState(CAddress addrIn, std::string addrNameIn) : address(addrIn), name(addrNameIn) {
         fCurrentlyConnected = false;
@@ -263,6 +296,7 @@ struct CNodeState {
         nUnconnectingHeaders = 0;
         fSyncStarted = false;
         nHeadersSyncTimeout = 0;
+        nHeadersSyncRetryTime = 0;
         nStallingSince = 0;
         nDownloadingSince = 0;
         nBlocksInFlight = 0;
@@ -278,6 +312,14 @@ struct CNodeState {
         m_last_block_announcement = 0;
         m_addr_process_tokens = MAX_ADDR_PROCESSING_TOKENS;
         m_addr_process_time = GetTime();
+        m_pos_vote_process_tokens = MAX_POS_VOTE_PROCESSING_TOKENS;
+        m_pos_vote_process_time = GetTime();
+        m_pos_evidence_process_tokens = MAX_POS_EVIDENCE_PROCESSING_TOKENS;
+        m_pos_evidence_process_time = GetTime();
+        m_pending_pos_block.SetNull();
+        m_pending_pos_block_time = 0;
+        m_deferred_pos_header_time = 0;
+        m_last_pos_header_request.SetNull();
     }
 };
 
@@ -290,6 +332,51 @@ CNodeState *State(NodeId pnode) {
     if (it == mapNodeState.end())
         return nullptr;
     return &it->second;
+}
+
+static void ClearPoSPrefetch() EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    g_pos_prefetch_peer = -1;
+    g_pos_prefetch_anchor.SetNull();
+    g_pos_prefetch_time = 0;
+}
+
+static bool RequestPoSPrefetch(CNode* peer, CConnman* connman,
+                               const CBlockIndex* anchor)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    CNodeState* state = State(peer->GetId());
+    if (state == nullptr || state->m_pos_prefetch_disabled ||
+        !(peer->nServices & NODE_POS_SYNC) || fImporting || fReindex ||
+        anchor == nullptr || anchor != chainActive.Tip() ||
+        !Params().GetConsensus().IsPoSActive(anchor->nHeight + 1) ||
+        (pos::IsPoSVersion(anchor->nVersion)
+            ? !(anchor->nStatus & BLOCK_VALID_POS)
+            : !anchor->IsValid(BLOCK_VALID_SCRIPTS))) {
+        return false;
+    }
+    if (g_pos_prefetch_peer != -1) {
+        return g_pos_prefetch_peer == peer->GetId();
+    }
+    g_pos_prefetch_peer = peer->GetId();
+    g_pos_prefetch_anchor = anchor->GetBlockHash();
+    g_pos_prefetch_time = GetTime();
+    LogPrint(BCLog::NET, "requesting PoS batch after %s peer=%d\n",
+             g_pos_prefetch_anchor.ToString(), peer->GetId());
+    connman->PushMessage(peer, CNetMsgMaker(peer->GetSendVersion()).Make(
+        NetMsgType::GETPOSBLOCKS, g_pos_prefetch_anchor));
+    return true;
+}
+
+static void FallbackPoSPrefetch(CNode* peer, CConnman* connman)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    if (g_pos_prefetch_peer == peer->GetId()) ClearPoSPrefetch();
+    CNodeState* state = State(peer->GetId());
+    if (state == nullptr) return;
+    state->m_pos_prefetch_disabled = true;
+    connman->PushMessage(peer, CNetMsgMaker(peer->GetSendVersion()).Make(
+        NetMsgType::GETHEADERS, chainActive.GetLocator(), uint256()));
 }
 
 static void UpdatePreferredDownload(CNode* node, CNodeState* state)
@@ -607,6 +694,8 @@ void PeerLogicValidation::FinalizeNode(NodeId nodeid, bool& fUpdateConnectionTim
     LOCK(cs_main);
     CNodeState *state = State(nodeid);
     assert(state != nullptr);
+    if (g_pos_prefetch_peer == nodeid) ClearPoSPrefetch();
+    EndPoSDownload(nodeid);
 
     if (state->fSyncStarted)
         nSyncStarted--;
@@ -824,9 +913,13 @@ static bool BlockRequestAllowed(const CBlockIndex* pindex, const Consensus::Para
 {
     AssertLockHeld(cs_main);
     if (chainActive.Contains(pindex)) return true;
-    return pindex->IsValid(BLOCK_VALID_SCRIPTS) && (pindexBestHeader != nullptr) &&
-        (pindexBestHeader->GetBlockTime() - pindex->GetBlockTime() < STALE_RELAY_AGE_LIMIT) &&
-        (GetBlockProofEquivalentTime(*pindexBestHeader, *pindex, *pindexBestHeader, consensusParams) < STALE_RELAY_AGE_LIMIT);
+    if (!pindex->IsValid(BLOCK_VALID_SCRIPTS) || pindexBestHeader == nullptr ||
+        pindexBestHeader->GetBlockTime() - pindex->GetBlockTime() >= STALE_RELAY_AGE_LIMIT) return false;
+    // PoS has no equivalent-work clock. Authenticated recent side branches
+    // must remain retrievable so peers can evaluate the same candidate tree.
+    return pos::IsPoSVersion(pindexBestHeader->nVersion) ||
+        GetBlockProofEquivalentTime(*pindexBestHeader, *pindex, *pindexBestHeader,
+                                    consensusParams) < STALE_RELAY_AGE_LIMIT;
 }
 
 PeerLogicValidation::PeerLogicValidation(CConnman* connmanIn, CScheduler &scheduler) : connman(connmanIn), m_stale_tip_check_time(0) {
@@ -939,6 +1032,20 @@ void PeerLogicValidation::UpdatedBlockTip(const CBlockIndex *pindexNew, const CB
     connman->SetBestHeight(nNewHeight);
 
     SetServiceFlagsIBDCache(!fInitialDownload);
+    if (nNewHeight == Params().GetConsensus().nPoSActivationHeight - 1) {
+        CBlockLocator locator;
+        {
+            LOCK(cs_main);
+            locator = chainActive.GetLocator(pindexNew);
+        }
+        // Retry the transition header after every transport's parent-validation
+        // path, including compact blocks and out-of-order block downloads.
+        connman->ForEachNode([this, &locator](CNode* peer) {
+            if (peer->fDisconnect || !peer->fSuccessfullyConnected) return;
+            connman->PushMessage(peer, CNetMsgMaker(peer->GetSendVersion()).Make(
+                NetMsgType::GETHEADERS, locator, uint256()));
+        });
+    }
     if (!fInitialDownload) {
         // Find the hashes of all blocks that weren't previously in the best chain.
         std::vector<uint256> vHashes;
@@ -1040,6 +1147,12 @@ bool static AlreadyHave(const CInv& inv) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
     case MSG_BLOCK:
     case MSG_WITNESS_BLOCK:
         return LookupBlockIndex(inv.hash) != nullptr;
+    case MSG_POS_VOTE:
+        return pos::GetVotePool().Exists(inv.hash);
+    case MSG_POS_VOTE_EVIDENCE:
+        return pos::GetVoteEvidencePool().Exists(inv.hash);
+    case MSG_POS_BLOCK_EVIDENCE:
+        return pos::GetBlockEvidencePool().Exists(inv.hash);
     }
     // Don't know what it is, just say we already got one
     return true;
@@ -1052,6 +1165,94 @@ static void RelayTransaction(const CTransaction& tx, CConnman* connman)
     {
         pnode->PushInventory(inv);
     });
+}
+
+static void RecordPoSAuthorization(const CBlock& block,
+                                   const CChainParams& chainparams,
+                                   CConnman* connman)
+{
+    if (!pos::IsPoSVersion(block.nVersion)) return;
+
+    pos::BlockEquivocationEvidence detected;
+    pos::BlockAuthorizationPool& authorizations =
+        pos::GetBlockAuthorizationPool();
+    const pos::VotePoolResult result = authorizations.Add(
+        block.posExtension.authorization, &detected);
+    const uint64_t slot = block.posExtension.authorization.slot;
+    const uint64_t retention =
+        uint64_t{chainparams.GetConsensus().nPoSEpochSlots} *
+        pos::POS_STATE_RETENTION_EPOCHS;
+    authorizations.Prune(slot > retention ? slot - retention : 0);
+    if (result != pos::VotePoolResult::CONFLICT) return;
+
+    bool accepted = false;
+    {
+        LOCK(cs_main);
+        const pos::State& state = GetPoSStateView();
+        accepted = pos::CheckBlockEvidence(
+            detected, state, chainparams.GetConsensus().nPoSNetworkId,
+            slot) ==
+            pos::ValidationError::NONE;
+    }
+    if (!accepted || pos::GetBlockEvidencePool().Add(detected) !=
+                         pos::VotePoolResult::ADDED) {
+        return;
+    }
+    const CInv inv(MSG_POS_BLOCK_EVIDENCE,
+                   pos::GetBlockEvidenceId(detected));
+    connman->ForEachNode([&inv](CNode* node) { node->PushInventory(inv); });
+}
+
+static bool IsAdditionalPoSEquivocation(const CBlock& block)
+{
+    if (!pos::IsPoSVersion(block.nVersion)) return false;
+    return pos::GetBlockAuthorizationPool().IsConflicted(
+        block.posExtension.authorization.bond_outpoint,
+        block.posExtension.authorization.slot);
+}
+
+static bool ProcessBlockFromPeer(CNode* peer, const CChainParams& chainparams,
+    const std::shared_ptr<const CBlock>& block, bool force, bool* fresh)
+{
+    if (pos::IsPoSVersion(block->nVersion)) {
+        LOCK(cs_main);
+        CNodeState* state = State(peer->GetId());
+        if (state == nullptr) return false;
+        const CBlockIndex* known = LookupBlockIndex(block->GetHash());
+        if (known == nullptr || !(known->nStatus & BLOCK_VALID_POS)) {
+            int64_t cost = 1 + std::min<size_t>(255, GetPoSStateView().Bonds().size() / 4096);
+            const CBlockIndex* parent = LookupBlockIndex(block->hashPrevBlock);
+            if (parent != nullptr && parent != chainActive.Tip()) {
+                const CBlockIndex* fork = chainActive.FindFork(parent);
+                const int distance = fork == nullptr ? 256 :
+                    chainActive.Height() + parent->nHeight - 2 * fork->nHeight;
+                cost = std::min<int64_t>(256, cost + 64 + std::min(256, distance));
+            }
+            // Reserve outbound/active-tip capacity independently of inbound
+            // alternate branches, so one traffic class cannot monopolize all work.
+            static PoSBlockValidationBudget inbound_tip(1024, 512), outbound_tip(1024, 512);
+            static PoSBlockValidationBudget inbound_fork(256, 128), outbound_fork(256, 128);
+            PoSBlockValidationBudget& global = parent == chainActive.Tip()
+                ? (peer->fInbound ? inbound_tip : outbound_tip)
+                : (peer->fInbound ? inbound_fork : outbound_fork);
+            const int64_t now = GetTimeMillis();
+            if (!state->m_pos_block_budget.Consume(now, cost) || !global.Consume(now, cost)) {
+                if (fresh != nullptr) *fresh = false;
+                state->m_deferred_pos_header = block->GetBlockHeader();
+                state->m_deferred_pos_header_time = GetTime();
+                state->m_pos_block_retry = now + 1000;
+                if (state->m_pending_pos_block == block->GetHash()) {
+                    state->m_pending_pos_block.SetNull();
+                    state->m_pending_pos_block_time = 0;
+                }
+                mapBlockSource.erase(block->GetHash());
+                LogPrint(BCLog::NET, "deferring PoS block validation budget peer=%d cost=%d\n",
+                         peer->GetId(), cost);
+                return false;
+            }
+        }
+    }
+    return ProcessNewBlock(chainparams, block, force, fresh, peer->GetId());
 }
 
 static void RelayAddress(const CAddress& addr, bool fReachable, CConnman* connman)
@@ -1244,7 +1445,11 @@ void static ProcessGetData(CNode* pfrom, const CChainParams& chainparams, CConnm
     {
         LOCK(cs_main);
 
-        while (it != pfrom->vRecvGetData.end() && (it->type == MSG_TX || it->type == MSG_WITNESS_TX)) {
+        while (it != pfrom->vRecvGetData.end() &&
+               (it->type == MSG_TX || it->type == MSG_WITNESS_TX ||
+                it->type == MSG_POS_VOTE ||
+                 it->type == MSG_POS_VOTE_EVIDENCE ||
+                 it->type == MSG_POS_BLOCK_EVIDENCE)) {
             if (interruptMsgProc)
                 return;
             // Don't bother if send buffer is too full to respond anyway
@@ -1253,6 +1458,37 @@ void static ProcessGetData(CNode* pfrom, const CChainParams& chainparams, CConnm
 
             const CInv &inv = *it;
             it++;
+
+            if (inv.type == MSG_POS_VOTE) {
+                pos::CheckpointVote vote;
+                if (pos::GetVotePool().Get(inv.hash, vote)) {
+                    connman->PushMessage(pfrom, msgMaker.Make(
+                        NetMsgType::POSVOTE, vote));
+                } else {
+                    vNotFound.push_back(inv);
+                }
+                continue;
+            }
+            if (inv.type == MSG_POS_VOTE_EVIDENCE) {
+                pos::VoteEquivocationEvidence evidence;
+                if (pos::GetVoteEvidencePool().Get(inv.hash, evidence)) {
+                    connman->PushMessage(pfrom, msgMaker.Make(
+                        NetMsgType::POSVOTEEVIDENCE, evidence));
+                } else {
+                    vNotFound.push_back(inv);
+                }
+                continue;
+            }
+            if (inv.type == MSG_POS_BLOCK_EVIDENCE) {
+                pos::BlockEquivocationEvidence evidence;
+                if (pos::GetBlockEvidencePool().Get(inv.hash, evidence)) {
+                    connman->PushMessage(pfrom, msgMaker.Make(
+                        NetMsgType::POSBLOCKEVIDENCE, evidence));
+                } else {
+                    vNotFound.push_back(inv);
+                }
+                continue;
+            }
 
             // Send stream from relay memory
             bool push = false;
@@ -1331,7 +1567,162 @@ bool static ProcessHeadersMessage(CNode *pfrom, CConnman *connman, const std::ve
     size_t nCount = headers.size();
 
     if (nCount == 0) {
-        // Nothing interesting. Stop asking this peers for more headers.
+        LOCK(cs_main);
+        CNodeState* nodestate = State(pfrom->GetId());
+        if (nodestate != nullptr && g_pos_prefetch_peer != pfrom->GetId() &&
+            nodestate->m_pending_pos_block.IsNull() && nodestate->nBlocksInFlight == 0) {
+            EndPoSDownload(pfrom->GetId());
+        }
+        if (nodestate != nullptr && nodestate->fSyncStarted &&
+            IsInitialBlockDownload()) {
+            // An empty peer must not monopolize initial sync. Keep the
+            // connection, but give other peers a turn before retrying it.
+            assert(nSyncStarted > 0);
+            nodestate->fSyncStarted = false;
+            --nSyncStarted;
+            nodestate->nHeadersSyncTimeout = 0;
+            nodestate->nHeadersSyncRetryTime =
+                GetTimeMicros() + EMPTY_HEADERS_RETRY_INTERVAL;
+            LogPrint(BCLog::NET,
+                     "peer=%d returned no headers during IBD; releasing sync slot\n",
+                     pfrom->GetId());
+        }
+        return true;
+    }
+
+    const auto first_pos = std::find_if(
+        headers.begin(), headers.end(), [](const CBlockHeader& header) {
+            return pos::IsPoSVersion(header.nVersion);
+        });
+    if (first_pos != headers.end()) {
+        if (first_pos + 1 != headers.end()) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20,
+                        "multiple or non-terminal PoS headers");
+            return false;
+        }
+        if (first_pos != headers.begin()) {
+            const std::vector<CBlockHeader> pow_headers(headers.begin(), first_pos);
+            if (!ProcessHeadersMessage(pfrom, connman, pow_headers, chainparams,
+                                       punish_duplicate_invalid)) {
+                return false;
+            }
+        }
+
+        const CBlockHeader& header = *first_pos;
+        const uint256 hash = header.GetHash();
+        {
+            LOCK(cs_main);
+            CNodeState* nodestate = State(pfrom->GetId());
+            if (nodestate == nullptr) return false;
+            if (GetTimeMillis() < nodestate->m_pos_block_retry &&
+                nodestate->m_deferred_pos_header.GetHash() == hash) return true;
+            const CBlockIndex* known = LookupBlockIndex(hash);
+            if (known != nullptr) {
+                if (known->nStatus & BLOCK_FAILED_MASK) {
+                    Misbehaving(pfrom->GetId(), 100,
+                                "known-invalid PoS header");
+                    return false;
+                }
+                if (known->nStatus & BLOCK_VALID_POS) {
+                    if (nodestate->m_pending_pos_block == hash) {
+                        nodestate->m_pending_pos_block.SetNull();
+                        nodestate->m_pending_pos_block_time = 0;
+                    }
+                    UpdateBlockAvailability(pfrom->GetId(), hash);
+                    // Initial/reconnect locators deliberately start one header
+                    // back. Continue past a known PoS header, without an echo loop.
+                    if (nodestate->m_last_pos_header_request != hash) {
+                        nodestate->m_last_pos_header_request = hash;
+                        connman->PushMessage(pfrom, msgMaker.Make(
+                            NetMsgType::GETHEADERS,
+                            chainActive.GetLocator(known), uint256()));
+                    }
+                    return true;
+                }
+            }
+
+            const CBlockIndex* parent = LookupBlockIndex(header.hashPrevBlock);
+            if (parent == nullptr ||
+                (pos::IsPoSVersion(parent->nVersion) &&
+                 !(parent->nStatus & BLOCK_VALID_POS))) {
+                ++nodestate->nUnconnectingHeaders;
+                if (nodestate->nUnconnectingHeaders %
+                        MAX_UNCONNECTING_HEADERS == 0) {
+                    Misbehaving(pfrom->GetId(), 20,
+                                "unconnecting PoS header");
+                }
+                connman->PushMessage(pfrom, msgMaker.Make(
+                    NetMsgType::GETHEADERS,
+                    chainActive.GetLocator(pindexBestHeader), uint256()));
+                return true;
+            }
+            const Consensus::Params& params = chainparams.GetConsensus();
+            // The terminal PoS header can arrive with a batch of PoW headers
+            // before their block data. Request it again once the anchor connects.
+            if (!pos::IsPoSVersion(parent->nVersion) &&
+                !(parent->nStatus & BLOCK_HAVE_DATA)) {
+                UpdateBlockAvailability(pfrom->GetId(), header.hashPrevBlock);
+                nodestate->m_deferred_pos_header = header;
+                nodestate->m_deferred_pos_header_time = GetTime();
+                if (mapBlocksInFlight.count(header.hashPrevBlock) == 0 &&
+                    nodestate->nBlocksInFlight < MAX_BLOCKS_IN_TRANSIT_PER_PEER) {
+                    MarkBlockAsInFlight(pfrom->GetId(), header.hashPrevBlock, parent);
+                    connman->PushMessage(pfrom, msgMaker.Make(NetMsgType::GETDATA,
+                        std::vector<CInv>{CInv(MSG_BLOCK, header.hashPrevBlock)}));
+                }
+                return true;
+            }
+            const int height = parent->nHeight + 1;
+            const uint64_t current_slot_time = params.nPoSSlotSeconds == 0
+                ? 0
+                : (static_cast<uint64_t>(std::max<int64_t>(0, GetAdjustedTime())) /
+                   params.nPoSSlotSeconds) * params.nPoSSlotSeconds;
+            if (!params.IsPoSActive(height) || header.nBits != 0 ||
+                header.nNonce != 0 || params.nPoSSlotSeconds == 0 ||
+                header.nTime % params.nPoSSlotSeconds != 0 ||
+                header.nTime <= parent->nTime) {
+                LogPrint(BCLog::NET,
+                         "invalid PoS header %s peer=%d height=%d time=%u parent_time=%u bits=%u nonce=%u\n",
+                         hash.ToString(), pfrom->GetId(), height, header.nTime,
+                         parent->nTime, header.nBits, header.nNonce);
+                Misbehaving(pfrom->GetId(), 20, "invalid PoS header announcement");
+                return false;
+            }
+            const int64_t now = GetTime();
+            if (header.nTime > current_slot_time) {
+                // A clock difference at the slot boundary is not misconduct.
+                // Retain at most one next-slot locator, never its full block.
+                if (header.nTime - current_slot_time > params.nPoSSlotSeconds) {
+                    LogPrint(BCLog::NET,
+                             "ignoring far-future PoS header %s peer=%d time=%u current_slot=%u\n",
+                             hash.ToString(), pfrom->GetId(), header.nTime,
+                             current_slot_time);
+                    return true;
+                }
+                if (nodestate->m_deferred_pos_header.IsNull()) {
+                    nodestate->m_deferred_pos_header = header;
+                    nodestate->m_deferred_pos_header_time = now;
+                    LogPrint(BCLog::NET,
+                             "deferring early PoS header %s peer=%d time=%u current_slot=%u\n",
+                             hash.ToString(), pfrom->GetId(), header.nTime,
+                             current_slot_time);
+                }
+                return true;
+            }
+            if (!nodestate->m_pending_pos_block.IsNull() &&
+                (nodestate->m_pending_pos_block == hash ||
+                 now - nodestate->m_pending_pos_block_time <
+                     POS_HEADER_BLOCK_TIMEOUT)) {
+                return true;
+            }
+            if (RequestPoSPrefetch(pfrom, connman, parent)) return true;
+            nodestate->m_pending_pos_block = hash;
+            nodestate->m_pending_pos_block_time = now;
+            UpdateBlockAvailability(pfrom->GetId(), hash);
+        }
+        std::vector<CInv> request{CInv(MSG_BLOCK, hash)};
+        connman->PushMessage(pfrom, msgMaker.Make(NetMsgType::GETDATA, request));
         return true;
     }
 
@@ -1383,11 +1774,8 @@ bool static ProcessHeadersMessage(CNode *pfrom, CConnman *connman, const std::ve
             received_new_header = true;
         }
 
-        // we are patiently waiting for new headers to receive
-        // instead we got already known headers ... ignore.
-        if(IsInitialBlockDownload() && !received_new_header) {
-            return true;
-        }
+        // Known headers still identify this peer as a source for missing
+        // block data, including during initial download.
     }
 
     CValidationState state;
@@ -1534,7 +1922,10 @@ bool static ProcessHeadersMessage(CNode *pfrom, CConnman *connman, const std::ve
                             pindexLast->GetBlockHash().ToString(), pindexLast->nHeight);
                 }
                 if (vGetData.size() > 0) {
-                    if (nodestate->fSupportsDesiredCmpctVersion && vGetData.size() == 1 && mapBlocksInFlight.size() == 1 && pindexLast->pprev->IsValid(BLOCK_VALID_CHAIN)) {
+                    if (!pos::IsPoSVersion(pindexLast->nVersion) &&
+                        nodestate->fSupportsDesiredCmpctVersion &&
+                        vGetData.size() == 1 && mapBlocksInFlight.size() == 1 &&
+                        pindexLast->pprev->IsValid(BLOCK_VALID_CHAIN)) {
                         // In any case, we want to download using a compact block, not a regular one
                         vGetData[0] = CInv(MSG_CMPCT_BLOCK, vGetData[0].hash);
                     }
@@ -2044,15 +2435,24 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
             else
             {
                 pfrom->AddInventoryKnown(inv);
-                if (fBlocksOnly) {
+                if (fBlocksOnly && inv.type != MSG_POS_VOTE &&
+                    inv.type != MSG_POS_VOTE_EVIDENCE &&
+                    inv.type != MSG_POS_BLOCK_EVIDENCE) {
                     LogPrint(BCLog::NET, "transaction (%s) inv sent in violation of protocol peer=%d\n", inv.hash.ToString(), pfrom->GetId());
-                } else if (!fAlreadyHave && !fImporting && !fReindex && !IsInitialBlockDownload()) {
+                } else if ((inv.type == MSG_TX || inv.type == MSG_POS_VOTE ||
+                            inv.type == MSG_POS_VOTE_EVIDENCE ||
+                            inv.type == MSG_POS_BLOCK_EVIDENCE) &&
+                           !fAlreadyHave && !fImporting && !fReindex &&
+                           !IsInitialBlockDownload()) {
                     pfrom->AskFor(inv);
                 }
             }
 
             // Track requests for our stuff
-            GetMainSignals().Inventory(inv.hash);
+            if (inv.type != MSG_POS_VOTE && inv.type != MSG_POS_VOTE_EVIDENCE &&
+                inv.type != MSG_POS_BLOCK_EVIDENCE) {
+                GetMainSignals().Inventory(inv.hash);
+            }
         }
     }
 
@@ -2199,11 +2599,6 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
         vRecv >> locator >> hashStop;
 
         LOCK(cs_main);
-        if (IsInitialBlockDownload() && !pfrom->fWhitelisted) {
-            LogPrint(BCLog::NET, "Ignoring getheaders from peer=%d because node is in initial block download\n", pfrom->GetId());
-            return true;
-        }
-
         CNodeState *nodestate = State(pfrom->GetId());
         const CBlockIndex* pindex = nullptr;
         if (locator.IsNull())
@@ -2229,12 +2624,16 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
 
         // we must use CBlocks, as CBlockHeaders won't include the 0x00 nTx count at the end
         std::vector<CBlock> vHeaders;
+        // Serving bounded headers during IBD lets newly restarted peers
+        // recover from one another. PoW uses the protocol's normal batch;
+        // the loop still stops after the first PoS locator header.
         int nLimit = MAX_HEADERS_RESULTS;
         LogPrint(BCLog::NET, "getheaders %d to %s from peer=%d\n", (pindex ? pindex->nHeight : -1), hashStop.IsNull() ? "end" : hashStop.ToString(), pfrom->GetId());
         for (; pindex; pindex = chainActive.Next(pindex))
         {
             vHeaders.push_back(pindex->GetBlockHeader());
-            if (--nLimit <= 0 || pindex->GetBlockHash() == hashStop)
+            if (--nLimit <= 0 || pindex->GetBlockHash() == hashStop ||
+                pos::IsPoSVersion(pindex->nVersion))
                 break;
         }
         // pindex can be nullptr either if we sent chainActive.Tip() OR
@@ -2250,9 +2649,407 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
         // will re-announce the new block via headers (or compact blocks again)
         // in the SendMessages logic.
         nodestate->pindexBestHeaderSent = pindex ? pindex : chainActive.Tip();
-        connman->PushMessage(pfrom, msgMaker.Make(NetMsgType::HEADERS, vHeaders));
+        connman->PushMessage(pfrom, msgMaker.Make(
+            SER_BLOCKHEADERONLY, NetMsgType::HEADERS, vHeaders));
     }
 
+
+    else if (strCommand == NetMsgType::GETPOSBLOCKS)
+    {
+        uint256 anchor_hash;
+        vRecv >> anchor_hash;
+        if (!vRecv.empty()) throw std::ios_base::failure("trailing getposblocks data");
+        std::vector<CBlock> blocks;
+        bool more = false;
+        {
+            LOCK(cs_main);
+            CNodeState* state = State(pfrom->GetId());
+            if (state == nullptr) return true;
+            const CBlockIndex* anchor = LookupBlockIndex(anchor_hash);
+            const int64_t now = GetTime();
+            const int64_t elapsed = std::min<int64_t>(
+                4, std::max<int64_t>(0, now - state->m_pos_prefetch_serve_time));
+            state->m_pos_prefetch_serve_time = now;
+            state->m_pos_prefetch_serve_tokens = std::min<int64_t>(
+                32, state->m_pos_prefetch_serve_tokens + elapsed * 8);
+            if (anchor != nullptr && chainActive.Contains(anchor) &&
+                chainparams.GetConsensus().IsPoSActive(anchor->nHeight + 1) &&
+                state->m_pos_prefetch_serve_tokens > 0) {
+                --state->m_pos_prefetch_serve_tokens;
+                // Include the anchor, more flag, and compact block count.
+                size_t bytes = 32 + 1 + 1;
+                const CBlockIndex* index = chainActive.Next(anchor);
+                for (; index != nullptr && blocks.size() < MAX_POS_PREFETCH_BLOCKS;
+                     index = chainActive.Next(index)) {
+                    if (interruptMsgProc) return true;
+                    if (!pos::IsPoSVersion(index->nVersion) ||
+                        !(index->nStatus & BLOCK_VALID_POS) ||
+                        !(index->nStatus & BLOCK_HAVE_DATA)) break;
+                    if (!pfrom->fWhitelisted &&
+                        ((connman->OutboundTargetReached(true) &&
+                          chainActive.Tip()->GetBlockTime() - index->GetBlockTime() >
+                              HISTORICAL_BLOCK_AGE) ||
+                         ((pfrom->GetLocalServices() & NODE_NETWORK_LIMITED) &&
+                          !(pfrom->GetLocalServices() & NODE_NETWORK) &&
+                          chainActive.Height() - index->nHeight >
+                              static_cast<int>(NODE_NETWORK_LIMITED_MIN_BLOCKS) + 2))) {
+                        break;
+                    }
+                    CBlock block;
+                    if (!ReadBlockFromDisk(block, index, chainparams.GetConsensus())) break;
+                    const size_t size = GetSerializeSize(
+                        block, SER_NETWORK,
+                        pfrom->GetSendVersion() | SERIALIZE_TRANSACTION_NO_WITNESS);
+                    if (size > MAX_POS_PREFETCH_BYTES - bytes) break;
+                    bytes += size;
+                    blocks.push_back(std::move(block));
+                }
+                more = index != nullptr;
+            }
+        }
+        connman->PushMessage(pfrom, msgMaker.Make(
+            SERIALIZE_TRANSACTION_NO_WITNESS, NetMsgType::POSBLOCKS,
+            anchor_hash, more, blocks));
+    }
+
+    else if (strCommand == NetMsgType::POSBLOCKS)
+    {
+        {
+            LOCK(cs_main);
+            if (g_pos_prefetch_peer != pfrom->GetId()) return true;
+            if (vRecv.size() > MAX_POS_PREFETCH_BYTES) {
+                FallbackPoSPrefetch(pfrom, connman);
+                Misbehaving(pfrom->GetId(), 20, "oversized PoS batch");
+                return false;
+            }
+        }
+        uint256 anchor_hash;
+        bool more = false;
+        std::vector<std::shared_ptr<CBlock>> blocks;
+        try {
+            vRecv >> anchor_hash >> more;
+            {
+                LOCK(cs_main);
+                if (anchor_hash != g_pos_prefetch_anchor) return true;
+                const CBlockIndex* anchor = LookupBlockIndex(anchor_hash);
+                if (fImporting || fReindex || anchor == nullptr ||
+                    !chainActive.Contains(anchor)) {
+                    FallbackPoSPrefetch(pfrom, connman);
+                    return true;
+                }
+            }
+            const uint64_t count = ReadCompactSize(vRecv);
+            if (count > MAX_POS_PREFETCH_BLOCKS)
+                throw std::ios_base::failure("too many PoS batch blocks");
+            uint256 parent = anchor_hash;
+            for (uint64_t i = 0; i < count; ++i) {
+                auto block = std::make_shared<CBlock>();
+                vRecv >> *block;
+                if (!pos::IsPoSVersion(block->nVersion) || block->hashPrevBlock != parent)
+                    throw std::ios_base::failure("non-contiguous PoS batch");
+                parent = block->GetHash();
+                blocks.push_back(std::move(block));
+            }
+            if (!vRecv.empty()) throw std::ios_base::failure("trailing PoS batch data");
+        } catch (const std::ios_base::failure&) {
+            LOCK(cs_main);
+            FallbackPoSPrefetch(pfrom, connman);
+            Misbehaving(pfrom->GetId(), 20, "malformed PoS batch");
+            return false;
+        }
+        if (blocks.empty()) {
+            LOCK(cs_main);
+            FallbackPoSPrefetch(pfrom, connman);
+            return true;
+        }
+        LogPrint(BCLog::NET, "received PoS batch of %u block(s) peer=%d\n",
+                 blocks.size(), pfrom->GetId());
+        for (const auto& block : blocks) {
+            if (interruptMsgProc) return true;
+            const uint256 hash = block->GetHash();
+            const uint32_t slot_seconds = chainparams.GetConsensus().nPoSSlotSeconds;
+            const uint64_t current_slot = slot_seconds == 0 ? 0 :
+                (static_cast<uint64_t>(std::max<int64_t>(0, GetAdjustedTime())) /
+                 slot_seconds) * slot_seconds;
+            if (block->nTime > current_slot || IsAdditionalPoSEquivocation(*block)) {
+                LOCK(cs_main);
+                FallbackPoSPrefetch(pfrom, connman);
+                return true;
+            }
+            {
+                LOCK(cs_main);
+                if (g_pos_prefetch_peer != pfrom->GetId() ||
+                    g_pos_prefetch_anchor != anchor_hash) return true;
+                const CBlockIndex* known = LookupBlockIndex(hash);
+                if (known != nullptr && (known->nStatus & BLOCK_VALID_POS)) {
+                    UpdateBlockAvailability(pfrom->GetId(), hash);
+                    continue;
+                }
+                // A competing successor may have won or finalized in flight.
+                // Explore branches through legacy sync, without blaming a stale reply.
+                if (chainActive.Tip() == nullptr ||
+                    block->hashPrevBlock != chainActive.Tip()->GetBlockHash()) {
+                    FallbackPoSPrefetch(pfrom, connman);
+                    return true;
+                }
+                MarkBlockAsReceived(hash);
+                mapBlockSource.emplace(hash, std::make_pair(pfrom->GetId(), true));
+            }
+            bool new_block = false;
+            const bool processed = ProcessBlockFromPeer(pfrom, chainparams, block, true, &new_block);
+            if (processed) RecordPoSAuthorization(*block, chainparams, connman);
+            bool authenticated;
+            {
+                LOCK(cs_main);
+                const CBlockIndex* accepted = LookupBlockIndex(hash);
+                authenticated = processed && accepted != nullptr &&
+                    (accepted->nStatus & BLOCK_VALID_POS);
+                if (!new_block || !processed) mapBlockSource.erase(hash);
+                if (!authenticated) {
+                    FallbackPoSPrefetch(pfrom, connman);
+                    return true;
+                }
+                UpdateBlockAvailability(pfrom->GetId(), hash);
+            }
+            if (new_block) pfrom->nLastBlockTime = GetTime();
+#ifdef ENABLE_WALLET
+            if (smsg::fSecMsgEnabled) smsgModule.ScanBlock(*block);
+#endif
+        }
+        {
+            LOCK(cs_main);
+            if (g_pos_prefetch_peer != pfrom->GetId() ||
+                g_pos_prefetch_anchor != anchor_hash) return true;
+            const uint256 last = blocks.back()->GetHash();
+            CNodeState* state = State(pfrom->GetId());
+            if (state == nullptr) {
+                ClearPoSPrefetch();
+                return true;
+            }
+            state->m_last_pos_header_request = last;
+            ClearPoSPrefetch();
+            if (more && RequestPoSPrefetch(pfrom, connman, LookupBlockIndex(last))) {
+                return true;
+            }
+            connman->PushMessage(pfrom, msgMaker.Make(
+                NetMsgType::GETHEADERS,
+                chainActive.GetLocator(LookupBlockIndex(last)), uint256()));
+        }
+    }
+
+    else if (strCommand == NetMsgType::POSBLOCKEVIDENCE)
+    {
+        if (IsInitialBlockDownload() || fImporting || fReindex) return true;
+        if (vRecv.size() != pos::SERIALIZED_HYBRID_BLOCK_EVIDENCE_SIZE) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20, "invalid posbevid size");
+            return false;
+        }
+
+        pos::BlockEquivocationEvidence evidence;
+        vRecv >> evidence;
+        if (!vRecv.empty()) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20, "posbevid trailing data");
+            return false;
+        }
+
+        LOCK(cs_main);
+        CNodeState* peer_state = State(pfrom->GetId());
+        if (peer_state == nullptr) return false;
+        const int64_t now = GetTime();
+        if (now > peer_state->m_pos_evidence_process_time) {
+            const int64_t elapsed_minutes =
+                (now - peer_state->m_pos_evidence_process_time) / 60;
+            if (elapsed_minutes > 0) {
+                peer_state->m_pos_evidence_process_tokens = std::min(
+                    MAX_POS_EVIDENCE_PROCESSING_TOKENS,
+                    peer_state->m_pos_evidence_process_tokens +
+                        elapsed_minutes * POS_EVIDENCE_PROCESSING_TOKENS_PER_MINUTE);
+                peer_state->m_pos_evidence_process_time += elapsed_minutes * 60;
+            }
+        }
+        if (peer_state->m_pos_evidence_process_tokens <= 0) {
+            Misbehaving(pfrom->GetId(), 2, "posbevid rate limit");
+            return true;
+        }
+        --peer_state->m_pos_evidence_process_tokens;
+
+        const Consensus::Params& params = chainparams.GetConsensus();
+        if (!params.IsPoSActive(chainActive.Height())) return true;
+        const pos::State& state = GetPoSStateView();
+        const uint64_t maximum_slot = params.nPoSSlotSeconds == 0
+            ? 0
+            : static_cast<uint64_t>(std::max<int64_t>(
+                  0, GetAdjustedTime())) / params.nPoSSlotSeconds;
+        const pos::ValidationError error = pos::CheckBlockEvidence(
+            evidence, state, params.nPoSNetworkId, maximum_slot);
+        if (error != pos::ValidationError::NONE) {
+            if (error == pos::ValidationError::VOTE_STRUCTURE ||
+                error == pos::ValidationError::EVIDENCE_SIGNATURE) {
+                Misbehaving(pfrom->GetId(), 20, "invalid posbevid");
+            }
+            return true;
+        }
+        if (pos::GetBlockEvidencePool().Add(evidence) ==
+            pos::VotePoolResult::ADDED) {
+            const CInv inv(MSG_POS_BLOCK_EVIDENCE,
+                           pos::GetBlockEvidenceId(evidence));
+            connman->ForEachNode([&inv, pfrom](CNode* node) {
+                if (node->GetId() != pfrom->GetId()) node->PushInventory(inv);
+            });
+        }
+    }
+
+    else if (strCommand == NetMsgType::POSVOTEEVIDENCE)
+    {
+        if (IsInitialBlockDownload() || fImporting || fReindex) return true;
+        if (vRecv.size() != pos::SERIALIZED_HYBRID_VOTE_EVIDENCE_SIZE) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20, "invalid posvevid size");
+            return false;
+        }
+
+        pos::VoteEquivocationEvidence evidence;
+        vRecv >> evidence;
+        if (!vRecv.empty()) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20, "posvevid trailing data");
+            return false;
+        }
+
+        LOCK(cs_main);
+        CNodeState* peer_state = State(pfrom->GetId());
+        if (peer_state == nullptr) return false;
+        const int64_t now = GetTime();
+        if (now > peer_state->m_pos_evidence_process_time) {
+            const int64_t elapsed_minutes =
+                (now - peer_state->m_pos_evidence_process_time) / 60;
+            if (elapsed_minutes > 0) {
+                peer_state->m_pos_evidence_process_tokens = std::min(
+                    MAX_POS_EVIDENCE_PROCESSING_TOKENS,
+                    peer_state->m_pos_evidence_process_tokens +
+                        elapsed_minutes *
+                            POS_EVIDENCE_PROCESSING_TOKENS_PER_MINUTE);
+                peer_state->m_pos_evidence_process_time +=
+                    elapsed_minutes * 60;
+            }
+        }
+        if (peer_state->m_pos_evidence_process_tokens <= 0) {
+            Misbehaving(pfrom->GetId(), 2, "posvevid rate limit");
+            return true;
+        }
+        --peer_state->m_pos_evidence_process_tokens;
+
+        const Consensus::Params& params = chainparams.GetConsensus();
+        if (!params.IsPoSActive(chainActive.Height())) return true;
+        const pos::State& state = GetPoSStateView();
+        const pos::ValidationError error =
+            pos::CheckVoteEvidence(evidence, state, state.LastPoSEpoch(), params.nPoSNetworkId);
+        if (error != pos::ValidationError::NONE) {
+            if (error == pos::ValidationError::VOTE_STRUCTURE ||
+                error == pos::ValidationError::EVIDENCE_SIGNATURE) {
+                Misbehaving(pfrom->GetId(), 20, "invalid posvevid");
+            }
+            return true;
+        }
+
+        if (pos::GetVoteEvidencePool().Add(evidence) ==
+            pos::VotePoolResult::ADDED) {
+            const CInv inv(MSG_POS_VOTE_EVIDENCE,
+                pos::GetVoteEvidenceId(evidence));
+            connman->ForEachNode([&inv, pfrom](CNode* node) {
+                if (node->GetId() != pfrom->GetId()) node->PushInventory(inv);
+            });
+        }
+    }
+
+    else if (strCommand == NetMsgType::POSVOTE)
+    {
+        if (IsInitialBlockDownload() || fImporting || fReindex) return true;
+
+        if (vRecv.size() != pos::SERIALIZED_HYBRID_CHECKPOINT_VOTE_SIZE) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20, "invalid posvote size");
+            return false;
+        }
+
+        pos::CheckpointVote vote;
+        vRecv >> vote;
+        if (!vRecv.empty()) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20, "posvote trailing data");
+            return false;
+        }
+
+        LOCK(cs_main);
+        CNodeState* peer_state = State(pfrom->GetId());
+        if (peer_state == nullptr) return false;
+        const int64_t now = GetTime();
+        if (now > peer_state->m_pos_vote_process_time) {
+            const int64_t elapsed_minutes =
+                (now - peer_state->m_pos_vote_process_time) / 60;
+            if (elapsed_minutes > 0) {
+                peer_state->m_pos_vote_process_tokens = std::min(
+                    MAX_POS_VOTE_PROCESSING_TOKENS,
+                    peer_state->m_pos_vote_process_tokens +
+                        elapsed_minutes * POS_VOTE_PROCESSING_TOKENS_PER_MINUTE);
+                peer_state->m_pos_vote_process_time += elapsed_minutes * 60;
+            }
+        }
+        if (peer_state->m_pos_vote_process_tokens <= 0) {
+            LogPrint(BCLog::NET, "Throttling posvote processing peer=%d\n",
+                     pfrom->GetId());
+            return true;
+        }
+        --peer_state->m_pos_vote_process_tokens;
+
+        const Consensus::Params& params = chainparams.GetConsensus();
+        const int32_t height = chainActive.Height();
+        if (!params.IsPoSActive(height)) return true;
+        const CBlockIndex* head = LookupBlockIndex(vote.head_block_root);
+        if (head == nullptr || !head->IsValid(BLOCK_VALID_SCRIPTS)) {
+            return true;
+        }
+        const pos::State& state = GetPoSStateView();
+        const pos::Checkpoint* latest = state.LatestCheckpoint();
+        if (latest == nullptr) return true;
+        const uint64_t maximum_slot = params.nPoSSlotSeconds == 0 ? 0 :
+            static_cast<uint64_t>(std::max<int64_t>(0, GetAdjustedTime())) /
+                params.nPoSSlotSeconds;
+        if (pos::CheckKnownVoteHead(vote, state, head, maximum_slot, params) !=
+            pos::ValidationError::NONE) return true;
+        const pos::ValidationError error = pos::CheckCheckpointVote(
+            vote, state, params.nPoSSnapshotDelayEpochs, latest->epoch,
+            height, params.nPoSNetworkId);
+        if (error != pos::ValidationError::NONE) {
+            if (error == pos::ValidationError::VOTE_STRUCTURE ||
+                error == pos::ValidationError::VOTE_SIGNATURE) {
+                Misbehaving(pfrom->GetId(), 20, "invalid posvote");
+            }
+            return true;
+        }
+
+        pos::VotePool& pool = pos::GetVotePool();
+        pool.Prune(latest->epoch);
+        pos::VoteEquivocationEvidence detected;
+        const pos::VotePoolResult result = pool.Add(vote, &detected);
+        if (result == pos::VotePoolResult::ADDED ||
+            result == pos::VotePoolResult::REPLACED) {
+            const CInv inv(MSG_POS_VOTE, pos::GetVoteSigningHash(vote));
+            connman->ForEachNode([&inv, pfrom](CNode* node) {
+                if (node->GetId() != pfrom->GetId()) node->PushInventory(inv);
+            });
+        } else if (result == pos::VotePoolResult::CONFLICT &&
+                   pos::GetVoteEvidencePool().Add(detected) ==
+                       pos::VotePoolResult::ADDED) {
+            const CInv inv(MSG_POS_VOTE_EVIDENCE,
+                pos::GetVoteEvidenceId(detected));
+            connman->ForEachNode([&inv](CNode* node) {
+                node->PushInventory(inv);
+            });
+        }
+    }
 
     else if (strCommand == NetMsgType::TX)
     {
@@ -2445,6 +3242,15 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
         CBlockHeaderAndShortTxIDs cmpctblock;
         vRecv >> cmpctblock;
 
+        // A PoS header is not authenticated until the full extension and
+        // committed transactions are available. Do not create a block-index
+        // entry from an unauthenticated compact-block announcement.
+        if (pos::IsPoSVersion(cmpctblock.header.nVersion)) {
+            return ProcessHeadersMessage(pfrom, connman, {cmpctblock.header},
+                                         chainparams,
+                                         /*punish_duplicate_invalid=*/false);
+        }
+
         bool received_new_header = false;
 
         {
@@ -2632,6 +3438,14 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
                 LOCK(cs_main);
                 mapBlockSource.emplace(pblock->GetHash(), std::make_pair(pfrom->GetId(), false));
             }
+            if (IsAdditionalPoSEquivocation(*pblock)) {
+                LOCK(cs_main);
+                mapBlockSource.erase(pblock->GetHash());
+                LogPrint(BCLog::NET,
+                         "ignored additional compact PoS equivocation %s peer=%d\n",
+                         pblock->GetHash().ToString(), pfrom->GetId());
+                return true;
+            }
             bool fNewBlock = false;
             // Setting fForceProcessing to true means that we bypass some of
             // our anti-DoS protections in AcceptBlock, which filters
@@ -2642,7 +3456,9 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
             // we have a chain with at least nMinimumChainWork), and we ignore
             // compact blocks with less work than our tip, it is safe to treat
             // reconstructed compact blocks as having been requested.
-            ProcessNewBlock(chainparams, pblock, /*fForceProcessing=*/true, &fNewBlock);
+            const bool processed = ProcessBlockFromPeer(
+                pfrom, chainparams, pblock, /*fForceProcessing=*/true, &fNewBlock);
+            if (processed) RecordPoSAuthorization(*pblock, chainparams, connman);
             if (fNewBlock) {
                 pfrom->nLastBlockTime = GetTime();
             } else {
@@ -2718,6 +3534,14 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
             }
         } // Don't hold cs_main when we call into ProcessNewBlock
         if (fBlockRead) {
+            if (IsAdditionalPoSEquivocation(*pblock)) {
+                LOCK(cs_main);
+                mapBlockSource.erase(pblock->GetHash());
+                LogPrint(BCLog::NET,
+                         "ignored additional compact PoS equivocation %s peer=%d\n",
+                         pblock->GetHash().ToString(), pfrom->GetId());
+                return true;
+            }
             bool fNewBlock = false;
             // Since we requested this block (it was in mapBlocksInFlight), force it to be processed,
             // even if it would not be a candidate for new tip (missing previous block, chain not long enough, etc)
@@ -2725,7 +3549,9 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
             // disk-space attacks), but this should be safe due to the
             // protections in the compact block handler -- see related comment
             // in compact block optimistic reconstruction handling.
-            ProcessNewBlock(chainparams, pblock, /*fForceProcessing=*/true, &fNewBlock);
+            const bool processed = ProcessBlockFromPeer(
+                pfrom, chainparams, pblock, /*fForceProcessing=*/true, &fNewBlock);
+            if (processed) RecordPoSAuthorization(*pblock, chainparams, connman);
             if (fNewBlock) {
                 pfrom->nLastBlockTime = GetTime();
             } else {
@@ -2737,27 +3563,36 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
 
     else if (strCommand == NetMsgType::HEADERS && !fImporting && !fReindex) // Ignore headers received while importing
     {
-        std::vector<CBlock> blocks;
         std::vector<CBlockHeader> headers;
-        // Bypass the normal CBlock deserialization, as we don't want to risk deserializing 2000 full blocks.
-        unsigned int nCount = ReadCompactSize(vRecv);
-        if (nCount > MAX_HEADERS_RESULTS) {
+        const CDataStream original = vRecv;
+        CDataStream count_stream = original;
+        const uint64_t header_count = ReadCompactSize(count_stream);
+        if (header_count > MAX_HEADERS_RESULTS) {
             LOCK(cs_main);
-            Misbehaving(pfrom->GetId(), 20, strprintf("headers message size = %u", nCount));
+            Misbehaving(pfrom->GetId(), 20,
+                        strprintf("headers message size = %u", header_count));
             return false;
         }
-        
-        // new clients are sending clean headers
-        // but the older version are sending also some addtional stuff with them
-        // make sure only HEADERS are being parsed and nothing more!
-        vRecv.SetType(vRecv.GetType() | SER_BLOCKHEADERONLY);
-        blocks.resize(nCount);
-        for (unsigned int n = 0; n < nCount; n++) {
-            vRecv >> blocks[n];
-            ReadCompactSize(vRecv); // ignore tx count; assume it is 0.
-        }
+        auto parse_headers = [&headers](CDataStream stream) {
+            const uint64_t count = ReadCompactSize(stream);
+            headers.clear();
+            headers.reserve(static_cast<size_t>(count));
+            for (uint64_t i = 0; i < count; ++i) {
+                CBlockHeader header;
+                stream >> header;
+                if (ReadCompactSize(stream) != 0 ||
+                    ReadCompactSize(stream) != 0) {
+                    throw std::ios_base::failure(
+                        "headers message contains block data");
+                }
+                headers.push_back(header);
+            }
+            if (!stream.empty()) {
+                throw std::ios_base::failure("headers message has trailing data");
+            }
+        };
 
-        std::copy(blocks.begin(), blocks.end(), std::back_inserter(headers));
+        parse_headers(original);
 
         // Headers received via a HEADERS message should be valid, and reflect
         // the chain the peer is on. If we receive a known-invalid header,
@@ -2781,17 +3616,60 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
             // Also always process if we requested the block explicitly, as we may
             // need it even though it is not a candidate for a new best tip.
             forceProcessing |= MarkBlockAsReceived(hash);
+            CNodeState* nodestate = State(pfrom->GetId());
+            if (nodestate != nullptr &&
+                nodestate->m_pending_pos_block == hash) {
+                forceProcessing = true;
+                nodestate->m_pending_pos_block.SetNull();
+                nodestate->m_pending_pos_block_time = 0;
+            }
             // mapBlockSource is only used for sending reject messages and DoS scores,
             // so the race between here and cs_main in ProcessNewBlock is fine.
             mapBlockSource.emplace(hash, std::make_pair(pfrom->GetId(), true));
         }
+        if (IsAdditionalPoSEquivocation(*pblock)) {
+            LOCK(cs_main);
+            mapBlockSource.erase(hash);
+            LogPrint(BCLog::NET,
+                     "ignored additional PoS equivocation %s peer=%d\n",
+                     hash.ToString(), pfrom->GetId());
+            return true;
+        }
         bool fNewBlock = false;
-        ProcessNewBlock(chainparams, pblock, forceProcessing, &fNewBlock);
+        const bool processed = ProcessBlockFromPeer(
+            pfrom, chainparams, pblock, forceProcessing, &fNewBlock);
+        if (processed) RecordPoSAuthorization(*pblock, chainparams, connman);
         if (fNewBlock) {
             pfrom->nLastBlockTime = GetTime();
         } else {
             LOCK(cs_main);
             mapBlockSource.erase(pblock->GetHash());
+        }
+
+        if (processed && forceProcessing &&
+            pos::IsPoSVersion(pblock->nVersion)) {
+            CBlockLocator locator;
+            bool request_next = false;
+            {
+                LOCK(cs_main);
+                const CBlockIndex* accepted = LookupBlockIndex(hash);
+                if (accepted != nullptr &&
+                    (accepted->nStatus & BLOCK_VALID_POS)) {
+                    locator = chainActive.GetLocator(accepted);
+                    CNodeState* peer_state = State(pfrom->GetId());
+                    if (peer_state != nullptr) {
+                        peer_state->m_last_pos_header_request = hash;
+                    }
+                    request_next = true;
+                }
+            }
+            if (request_next) {
+                LogPrint(BCLog::NET,
+                         "requesting next PoS header after validated block %s peer=%d\n",
+                         hash.ToString(), pfrom->GetId());
+                connman->PushMessage(pfrom, msgMaker.Make(
+                    NetMsgType::GETHEADERS, locator, uint256()));
+            }
         }
 
 #ifdef ENABLE_WALLET
@@ -3005,7 +3883,7 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
     else {
 #ifdef ENABLE_WALLET
         if (smsg::fSecMsgEnabled && strCommand.rfind("smsg", 0) == 0) {
-            if (!(pfrom->nServices.load() & NODE_SMSG)) {
+            if (!(pfrom->nServices.load() & NODE_SMSG_PQ)) {
                 LogPrint(BCLog::SMSG,
                     "Ignoring secure message command \"%s\" from peer=%d without NODE_SMSG.\n",
                     SanitizeString(strCommand),
@@ -3196,6 +4074,32 @@ void PeerLogicValidation::ConsiderEviction(CNode *pto, int64_t time_in_seconds)
     CNodeState &state = *State(pto->GetId());
     const CNetMsgMaker msgMaker(pto->GetSendVersion());
 
+    if (g_pos_prefetch_peer == pto->GetId() &&
+        (time_in_seconds < g_pos_prefetch_time ||
+         time_in_seconds - g_pos_prefetch_time >= POS_PREFETCH_TIMEOUT)) {
+        LogPrint(BCLog::NET, "PoS batch timeout; using legacy sync peer=%d\n",
+                 pto->GetId());
+        FallbackPoSPrefetch(pto, connman);
+    }
+
+    if (!state.m_pending_pos_block.IsNull() &&
+        time_in_seconds - state.m_pending_pos_block_time >
+            POS_HEADER_BLOCK_TIMEOUT) {
+        const CBlockIndex* completed =
+            LookupBlockIndex(state.m_pending_pos_block);
+        if (completed != nullptr &&
+            (completed->nStatus & BLOCK_VALID_POS)) {
+            state.m_pending_pos_block.SetNull();
+            state.m_pending_pos_block_time = 0;
+        } else {
+            LogPrint(BCLog::NET,
+                     "disconnecting peer=%d for withholding announced PoS block %s\n",
+                     pto->GetId(), state.m_pending_pos_block.ToString());
+            pto->fDisconnect = true;
+            return;
+        }
+    }
+
     if (!state.m_chain_sync.m_protect && IsOutboundDisconnectionCandidate(pto) && state.fSyncStarted) {
         // This is an outbound peer subject to disconnection if they don't
         // announce a block with as much work as the current tip within
@@ -3384,6 +4288,34 @@ bool PeerLogicValidation::SendMessages(CNode* pto, std::atomic<bool>& interruptM
             return true;
         CNodeState &state = *State(pto->GetId());
 
+        if (!state.m_deferred_pos_header.IsNull()) {
+            const int64_t now = GetTime();
+            if (now < state.m_deferred_pos_header_time ||
+                now - state.m_deferred_pos_header_time >=
+                    POS_FUTURE_HEADER_TIMEOUT) {
+                LogPrint(BCLog::NET,
+                         "expiring deferred PoS header %s peer=%d\n",
+                         state.m_deferred_pos_header.GetHash().ToString(),
+                         pto->GetId());
+                state.m_deferred_pos_header.SetNull();
+                state.m_deferred_pos_header_time = 0;
+            } else if (!fImporting && !fReindex &&
+                       GetTimeMillis() >= state.m_pos_block_retry &&
+                       state.m_deferred_pos_header.nTime <=
+                           std::max<int64_t>(0, GetAdjustedTime()) &&
+                       state.m_pending_pos_block.IsNull()) {
+                const CBlockHeader header = state.m_deferred_pos_header;
+                state.m_deferred_pos_header.SetNull();
+                state.m_deferred_pos_header_time = 0;
+                LogPrint(BCLog::NET,
+                         "retrying deferred PoS header %s peer=%d\n",
+                         header.GetHash().ToString(), pto->GetId());
+                ProcessHeadersMessage(pto, connman, {header}, Params(),
+                                      !pto->fInbound && !pto->m_manual_connection);
+                if (SendRejectsAndCheckIfBanned(pto, connman)) return true;
+            }
+        }
+
         // Address refresh broadcast
         int64_t nNow = GetTimeMicros();
         if (!IsInitialBlockDownload() && pto->nNextLocalAddrSend < nNow) {
@@ -3424,7 +4356,8 @@ bool PeerLogicValidation::SendMessages(CNode* pto, std::atomic<bool>& interruptM
         if (pindexBestHeader == nullptr)
             pindexBestHeader = chainActive.Tip();
         bool fFetch = state.fPreferredDownload || (nPreferredDownload == 0 && !pto->fClient && !pto->fOneShot); // Download if this is a nice peer, or we have no nice peers and this one might do.
-        if (!state.fSyncStarted && !pto->fClient && !fImporting && !fReindex) {
+        if (!state.fSyncStarted && !pto->fClient && !fImporting && !fReindex &&
+            nNow >= state.nHeadersSyncRetryTime) {
             // Only actively request headers from a single peer, unless we're close to today.
             if ((nSyncStarted == 0 && fFetch) || pindexBestHeader->GetBlockTime() > GetAdjustedTime() - 24 * 60 * 60) {
                 state.fSyncStarted = true;
@@ -3519,6 +4452,13 @@ bool PeerLogicValidation::SendMessages(CNode* pto, std::atomic<bool>& interruptM
                     }
                 }
             }
+            const auto first_pos = std::find_if(vHeaders.begin(), vHeaders.end(),
+                [](const CBlock& header) { return pos::IsPoSVersion(header.nVersion); });
+            if (first_pos != vHeaders.end() && first_pos + 1 != vHeaders.end()) {
+                // Receivers authenticate one terminal PoS header at a time.
+                // Queued announcements can accumulate during branch catch-up.
+                fRevertToInv = true;
+            }
             if (!fRevertToInv && !vHeaders.empty()) {
                 if (vHeaders.size() == 1 && state.fPreferHeaderAndIDs) {
                     // We only send up to 1 block as header-and-ids, as otherwise
@@ -3560,7 +4500,8 @@ bool PeerLogicValidation::SendMessages(CNode* pto, std::atomic<bool>& interruptM
                         LogPrint(BCLog::NET, "%s: sending header %s to peer=%d\n", __func__,
                                 vHeaders.front().GetHash().ToString(), pto->GetId());
                     }
-                    connman->PushMessage(pto, msgMaker.Make(NetMsgType::HEADERS, vHeaders));
+                    connman->PushMessage(pto, msgMaker.Make(
+                        SER_BLOCKHEADERONLY, NetMsgType::HEADERS, vHeaders));
                     state.pindexBestHeaderSent = pBestIndex;
                 } else
                     fRevertToInv = true;
@@ -3610,6 +4551,17 @@ bool PeerLogicValidation::SendMessages(CNode* pto, std::atomic<bool>& interruptM
                 }
             }
             pto->vInventoryBlockToSend.clear();
+
+            for (const CInv& inv : pto->vInventoryPoSToSend) {
+                if (pto->filterInventoryKnown.contains(inv.hash)) continue;
+                pto->filterInventoryKnown.insert(inv.hash);
+                vInv.push_back(inv);
+                if (vInv.size() == MAX_INV_SZ) {
+                    connman->PushMessage(pto, msgMaker.Make(NetMsgType::INV, vInv));
+                    vInv.clear();
+                }
+            }
+            pto->vInventoryPoSToSend.clear();
 
             // Check whether periodic sends should happen
             bool fSendTrickle = pto->fWhitelisted;
@@ -3864,7 +4816,7 @@ bool PeerLogicValidation::SendMessages(CNode* pto, std::atomic<bool>& interruptM
         }
 
 #ifdef ENABLE_WALLET
-        if (smsg::fSecMsgEnabled && (pto->nServices.load() & NODE_SMSG)) {
+        if (smsg::fSecMsgEnabled && (pto->nServices.load() & NODE_SMSG_PQ)) {
             smsgModule.SendData(pto, true);
         }
 #endif

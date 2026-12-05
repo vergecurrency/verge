@@ -8,11 +8,14 @@
 #define VERGE_MINER_H
 
 #include <primitives/block.h>
+#include <pos/state.h>
 #include <txmempool.h>
+#include <pos/pqcrypto.h>
 #include <validation.h>
 
 #include <stdint.h>
 #include <memory>
+#include <functional>
 #include <boost/multi_index_container.hpp>
 #include <boost/multi_index/ordered_index.hpp>
 
@@ -132,7 +135,9 @@ private:
 
     // Configuration parameters for the block size
     bool fIncludeWitness;
+    size_t nBlockConfiguredMaxWeight;
     unsigned int nBlockMaxWeight;
+    uint64_t nBlockMaxSigOpsCost;
     CFeeRate blockMinFeeRate;
 
     // Information on the current status of the block
@@ -150,6 +155,7 @@ private:
 public:
     struct Options {
         Options();
+        // Zero selects the consensus limit for the candidate, less reserve.
         size_t nBlockMaxWeight;
         CFeeRate blockMinFeeRate;
     };
@@ -159,11 +165,21 @@ public:
 
     /** Construct a new block template; only RPC callers may request a temporarily disabled algorithm. */
     std::unique_ptr<CBlockTemplate> CreateNewBlock(const CScript& scriptPubKeyIn, int algo = ALGO, bool fMineWitnessTx=true, bool fAllowDisabledMining=false);
+    std::unique_ptr<CBlockTemplate> CreateNewPoSBlock(
+        const pos::StakeProof& proof, const pos::BondRecord& bond,
+        const unsigned char signing_secret[32], uint32_t block_time,
+        const uint256& expected_parent,
+        const std::function<bool(const pos::BlockAuthorization&)>& signing_guard,
+        const std::vector<pos::CheckpointVote>& votes = {},
+        const std::vector<pos::BlockEquivocationEvidence>& block_evidence = {},
+        const std::vector<pos::VoteEquivocationEvidence>& vote_evidence = {},
+        const pos::experimental::MLDSA44Key* pq_key = nullptr);
 
 private:
     // utility functions
     /** Clear the block's state and prepare for assembling a new block */
     void resetBlock();
+    void SetBlockLimits(bool proof_of_stake);
     /** Add a tx to the block */
     void AddToBlock(CTxMemPool::txiter iter);
 

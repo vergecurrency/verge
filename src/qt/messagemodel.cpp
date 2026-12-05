@@ -4,6 +4,7 @@
 #include <qt/optionsmodel.h>
 #include <qt/walletmodel.h>
 #include <qt/messagemodel.h>
+#include <qt/wallettheme.h>
 #include <qt/addresstablemodel.h>
 #include <ui_interface.h>
 #include <base58.h>
@@ -132,20 +133,17 @@ static QString LabelOrChatkeyForAddress(WalletModel* walletModel, const QString&
     }
 
     QString resolvedAddress = address;
-    QString pubkey;
     CBitcoinAddress addressParsed(address.toStdString());
     if (addressParsed.IsValid()) {
         CKeyID destinationAddress;
-        CPubKey destinationKey;
-        addressParsed.GetKeyID(destinationAddress);
-        if (smsgModule.GetStoredKey(destinationAddress, destinationKey) == 0
-            || smsgModule.GetLocalKey(destinationAddress, destinationKey) == 0) {
-            resolvedAddress = QString::fromStdString(CBitcoinAddress(destinationAddress).ToString());
-            pubkey = QString::fromStdString(EncodeBase58(destinationKey.Raw()));
+        smsg::PQMessagingPublicKey destinationKey;
+        if (addressParsed.GetKeyID(destinationAddress) &&
+            smsgModule.GetPQPublicKey(destinationAddress, destinationKey) == smsg::SMSG_NO_ERROR) {
+            return QString::fromStdString(smsg::EncodePQChatKey(destinationKey));
         }
     }
 
-    return pubkey.isEmpty() ? resolvedAddress : resolvedAddress + QStringLiteral("-") + pubkey;
+    return resolvedAddress;
 }
 
  // Private implementation
@@ -200,7 +198,7 @@ public:
                                                      received_datetime,
                                                      QObject::tr("Received locally"),
                                                      (char*)&msg.vchMessage[0],
-                                                     GetPaidFundingTxid(smsgStored)),
+                                                     GetPaidFundingTxid(smsgStored), msg.post_quantum, QString::fromStdString(msg.sender_fingerprint)),
                                     true);
                 }
             };
@@ -229,7 +227,7 @@ public:
                                                       received_datetime,
                                                       status,
                                                       (char*)&msg.vchMessage[0],
-                                                      GetPaidFundingTxid(smsgStored)),
+                                                      GetPaidFundingTxid(smsgStored), msg.post_quantum, QString::fromStdString(msg.sender_fingerprint)),
                                     true);
                 }
             };
@@ -267,7 +265,7 @@ public:
                                               received_datetime,
                                               QObject::tr("Received locally"),
                                               (char*)&msg.vchMessage[0],
-                                              GetPaidFundingTxid(smsgStored)),
+                                              GetPaidFundingTxid(smsgStored), msg.post_quantum, QString::fromStdString(msg.sender_fingerprint)),
                             false);
         }
     }
@@ -310,7 +308,7 @@ public:
                                               received_datetime,
                                               status,
                                               (char*)&msg.vchMessage[0],
-                                              GetPaidFundingTxid(smsgStored)),
+                                              GetPaidFundingTxid(smsgStored), msg.post_quantum, QString::fromStdString(msg.sender_fingerprint)),
                             false);
         }
     }
@@ -393,13 +391,12 @@ bool MessageModel::getAddressOrPubkey(QString &address, QString &pubkey) const
     CBitcoinAddress addressParsed(address.toStdString());
      if(addressParsed.IsValid()) {
         CKeyID destinationAddress;
-        CPubKey destinationKey;
-         addressParsed.GetKeyID(destinationAddress);
-         if (smsgModule.GetStoredKey(destinationAddress, destinationKey) != 0
-            && smsgModule.GetLocalKey(destinationAddress, destinationKey) != 0)
+        smsg::PQMessagingPublicKey destinationKey;
+         if (!addressParsed.GetKeyID(destinationAddress) ||
+             smsgModule.GetPQPublicKey(destinationAddress, destinationKey) != smsg::SMSG_NO_ERROR)
             return false;
          address = QString::fromStdString(CBitcoinAddress(destinationAddress).ToString());
-        pubkey = EncodeBase58(destinationKey.Raw()).c_str();
+        pubkey = QString::fromStdString(smsg::EncodePQChatKey(destinationKey));
         return true;
     }
     return false;
@@ -444,7 +441,7 @@ bool MessageModel::getAddressOrPubkey(QString &address, QString &pubkey) const
             paidMessage ? 1 : 0,
             retentionDays);
         if (!pubkey.empty()) {
-            smsgModule.AddAddress(sendTo, pubkey);
+            if (smsgModule.AddAddress(sendTo, pubkey) != smsg::SMSG_NO_ERROR) return MessageCreationFailed;
         }
         
         std::string sError;
@@ -513,12 +510,16 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const
         messageLabel = rec->from_address;
     }
     const QString html = QStringLiteral(
-        "<span style=\"color:#FF9A2F; font-size:12px;\">%1</span><br>"
-        "<span style=\"color:#FFFFFF;\">%2</span><br>"
-        "<span style=\"color:#5CFF7A;\">%3</span>")
+        "<span style=\"color:%5; font-size:12px;\">%1</span><br>"
+        "<span style=\"color:%6;\">%2</span><br>"
+        "<span style=\"color:%6;\">%3</span><br>"
+        "<span style=\"color:%5;\">%4</span>")
         .arg(rec->received_datetime.toString(),
-             messageLabel,
-             rec->message);
+             GUIUtil::HtmlEscape(messageLabel),
+             GUIUtil::HtmlEscape(rec->message, true),
+             rec->post_quantum ? tr("PQ encrypted") : tr("Legacy encryption"),
+             WalletTheme::color(WalletTheme::Color::Muted).name(),
+             WalletTheme::color(WalletTheme::Color::Text).name());
      switch(role)
     {
     /*

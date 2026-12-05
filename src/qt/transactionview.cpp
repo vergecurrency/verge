@@ -15,8 +15,10 @@
 #include <qt/transactiondescdialog.h>
 #include <qt/transactionfilterproxy.h>
 #include <qt/transactionrecord.h>
+#include <qt/transactionstatusdelegate.h>
 #include <qt/transactiontablemodel.h>
 #include <qt/walletmodel.h>
+#include <qt/wallettheme.h>
 
 #include <ui_interface.h>
 
@@ -24,7 +26,6 @@
 #include <QDateTimeEdit>
 #include <QDesktopServices>
 #include <QDoubleValidator>
-#include <QGraphicsDropShadowEffect>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -38,17 +39,6 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
-namespace {
-void ApplyCardShadow(QWidget* widget, qreal blur = 28.0, qreal dy = 10.0, int alpha = 84)
-{
-    if (!widget) return;
-    QGraphicsDropShadowEffect* effect = new QGraphicsDropShadowEffect(widget);
-    effect->setBlurRadius(blur);
-    effect->setOffset(0, dy);
-    effect->setColor(QColor(88, 28, 140, alpha));
-    widget->setGraphicsEffect(effect);
-}
-}
 
 TransactionView::TransactionView(const PlatformStyle *platformStyle, QWidget *parent) :
     QWidget(parent), model(0), transactionProxyModel(0),
@@ -60,7 +50,7 @@ TransactionView::TransactionView(const PlatformStyle *platformStyle, QWidget *pa
 
     QHBoxLayout *hlayout = new QHBoxLayout();
     hlayout->setObjectName("TransactionFilterBarLayout");
-    hlayout->setContentsMargins(18,18,18,14);
+    hlayout->setContentsMargins(0,0,0,0);
 
     if (platformStyle->getUseExtraSpacing()) {
         hlayout->setSpacing(8);
@@ -70,20 +60,19 @@ TransactionView::TransactionView(const PlatformStyle *platformStyle, QWidget *pa
 
     watchOnlyWidget = new QComboBox(this);
     watchOnlyWidget->setObjectName("TransactionFilterCompact");
-    watchOnlyWidget->setFixedWidth(24);
-    watchOnlyWidget->addItem("", TransactionFilterProxy::WatchOnlyFilter_All);
-    watchOnlyWidget->addItem(platformStyle->SingleColorIcon(":/icons/eye_plus"), "", TransactionFilterProxy::WatchOnlyFilter_Yes);
-    watchOnlyWidget->addItem(platformStyle->SingleColorIcon(":/icons/eye_minus"), "", TransactionFilterProxy::WatchOnlyFilter_No);
+    watchOnlyWidget->setMinimumWidth(145);
+    watchOnlyWidget->setToolTip(tr("Filter watch-only transactions"));
+    watchOnlyWidget->addItem(tr("All funds"), TransactionFilterProxy::WatchOnlyFilter_All);
+    watchOnlyWidget->addItem(tr("Watch-only"), TransactionFilterProxy::WatchOnlyFilter_Yes);
+    watchOnlyWidget->addItem(tr("Spendable"), TransactionFilterProxy::WatchOnlyFilter_No);
     hlayout->addWidget(watchOnlyWidget);
 
     dateWidget = new QComboBox(this);
     dateWidget->setObjectName("TransactionFilterSelect");
-    if (platformStyle->getUseExtraSpacing()) {
-        dateWidget->setFixedWidth(121);
-    } else {
-        dateWidget->setFixedWidth(120);
-    }
-    dateWidget->addItem(tr("All"), All);
+    dateWidget->setMinimumWidth(150);
+    dateWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    dateWidget->setToolTip(tr("Transaction date"));
+    dateWidget->addItem(tr("Any date"), All);
     dateWidget->addItem(tr("Today"), Today);
     dateWidget->addItem(tr("This week"), ThisWeek);
     dateWidget->addItem(tr("This month"), ThisMonth);
@@ -94,13 +83,11 @@ TransactionView::TransactionView(const PlatformStyle *platformStyle, QWidget *pa
 
     typeWidget = new QComboBox(this);
     typeWidget->setObjectName("TransactionFilterSelect");
-    if (platformStyle->getUseExtraSpacing()) {
-        typeWidget->setFixedWidth(121);
-    } else {
-        typeWidget->setFixedWidth(120);
-    }
+    typeWidget->setMinimumWidth(170);
+    typeWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    typeWidget->setToolTip(tr("Transaction type"));
 
-    typeWidget->addItem(tr("All"), TransactionFilterProxy::ALL_TYPES);
+    typeWidget->addItem(tr("All types"), TransactionFilterProxy::ALL_TYPES);
     typeWidget->addItem(tr("Received with"), TransactionFilterProxy::TYPE(TransactionRecord::RecvWithAddress) |
                                         TransactionFilterProxy::TYPE(TransactionRecord::RecvFromOther));
     typeWidget->addItem(tr("Sent to"), TransactionFilterProxy::TYPE(TransactionRecord::SendToAddress) |
@@ -116,18 +103,17 @@ TransactionView::TransactionView(const PlatformStyle *platformStyle, QWidget *pa
 #if QT_VERSION >= 0x040700
     search_widget->setPlaceholderText(tr("Enter address, transaction id, or label to search"));
 #endif
-    hlayout->addWidget(search_widget);
+    search_widget->setClearButtonEnabled(true);
+    search_widget->addAction(WalletTheme::icon("search"), QLineEdit::LeadingPosition);
 
     amountWidget = new QLineEdit(this);
     amountWidget->setObjectName("TransactionFilterAmount");
 #if QT_VERSION >= 0x040700
     amountWidget->setPlaceholderText(tr("Min amount"));
 #endif
-    if (platformStyle->getUseExtraSpacing()) {
-        amountWidget->setFixedWidth(97);
-    } else {
-        amountWidget->setFixedWidth(100);
-    }
+    amountWidget->setMinimumWidth(140);
+    amountWidget->setMaximumWidth(190);
+    amountWidget->setToolTip(tr("Minimum transaction amount"));
     amountWidget->setValidator(new QDoubleValidator(0, 1e20, 6, this));
     hlayout->addWidget(amountWidget);
 
@@ -147,7 +133,14 @@ TransactionView::TransactionView(const PlatformStyle *platformStyle, QWidget *pa
     vlayout->setSpacing(12);
 
     QTableView *view = new QTableView(this);
-    vlayout->addLayout(hlayout);
+    QWidget* filterBar = new QWidget(this);
+    filterBar->setObjectName("TransactionsFilterBar");
+    QVBoxLayout* filters = new QVBoxLayout(filterBar);
+    filters->setContentsMargins(12, 12, 12, 12);
+    filters->setSpacing(10);
+    filters->addLayout(hlayout);
+    filters->addWidget(search_widget);
+    vlayout->addWidget(filterBar);
     vlayout->addWidget(createDateRangeWidget());
     vlayout->addWidget(view);
     int width = view->verticalScrollBar()->sizeHint().width();
@@ -175,11 +168,13 @@ TransactionView::TransactionView(const PlatformStyle *platformStyle, QWidget *pa
     transactionView->setFrameShape(QFrame::NoFrame);
     transactionView->setWordWrap(false);
     transactionView->setSortingEnabled(true);
+    transactionView->setItemDelegateForColumn(
+        TransactionTableModel::Status, new TransactionStatusDelegate(transactionView));
     transactionView->setCornerButtonEnabled(false);
-    transactionView->verticalHeader()->setDefaultSectionSize(44);
+    transactionView->verticalHeader()->setDefaultSectionSize(qMax(44,
+        TransactionStatusDelegate::maximumBadgeSize(transactionView->font()).height() + 12));
     transactionView->horizontalHeader()->setStretchLastSection(false);
     transactionView->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    ApplyCardShadow(transactionView);
 
     // Actions
     abandonAction = new QAction(tr("Abandon transaction"), this);
@@ -254,7 +249,8 @@ void TransactionView::setModel(WalletModel *_model)
         transactionView->sortByColumn(TransactionTableModel::Date, Qt::DescendingOrder);
         transactionView->verticalHeader()->hide();
 
-        transactionView->setColumnWidth(TransactionTableModel::Status, STATUS_COLUMN_WIDTH);
+        transactionView->setColumnWidth(TransactionTableModel::Status, qMax(static_cast<int>(STATUS_COLUMN_WIDTH),
+            TransactionStatusDelegate::maximumBadgeSize(transactionView->font()).width() + 16));
         transactionView->setColumnWidth(TransactionTableModel::Watchonly, WATCHONLY_COLUMN_WIDTH);
         transactionView->setColumnWidth(TransactionTableModel::Date, DATE_COLUMN_WIDTH);
         transactionView->setColumnWidth(TransactionTableModel::Type, TYPE_COLUMN_WIDTH);
@@ -598,7 +594,6 @@ QWidget *TransactionView::createDateRangeWidget()
 
     // Hide by default
     dateRangeWidget->setVisible(false);
-    ApplyCardShadow(dateRangeWidget, 24.0, 8.0, 72);
 
     // Notify on change
     connect(dateFrom, SIGNAL(dateChanged(QDate)), this, SLOT(dateRangeChanged()));

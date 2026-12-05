@@ -1,15 +1,15 @@
 ]\dnl require autoconf 2.60 (AS_ECHO/AS_ECHO_N)
 AC_PREREQ([2.60])
-define(_CLIENT_VERSION_MAJOR, 26)
-define(_CLIENT_VERSION_MINOR, 10)
-define(_CLIENT_VERSION_REVISION, 2)
-define(_CLIENT_VERSION_BUILD, 0)
+define(_CLIENT_VERSION_MAJOR, 27)
+define(_CLIENT_VERSION_MINOR, 0)
+define(_CLIENT_VERSION_REVISION, 1)
+define(_CLIENT_VERSION_BUILD, 1)
 define(_CLIENT_VERSION_RC, 0)
 define(_CLIENT_VERSION_IS_RELEASE, true)
 define(_COPYRIGHT_YEAR, 2026)
 define(_COPYRIGHT_HOLDERS,[The %s developers])
 define(_COPYRIGHT_HOLDERS_SUBSTITUTION,[[Verge Core]])
-AC_INIT([Verge Core],m4_join([.], _CLIENT_VERSION_MAJOR, _CLIENT_VERSION_MINOR, _CLIENT_VERSION_REVISION, m4_if(_CLIENT_VERSION_BUILD, [0], [], _CLIENT_VERSION_BUILD))m4_if(_CLIENT_VERSION_RC, [0], [], [rc]_CLIENT_VERSION_RC),[https://github.com/vergecurrency/verge/issues],[verge],[https://vergecurrency.com/])
+AC_INIT([Verge Core],m4_join([.], _CLIENT_VERSION_MAJOR, _CLIENT_VERSION_MINOR, _CLIENT_VERSION_REVISION, m4_if(_CLIENT_VERSION_BUILD, [0], [], _CLIENT_VERSION_BUILD))m4_if(_CLIENT_VERSION_RC, [0], [], [.rc]_CLIENT_VERSION_RC),[https://github.com/vergecurrency/verge/issues],[verge],[https://vergecurrency.com/])
 AC_CONFIG_SRCDIR([src/validation.cpp])
 AC_CONFIG_HEADERS([src/config/verge-config.h])
 AC_CONFIG_AUX_DIR([build-aux])
@@ -1168,6 +1168,27 @@ AC_CHECK_DECLS([EVP_MD_CTX_new],,,[AC_INCLUDES_DEFAULT
 ])
 CXXFLAGS="${save_CXXFLAGS}"
 
+dnl Exercise the typed stack wrappers, which can require version-specific symbols.
+dnl Keep the same OpenSSL-first include order used by VERGE_INCLUDES.
+save_CPPFLAGS="$CPPFLAGS"
+save_LIBS="$LIBS"
+CPPFLAGS="$CRYPTO_CFLAGS $SSL_CFLAGS $BDB_CPPFLAGS $BOOST_CPPFLAGS $CPPFLAGS"
+LIBS="$SSL_LIBS $CRYPTO_LIBS $LIBS"
+AC_MSG_CHECKING([whether OpenSSL headers and libraries link together])
+AC_LINK_IFELSE([AC_LANG_PROGRAM([[
+  #include <openssl/x509.h>
+]], [[
+  STACK_OF(X509)* chain = sk_X509_new_null();
+  if (chain == nullptr) return 1;
+  sk_X509_push(chain, nullptr);
+  sk_X509_free(chain);
+]])],
+  [AC_MSG_RESULT(yes)],
+  [AC_MSG_RESULT(no)
+   AC_MSG_ERROR([OpenSSL headers and libraries are incompatible. Select matching CRYPTO_CFLAGS, SSL_CFLAGS, CRYPTO_LIBS and SSL_LIBS; check config.log for the failed link.])])
+CPPFLAGS="$save_CPPFLAGS"
+LIBS="$save_LIBS"
+
 dnl univalue check
 
 need_bundled_univalue=yes
@@ -1469,7 +1490,7 @@ if test x$need_bundled_univalue = xyes; then
   AC_CONFIG_SUBDIRS([src/univalue])
 fi
 
-AX_SUBDIRS_CONFIGURE([src/secp256k1], [[--disable-shared], [--with-pic], [--with-bignum=no], [--enable-module-recovery], [--enable-experimental], [--enable-module-ecdh]])
+AX_SUBDIRS_CONFIGURE([src/secp256k1], [[--disable-shared], [--with-pic], [--with-bignum=no], [--enable-module-recovery], [--enable-experimental], [--enable-module-ecdh], [--enable-module-extrakeys], [--enable-module-schnorrsig]])
 
 if test x$TARGET_OS = xdarwin; then
   dnl Homebrew/OpenSSL 4 on macOS still ships engine headers, but the legacy

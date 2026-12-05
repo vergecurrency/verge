@@ -21,6 +21,7 @@
 #include <wallet/coinselection.h>
 #include <wallet/walletdb.h>
 #include <wallet/rpcwallet.h>
+#include <smsg/pqcrypto.h>
 
 #include <algorithm>
 #include <atomic>
@@ -75,6 +76,7 @@ class CScript;
 class CTxMemPool;
 class CBlockPolicyEstimator;
 class CWalletTx;
+namespace pos { struct UnbondData; }
 struct FeeCalculation;
 enum class FeeEstimateMode;
 
@@ -94,7 +96,10 @@ enum WalletFeature
 
     FEATURE_PRE_SPLIT_KEYPOOL = 169900, // Upgraded to HD SPLIT and can have a pre-split keypool
 
-    FEATURE_LATEST = FEATURE_PRE_SPLIT_KEYPOOL
+    FEATURE_LATEST = FEATURE_PRE_SPLIT_KEYPOOL,
+    // Written only when a PQ key is persisted; older 27.0.0 betas must refuse it.
+    FEATURE_PQ_KEYS = 27000100,
+    FEATURE_SMSG_PQ_KEYS = 27000101
 };
 
 enum class OutputType {
@@ -182,6 +187,32 @@ struct CRecipient
     CScript scriptPubKey;
     CAmount nAmount;
     bool fSubtractFeeFromAmount;
+};
+
+struct WalletProtectionBalance
+{
+    CAmount available{0};
+    CAmount pending{0};
+    CAmount immature{0};
+    CAmount bonded{0};
+    CAmount unbonding{0};
+
+    CAmount Total() const { return available + pending + immature + bonded + unbonding; }
+};
+
+struct WalletProtectionBalances
+{
+    WalletProtectionBalance legacy;
+    WalletProtectionBalance pq;
+};
+
+struct WalletPQMigration
+{
+    CAmount amount{0};
+    CAmount fee{0};
+    CAmount remaining{0};
+    size_t inputs{0};
+    std::string address;
 };
 
 typedef std::map<std::string, std::string> mapValue_t;
@@ -466,6 +497,7 @@ public:
     CAmount GetCredit(const isminefilter& filter) const;
     CAmount GetImmatureCredit(bool fUseCache=true) const;
     CAmount GetAvailableCredit(bool fUseCache=true, const isminefilter& filter=ISMINE_SPENDABLE) const;
+    int64_t GetUnbondUnlockHeight(const pos::UnbondData& unbond) const;
     CAmount GetImmatureWatchOnlyCredit(const bool fUseCache=true) const;
     CAmount GetChange() const;
 
@@ -673,6 +705,7 @@ struct CoinEligibilityFilter
     CoinEligibilityFilter(int conf_mine, int conf_theirs, uint64_t max_ancestors, uint64_t max_descendants) : conf_mine(conf_mine), conf_theirs(conf_theirs), max_ancestors(max_ancestors), max_descendants(max_descendants) {}
 };
 
+namespace Consensus { struct Params; }
 class WalletRescanReserver; //forward declarations for ScanForWalletTransactions/RescanFromTime
 /**
  * A CWallet is an extension of a keystore, which also maintains a set of transactions and balances,
@@ -688,6 +721,16 @@ private:
 
     WalletBatch *encrypted_batch = nullptr;
 
+    struct SmsgPQRecord {
+        std::vector<unsigned char> public_key;
+        smsg::PQSecret seed;
+        std::vector<unsigned char> ciphertext;
+    };
+    std::map<CKeyID, SmsgPQRecord> m_smsg_pq_keys;
+    std::map<CKeyID, std::vector<unsigned char>> m_smsg_pq_contacts;
+    bool EncryptSmsgPQKeys(const CKeyingMaterial& master);
+    bool CheckSmsgPQKeys(const CKeyingMaterial& master) const;
+
     //! the current wallet version: clients below this version are not able to load the wallet
     int nWalletVersion = FEATURE_BASE;
 
@@ -697,6 +740,20 @@ private:
     int64_t nNextResend = 0;
     int64_t nLastResend = 0;
     bool fBroadcastTransactions = false;
+    bool m_pq_first{false};
+    bool m_staking_enabled{false};
+    CAmount m_staking_reserve_balance{0};
+    bool m_have_staking_attempt{false};
+    COutPoint m_pos_vote_cursor;
+    uint64_t m_last_staking_slot{0};
+    int64_t m_last_automatic_bond_attempt{0};
+    std::map<PoSSigningKey, PoSSigningHistory> m_pos_signing_history;
+    bool m_pos_signing_failed{false};
+    std::map<uint256, bool> m_pq_internal_pool GUARDED_BY(cs_wallet);
+    std::set<uint256> m_pq_reserved_keys GUARDED_BY(cs_wallet);
+    void PersistPoSSigningHistory(const PoSSigningKey& key,
+                                 const PoSSigningHistory& history)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     /**
      * Used to keep track of spent outpoints, and
@@ -888,6 +945,34 @@ public:
     CPubKey GenerateNewKey(WalletBatch& batch, bool internal = false) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! Adds a key to the store, and saves it to disk.
     bool AddKeyPubKey(const CKey& key, const CPubKey &pubkey) override EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool AddPQKey(const pos::experimental::MLDSA44Key& key,
+                  const std::vector<unsigned char>& public_key) override;
+    bool AddCryptedPQKey(const std::vector<unsigned char>& public_key,
+                         const std::vector<unsigned char>& ciphertext) override;
+    bool LoadPQKey(const pos::experimental::MLDSA44Key& key,
+                   const std::vector<unsigned char>& public_key);
+    bool LoadCryptedPQKey(const std::vector<unsigned char>& public_key,
+                          const std::vector<unsigned char>& ciphertext);
+    bool GeneratePQKey(uint256& id);
+    bool TopUpPQKeyPool(size_t target = 1000);
+    bool ReservePQKey(uint256& id);
+    void KeepPQKey(const uint256& id);
+    void ReturnPQKey(const uint256& id);
+    bool LoadPQKeyPool(const uint256& id, bool backed_up);
+    bool CheckPQKeyPool() const;
+    size_t GetPQKeyPoolSize(bool backed_up_only = false) const;
+    bool HasPQKeys() const;
+    bool HasSmsgPQData() const;
+    bool GenerateSmsgPQKey(const CKeyID& address);
+    bool GetSmsgPQPublicKey(const CKeyID& address, smsg::PQMessagingPublicKey& key) const;
+    bool GetSmsgPQKey(const CKeyID& address, smsg::PQMessagingKey& key) const;
+    bool LoadSmsgPQKey(const CKeyID& address, const std::vector<unsigned char>& public_key,
+                       const smsg::PQSecret& seed, const std::vector<unsigned char>& ciphertext);
+    bool AddSmsgPQContact(const smsg::PQMessagingPublicKey& key);
+    bool GetSmsgPQContact(const CKeyID& address, smsg::PQMessagingPublicKey& key) const;
+    bool LoadSmsgPQContact(const CKeyID& address, const std::vector<unsigned char>& public_key);
+    bool AddPQMultisigPolicy(const std::vector<unsigned char>& encoded) override;
+    bool LoadPQMultisigPolicy(const std::vector<unsigned char>& encoded);
     bool AddKeyPubKeyWithDB(WalletBatch &batch,const CKey& key, const CPubKey &pubkey) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! Adds a key to the store, without saving it to disk (used by LoadWallet)
     bool LoadKey(const CKey& key, const CPubKey &pubkey) { return CCryptoKeyStore::AddKeyPubKey(key, pubkey); }
@@ -963,6 +1048,11 @@ public:
     CAmount GetImmatureWatchOnlyBalance() const;
     CAmount GetLegacyBalance(const isminefilter& filter, int minDepth, const std::string* account) const;
     CAmount GetAvailableBalance(const CCoinControl* coinControl = nullptr) const;
+    WalletProtectionBalances GetProtectionBalances() const;
+
+    // Prepare one bounded sweep of confirmed, unlocked classical outputs. Never broadcasts.
+    bool CreateLegacyPQMigration(CTransactionRef& tx, CReserveKey& reservekey,
+                                WalletPQMigration& migration, std::string& error);
 
     OutputType TransactionChangeType(OutputType change_type, const std::vector<CRecipient>& vecSend);
 
@@ -1019,6 +1109,9 @@ public:
     OutputType m_default_address_type{DEFAULT_ADDRESS_TYPE};
     OutputType m_default_change_type{DEFAULT_CHANGE_TYPE};
 
+    bool IsPQFirst() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) { return m_pq_first; }
+    void LoadPQFirst(bool enabled) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) { m_pq_first = enabled; }
+
     bool NewKeyPool();
     size_t KeypoolCountExternalKeys() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     bool TopUpKeyPool(unsigned int kpSize = 0);
@@ -1047,6 +1140,56 @@ public:
      */
     void MarkReserveKeysAsUsed(int64_t keypool_id) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     const std::map<CKeyID, int64_t>& GetAllReserveKeys() const { return m_pool_key_to_index; }
+    bool IsStakingEnabled() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
+    {
+        return m_staking_enabled;
+    }
+    bool SetStakingEnabled(bool enabled) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool RecordPoSBlockSigning(const Consensus::Params& params,
+                              const pos::StakeProof& proof,
+                              const pos::BlockAuthorization& authorization)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool RecordPoSVoteSigning(const Consensus::Params& params,
+                             const pos::CheckpointVote& vote,
+                             const unsigned char public_key[32])
+        EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool LoadPoSSigningHistory(const PoSSigningKey& key,
+                              const PoSSigningHistory& history)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool MarkStakingAttempt(uint64_t slot, bool force = false) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
+    {
+        if (!force && m_have_staking_attempt && m_last_staking_slot == slot) return false;
+        m_have_staking_attempt = true;
+        m_last_staking_slot = slot;
+        return true;
+    }
+    const COutPoint& PoSVoteCursor() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
+    {
+        return m_pos_vote_cursor;
+    }
+    void MarkPoSVoteSubmitted(const COutPoint& bond) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
+    {
+        m_pos_vote_cursor = bond;
+    }
+    bool MarkAutomaticBondAttempt(int64_t now) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
+    {
+        if (m_last_automatic_bond_attempt != 0 && now - m_last_automatic_bond_attempt < 60) return false;
+        m_last_automatic_bond_attempt = now;
+        return true;
+    }
+    bool SetStakingReserveBalance(CAmount reserve) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    void LoadStakingEnabled(bool enabled) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
+    {
+        m_staking_enabled = enabled;
+    }
+    CAmount GetStakingReserveBalance() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
+    {
+        return m_staking_reserve_balance;
+    }
+    void LoadStakingReserveBalance(CAmount reserve) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
+    {
+        m_staking_reserve_balance = reserve;
+    }
 
     std::set<std::set<CTxDestination>> GetAddressGroupings() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     std::map<CTxDestination, CAmount> GetAddressBalances();
@@ -1229,6 +1372,7 @@ protected:
     int64_t nIndex;
     CPubKey vchPubKey;
     bool fInternal;
+    uint256 m_pq_key;
 public:
     explicit CReserveKey(CWallet* pwalletIn)
     {
@@ -1248,6 +1392,7 @@ public:
 
     void ReturnKey();
     bool GetReservedKey(CPubKey &pubkey, bool internal = false);
+    bool GetReservedPQKey(uint256& id);
     void KeepKey();
     void KeepScript() override { KeepKey(); }
 };

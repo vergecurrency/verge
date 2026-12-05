@@ -5,6 +5,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <wallet/wallet.h>
+#include <script/pq.h>
+#include <pos/pqcrypto.h>
 
 #include <checkpoints.h>
 #include <chain.h>
@@ -20,6 +22,7 @@
 #include <policy/fees.h>
 #include <policy/policy.h>
 #include <policy/rbf.h>
+#include <pos/stake.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <script/script.h>
@@ -102,6 +105,8 @@ private:
 
 public:
     CAffectedKeysVisitor(const CKeyStore &keystoreIn, std::vector<CKeyID> &vKeysIn) : keystore(keystoreIn), vKeys(vKeysIn) {}
+    void operator()(const PQKeyHash&) {}
+    void operator()(const PQPolicyHash&) {}
 
     void Process(const CScript &script) {
         txnouttype type;
@@ -158,6 +163,10 @@ const CWalletTx* CWallet::GetWalletTx(const uint256& hash) const
 CPubKey CWallet::GenerateNewKey(WalletBatch &batch, bool internal)
 {
     AssertLockHeld(cs_wallet); // mapKeyMetadata
+    // PQ-first wallets only need a classical HD seed when a classical key is requested.
+    if (m_pq_first && !IsHDEnabled() && !SetHDSeed(GenerateNewSeed())) {
+        throw std::runtime_error(std::string(__func__) + ": Storing HD seed failed");
+    }
     bool fCompressed = CanSupportFeature(FEATURE_COMPRPUBKEY); // default to compressed public keys if we want 0.6.0 wallets
 
     CKey secret;
@@ -296,11 +305,530 @@ bool CWallet::AddCryptedKey(const CPubKey &vchPubKey,
     }
 }
 
+bool CWallet::AddPQKey(const pos::experimental::MLDSA44Key& key,
+                       const std::vector<unsigned char>& public_key)
+{
+    LOCK2(cs_wallet, cs_KeyStore);
+    std::vector<unsigned char> derived, ciphertext;
+    CKeyingMaterial seed;
+    const uint256 id = pos::experimental::GetMLDSA44KeyId(public_key);
+    if (id.IsNull() || !key.GetPublicKey(derived) || derived != public_key ||
+        !key.GetSeed(seed) || IsLocked()) return false;
+    if (HavePQKey(id)) {
+        return GetPQPubKey(id, derived) && derived == public_key;
+    }
+    if (IsCrypted() && !EncryptSecret(vMasterKey, seed, id, ciphertext)) return false;
+    WalletBatch batch(*database);
+    if (!batch.TxnBegin()) return false;
+    if (!batch.WriteMinVersion(std::max(nWalletVersion, int(FEATURE_PQ_KEYS))) ||
+        (m_pq_first && !batch.WritePQFirst()) ||
+        !(IsCrypted() ? batch.WriteCryptedPQKey(public_key, ciphertext, false)
+                      : batch.WritePQKey(public_key, seed)) ||
+        !batch.TxnCommit(true)) {
+        batch.TxnAbort();
+        return false;
+    }
+    LoadMinVersion(std::max(nWalletVersion, int(FEATURE_PQ_KEYS)));
+    return IsCrypted() ? CCryptoKeyStore::AddCryptedPQKey(public_key, ciphertext)
+                      : CBasicKeyStore::AddPQKey(key, public_key);
+}
+
+bool CWallet::AddCryptedPQKey(const std::vector<unsigned char>& public_key,
+                              const std::vector<unsigned char>& ciphertext)
+{
+    LOCK2(cs_wallet, cs_KeyStore);
+    const uint256 id = pos::experimental::GetMLDSA44KeyId(public_key);
+    if (id.IsNull() || ciphertext.size() != 48 || !IsCrypted()) return false;
+    const auto existing = mapCryptedPQKeys.find(id);
+    if (existing != mapCryptedPQKeys.end()) {
+        return existing->second.first == public_key && existing->second.second == ciphertext;
+    }
+    const int minimum_version = std::max(nWalletVersion, int(FEATURE_PQ_KEYS));
+    if (encrypted_batch) {
+        if (!encrypted_batch->WriteMinVersion(minimum_version) ||
+            !encrypted_batch->WriteCryptedPQKey(public_key, ciphertext, true)) return false;
+    } else {
+        WalletBatch batch(*database);
+        if (!batch.TxnBegin()) return false;
+        if (!batch.WriteMinVersion(minimum_version) ||
+            !batch.WriteCryptedPQKey(public_key, ciphertext, false) ||
+            !batch.TxnCommit(true)) {
+            batch.TxnAbort();
+            return false;
+        }
+    }
+    LoadMinVersion(minimum_version);
+    return CCryptoKeyStore::AddCryptedPQKey(public_key, ciphertext);
+}
+
+bool CWallet::LoadPQKey(const pos::experimental::MLDSA44Key& key,
+                        const std::vector<unsigned char>& public_key)
+{
+    return !IsCrypted() && CBasicKeyStore::AddPQKey(key, public_key);
+}
+
+bool CWallet::LoadCryptedPQKey(const std::vector<unsigned char>& public_key,
+                               const std::vector<unsigned char>& ciphertext)
+{
+    return CCryptoKeyStore::AddCryptedPQKey(public_key, ciphertext);
+}
+
+bool CWallet::GeneratePQKey(uint256& id)
+{
+    id.SetNull();
+    pos::experimental::MLDSA44Key key;
+    std::vector<unsigned char> public_key;
+    if (!key.MakeNewKey() || !key.GetPublicKey(public_key) ||
+        !AddPQKey(key, public_key)) return false;
+    id = pos::experimental::GetMLDSA44KeyId(public_key);
+    return !id.IsNull();
+}
+
+bool CWallet::TopUpPQKeyPool(size_t target)
+{
+    LOCK2(cs_wallet, cs_KeyStore);
+    if (target > 10000 || IsLocked()) return false;
+    if (m_pq_internal_pool.size() >= target) return true;
+    struct PendingKey {
+        pos::experimental::MLDSA44Key key;
+        std::vector<unsigned char> public_key, ciphertext;
+        uint256 id;
+    };
+    std::vector<PendingKey> pending(target - m_pq_internal_pool.size());
+    WalletBatch batch(*database);
+    if (!batch.TxnBegin()) return false;
+    const int version = std::max(nWalletVersion, int(FEATURE_PQ_KEYS));
+    bool ok = batch.WriteMinVersion(version);
+    for (auto& item : pending) {
+        CKeyingMaterial seed;
+        if (!ok || !item.key.MakeNewKey() || !item.key.GetPublicKey(item.public_key) ||
+            !item.key.GetSeed(seed)) { ok = false; break; }
+        item.id = pos::experimental::GetMLDSA44KeyId(item.public_key);
+        if (item.id.IsNull() || HavePQKey(item.id) ||
+            (IsCrypted() && !EncryptSecret(vMasterKey, seed, item.id, item.ciphertext)) ||
+            !(IsCrypted() ? batch.WriteCryptedPQKey(item.public_key, item.ciphertext, false) :
+                           batch.WritePQKey(item.public_key, seed)) ||
+            !batch.WritePQPool(item.id, false)) { ok = false; break; }
+    }
+    if (!ok || !batch.TxnCommit(true)) {
+        batch.TxnAbort();
+        return false;
+    }
+    LoadMinVersion(version);
+    for (const auto& item : pending) {
+        if (!(IsCrypted() ? CCryptoKeyStore::AddCryptedPQKey(item.public_key, item.ciphertext) :
+                           CBasicKeyStore::AddPQKey(item.key, item.public_key))) {
+            throw std::runtime_error("Unable to load persisted PQ internal key pool");
+        }
+        m_pq_internal_pool.emplace(item.id, false);
+    }
+    return true;
+}
+
+bool CWallet::LoadPQKeyPool(const uint256& id, bool backed_up)
+{
+    AssertLockHeld(cs_wallet);
+    return !id.IsNull() && m_pq_internal_pool.emplace(id, backed_up).second;
+}
+
+bool CWallet::CheckPQKeyPool() const
+{
+    LOCK(cs_wallet);
+    for (const auto& item : m_pq_internal_pool) if (!HavePQKey(item.first)) return false;
+    return true;
+}
+
+size_t CWallet::GetPQKeyPoolSize(bool backed_up_only) const
+{
+    LOCK(cs_wallet);
+    size_t count = 0;
+    for (const auto& item : m_pq_internal_pool) {
+        if ((!backed_up_only || item.second) && m_pq_reserved_keys.count(item.first) == 0) ++count;
+    }
+    return count;
+}
+
+bool CWallet::ReservePQKey(uint256& id)
+{
+    LOCK(cs_wallet);
+    id.SetNull();
+    for (const auto& item : m_pq_internal_pool) {
+        if (item.second && m_pq_reserved_keys.insert(item.first).second) {
+            id = item.first;
+            return true;
+        }
+    }
+    return false;
+}
+
+void CWallet::KeepPQKey(const uint256& id)
+{
+    LOCK(cs_wallet);
+    if (m_pq_internal_pool.count(id) == 0) return;
+    WalletBatch batch(*database);
+    if (!batch.TxnBegin() || !batch.ErasePQPool(id) || !batch.TxnCommit(true)) {
+        batch.TxnAbort();
+        throw std::runtime_error("Unable to persist PQ internal key consumption");
+    }
+    m_pq_internal_pool.erase(id);
+    m_pq_reserved_keys.erase(id);
+}
+
+void CWallet::ReturnPQKey(const uint256& id)
+{
+    LOCK(cs_wallet);
+    m_pq_reserved_keys.erase(id);
+}
+
+bool CWallet::AddPQMultisigPolicy(const std::vector<unsigned char>& encoded)
+{
+    LOCK2(cs_wallet, cs_KeyStore);
+    PQMultisigPolicy policy;
+    if (!DecodePQMultisigPolicy(encoded, policy)) return false;
+    const uint256 id = GetPQMultisigPolicyId(policy);
+    std::vector<unsigned char> existing;
+    if (GetPQMultisigPolicy(id, existing)) return existing == encoded;
+    const CScript script = GetPQMultisigScript(id);
+    CKeyMetadata metadata;
+    metadata.nCreateTime = GetTime();
+    WalletBatch batch(*database);
+    if (!batch.TxnBegin()) return false;
+    const int minimum_version = std::max(nWalletVersion, int(FEATURE_PQ_KEYS));
+    if (!batch.WriteMinVersion(minimum_version) || !batch.WritePQMultisigPolicy(id, encoded) ||
+        !batch.WriteWatchOnly(script, metadata) || !batch.TxnCommit(true)) {
+        batch.TxnAbort();
+        return false;
+    }
+    LoadMinVersion(minimum_version);
+    if (!LoadPQMultisigPolicy(encoded)) return false;
+    m_script_metadata[CScriptID(script)] = metadata;
+    UpdateTimeFirstKey(metadata.nCreateTime);
+    MarkDirty();
+    NotifyWatchonlyChanged(true);
+    return true;
+}
+
+bool CWallet::LoadPQMultisigPolicy(const std::vector<unsigned char>& encoded)
+{
+    PQMultisigPolicy policy;
+    return DecodePQMultisigPolicy(encoded, policy) && CBasicKeyStore::AddPQMultisigPolicy(encoded) &&
+        LoadWatchOnly(GetPQMultisigScript(GetPQMultisigPolicyId(policy)));
+}
+
+bool CWallet::HasPQKeys() const
+{
+    LOCK(cs_KeyStore);
+    return !mapPQKeys.empty() || !mapCryptedPQKeys.empty() || !mapPQMultisigPolicies.empty();
+}
+
+bool CWallet::HasSmsgPQData() const
+{
+    LOCK(cs_wallet);
+    return !m_smsg_pq_keys.empty() || !m_smsg_pq_contacts.empty();
+}
+
+bool CWallet::GenerateSmsgPQKey(const CKeyID& address)
+{
+    LOCK(cs_wallet);
+    if (m_smsg_pq_keys.count(address)) return true;
+    if (IsLocked() || m_smsg_pq_keys.size() >= smsg::PQ_MAX_LOCAL_KEYS) return false;
+    CKey classical;
+    smsg::PQMessagingKey key;
+    smsg::PQMessagingPublicKey public_key;
+    smsg::PQSecret seed;
+    std::vector<unsigned char> ciphertext;
+    if (!GetKey(address, classical) || !key.MakeNewKey() ||
+        !key.GetPublicKey(Params().GetConsensus().nPoSNetworkId, classical.GetPubKey(), public_key) ||
+        !key.GetSeed(seed)) return false;
+    if (IsCrypted()) {
+        if (!EncryptSecret(vMasterKey, seed, public_key.Fingerprint(), ciphertext)) return false;
+        memory_cleanse(seed.data(), seed.size());
+        seed.clear();
+    }
+    WalletBatch batch(*database);
+    if (!batch.TxnBegin()) return false;
+    const int version = std::max(nWalletVersion, int(FEATURE_SMSG_PQ_KEYS));
+    if (!batch.WriteMinVersion(version) || !batch.WriteSmsgPQKey(address, public_key.Encode(), seed, ciphertext) ||
+        !batch.TxnCommit(true)) {
+        batch.TxnAbort();
+        return false;
+    }
+    LoadMinVersion(version);
+    m_smsg_pq_keys.emplace(address, SmsgPQRecord{public_key.Encode(), std::move(seed), std::move(ciphertext)});
+    return true;
+}
+
+bool CWallet::GetSmsgPQPublicKey(const CKeyID& address, smsg::PQMessagingPublicKey& key) const
+{
+    LOCK(cs_wallet);
+    key = {};
+    const auto found = m_smsg_pq_keys.find(address);
+    return found != m_smsg_pq_keys.end() && smsg::PQMessagingPublicKey::Decode(found->second.public_key, key) &&
+        key.network == Params().GetConsensus().nPoSNetworkId;
+}
+
+bool CWallet::GetSmsgPQKey(const CKeyID& address, smsg::PQMessagingKey& key) const
+{
+    LOCK(cs_wallet);
+    key.Reset();
+    const auto found = m_smsg_pq_keys.find(address);
+    if (IsLocked() || found == m_smsg_pq_keys.end()) return false;
+    smsg::PQMessagingPublicKey public_key, derived;
+    if (!smsg::PQMessagingPublicKey::Decode(found->second.public_key, public_key) ||
+        public_key.network != Params().GetConsensus().nPoSNetworkId) return false;
+    smsg::PQSecret seed;
+    if (IsCrypted()) {
+        if (!DecryptSecret(vMasterKey, found->second.ciphertext, public_key.Fingerprint(), seed)) return false;
+    } else seed = found->second.seed;
+    if (!key.SetSeed(seed) || !key.GetPublicKey(public_key.network, public_key.classical, derived) ||
+        derived.Encode() != public_key.Encode()) {
+        key.Reset();
+        return false;
+    }
+    return true;
+}
+
+bool CWallet::LoadSmsgPQKey(const CKeyID& address, const std::vector<unsigned char>& encoded,
+                           const smsg::PQSecret& seed, const std::vector<unsigned char>& ciphertext)
+{
+    LOCK(cs_wallet);
+    smsg::PQMessagingPublicKey public_key, derived;
+    if (m_smsg_pq_keys.size() >= smsg::PQ_MAX_LOCAL_KEYS || !smsg::PQMessagingAvailable() ||
+        !smsg::PQMessagingPublicKey::Decode(encoded, public_key) || public_key.classical.GetID() != address) return false;
+    if (!ciphertext.empty()) {
+        if (!seed.empty() || ciphertext.size() != 112 || !SetCrypted()) return false;
+    } else {
+        smsg::PQMessagingKey key;
+        if (IsCrypted() || !key.SetSeed(seed) || !key.GetPublicKey(public_key.network, public_key.classical, derived) ||
+            derived.Encode() != encoded) return false;
+    }
+    return m_smsg_pq_keys.emplace(address, SmsgPQRecord{encoded, seed, ciphertext}).second;
+}
+
+bool CWallet::EncryptSmsgPQKeys(const CKeyingMaterial& master)
+{
+    AssertLockHeld(cs_wallet);
+    for (auto& item : m_smsg_pq_keys) {
+        smsg::PQMessagingPublicKey key;
+        std::vector<unsigned char> ciphertext;
+        if (!smsg::PQMessagingPublicKey::Decode(item.second.public_key, key) ||
+            !EncryptSecret(master, item.second.seed, key.Fingerprint(), ciphertext) ||
+            !encrypted_batch->WriteSmsgPQKey(item.first, item.second.public_key, {}, ciphertext)) return false;
+        item.second.ciphertext = std::move(ciphertext);
+        memory_cleanse(item.second.seed.data(), item.second.seed.size());
+        item.second.seed.clear();
+    }
+    return true;
+}
+
+bool CWallet::CheckSmsgPQKeys(const CKeyingMaterial& master) const
+{
+    AssertLockHeld(cs_wallet);
+    for (const auto& item : m_smsg_pq_keys) {
+        smsg::PQMessagingPublicKey public_key, derived;
+        smsg::PQMessagingKey key;
+        smsg::PQSecret seed;
+        if (!smsg::PQMessagingPublicKey::Decode(item.second.public_key, public_key) ||
+            !DecryptSecret(master, item.second.ciphertext, public_key.Fingerprint(), seed) ||
+            !key.SetSeed(seed) || !key.GetPublicKey(public_key.network, public_key.classical, derived) ||
+            derived.Encode() != item.second.public_key) return false;
+    }
+    return true;
+}
+
+bool CWallet::LoadSmsgPQContact(const CKeyID& address, const std::vector<unsigned char>& encoded)
+{
+    LOCK(cs_wallet);
+    smsg::PQMessagingPublicKey key;
+    if (m_smsg_pq_contacts.size() >= 4096 || !smsg::PQMessagingPublicKey::Decode(encoded, key) ||
+        key.classical.GetID() != address) return false;
+    const auto found = m_smsg_pq_contacts.find(address);
+    if (found != m_smsg_pq_contacts.end()) return found->second == encoded;
+    m_smsg_pq_contacts.emplace(address, encoded);
+    return true;
+}
+
+bool CWallet::AddSmsgPQContact(const smsg::PQMessagingPublicKey& key)
+{
+    LOCK(cs_wallet);
+    if (!key.IsValid() || key.network != Params().GetConsensus().nPoSNetworkId) return false;
+    const CKeyID address = key.classical.GetID();
+    const auto encoded = key.Encode();
+    const auto found = m_smsg_pq_contacts.find(address);
+    if (found != m_smsg_pq_contacts.end()) return found->second == encoded;
+    smsg::PQMessagingPublicKey own;
+    if (HaveKey(address) && (!GetSmsgPQPublicKey(address, own) || own.Encode() != encoded)) return false;
+    if (m_smsg_pq_contacts.size() >= 4096) return false;
+    WalletBatch batch(*database);
+    const int version = std::max(nWalletVersion, int(FEATURE_SMSG_PQ_KEYS));
+    if (!batch.TxnBegin()) return false;
+    if (!batch.WriteMinVersion(version) || !batch.WriteSmsgPQContact(address, encoded) || !batch.TxnCommit(true)) {
+        batch.TxnAbort();
+        return false;
+    }
+    LoadMinVersion(version);
+    m_smsg_pq_contacts.emplace(address, encoded);
+    return true;
+}
+
+bool CWallet::GetSmsgPQContact(const CKeyID& address, smsg::PQMessagingPublicKey& key) const
+{
+    LOCK(cs_wallet);
+    const auto found = m_smsg_pq_contacts.find(address);
+    key = {};
+    return found != m_smsg_pq_contacts.end() && smsg::PQMessagingPublicKey::Decode(found->second, key) &&
+        key.network == Params().GetConsensus().nPoSNetworkId;
+}
+
 bool CWallet::LoadKeyMetadata(const CKeyID& keyID, const CKeyMetadata &meta)
 {
     AssertLockHeld(cs_wallet); // mapKeyMetadata
     UpdateTimeFirstKey(meta.nCreateTime);
     mapKeyMetadata[keyID] = meta;
+    return true;
+}
+
+bool CWallet::SetStakingEnabled(bool enabled)
+{
+    AssertLockHeld(cs_wallet);
+    if (!WalletBatch(*database).WriteStakingEnabled(enabled)) return false;
+    m_staking_enabled = enabled;
+    return true;
+}
+
+bool CWallet::SetStakingReserveBalance(CAmount reserve)
+{
+    AssertLockHeld(cs_wallet);
+    if (!MoneyRange(reserve) ||
+        !WalletBatch(*database).WriteStakingReserveBalance(reserve)) return false;
+    m_staking_reserve_balance = reserve;
+    return true;
+}
+
+namespace {
+PoSSigningKey MakePoSSigningKey(const Consensus::Params& params,
+                               const COutPoint& outpoint,
+                               const unsigned char public_key[32])
+{
+    PoSSigningKey key;
+    CHashWriter domain(SER_GETHASH, 0);
+    domain << std::string("Verge/PoSSigningJournal/v1") << params.nPoSNetworkId
+           << params.hashGenesisBlock << params.nPoSActivationHeight;
+    key.domain = domain.GetHash();
+    key.bond_outpoint = outpoint;
+    std::copy(public_key, public_key + 32, key.public_key.begin());
+    return key;
+}
+
+bool ValidSigningVote(const pos::CheckpointVote& vote)
+{
+    pos::CheckpointVote checked = vote;
+    checked.signature[0] = 1;
+    if (checked.version == 2 && checked.pq_signature.size() == pos::MLDSA44_SIGNATURE_SIZE) checked.pq_signature[0] = 1;
+    return vote.target_epoch != pos::FINAL_POW_CHECKPOINT_EPOCH &&
+        pos::CheckStructure(checked) == pos::StructureError::NONE;
+}
+} // namespace
+
+void CWallet::PersistPoSSigningHistory(const PoSSigningKey& key,
+                                     const PoSSigningHistory& history)
+{
+    AssertLockHeld(cs_wallet);
+    if (m_pos_signing_failed) {
+        throw std::runtime_error("PoS signing journal failed; restart required");
+    }
+    try {
+        // The synchronous commit below provides durability; avoid an extra
+        // full BDB checkpoint for each individual bond's vote.
+        WalletBatch batch(*database, "r+", false);
+        if (!batch.TxnBegin() || !batch.WritePoSSigningHistory(key, history) ||
+            !batch.TxnCommit(true)) {
+            batch.TxnAbort();
+            throw std::runtime_error("Unable to sync PoS signing journal");
+        }
+        m_pos_signing_history[key] = history;
+    } catch (...) {
+        // A failed/ambiguous commit must never allow an in-memory retry to
+        // authorize a signature without another durable write.
+        m_pos_signing_failed = true;
+        throw;
+    }
+}
+
+bool CWallet::LoadPoSSigningHistory(const PoSSigningKey& key,
+                                  const PoSSigningHistory& history)
+{
+    AssertLockHeld(cs_wallet);
+    if (key.domain.IsNull() || key.bond_outpoint.IsNull() ||
+        key.public_key.IsNull() || history.version != 1 ||
+        (!history.have_block && !history.have_vote) ||
+        (history.have_block && (history.block_slot == 0 ||
+                                history.block_signing_hash.IsNull())) ||
+        (history.have_vote && (history.vote.bond_outpoint != key.bond_outpoint ||
+                              !ValidSigningVote(history.vote)))) return false;
+    return m_pos_signing_history.emplace(key, history).second;
+}
+
+bool CWallet::RecordPoSBlockSigning(
+    const Consensus::Params& params, const pos::StakeProof& proof,
+    const pos::BlockAuthorization& authorization)
+{
+    AssertLockHeld(cs_wallet);
+    if (m_pos_signing_failed) {
+        throw std::runtime_error("PoS signing journal failed; restart required");
+    }
+    if (proof.slot == 0 || authorization.slot != proof.slot ||
+        authorization.bond_outpoint != proof.bond_outpoint ||
+        authorization.network_id != params.nPoSNetworkId) return false;
+    const PoSSigningKey key = MakePoSSigningKey(
+        params, proof.bond_outpoint, proof.signing_public_key);
+    PoSSigningHistory next;
+    const auto previous = m_pos_signing_history.find(key);
+    if (previous != m_pos_signing_history.end()) next = previous->second;
+    const uint256 hash = pos::GetBlockSigningHash(authorization);
+    if (next.have_block && proof.slot <= next.block_slot) {
+        return proof.slot == next.block_slot && hash == next.block_signing_hash;
+    }
+    next.have_block = true;
+    next.block_slot = proof.slot;
+    next.block_signing_hash = hash;
+    PersistPoSSigningHistory(key, next);
+    return true;
+}
+
+bool CWallet::RecordPoSVoteSigning(const Consensus::Params& params,
+                                 const pos::CheckpointVote& vote,
+                                 const unsigned char public_key[32])
+{
+    AssertLockHeld(cs_wallet);
+    if (m_pos_signing_failed) {
+        throw std::runtime_error("PoS signing journal failed; restart required");
+    }
+    if (!ValidSigningVote(vote)) return false;
+    const PoSSigningKey key = MakePoSSigningKey(params, vote.bond_outpoint, public_key);
+    PoSSigningHistory next;
+    const auto previous = m_pos_signing_history.find(key);
+    if (previous != m_pos_signing_history.end()) next = previous->second;
+    if (next.have_vote) {
+        const pos::CheckpointVote& old = next.vote;
+        if (pos::CheckpointEpochLess(vote.source_epoch, old.source_epoch) ||
+            vote.target_epoch < old.target_epoch || vote.head_slot < old.head_slot ||
+            (vote.source_epoch == old.source_epoch &&
+             vote.source_checkpoint_root != old.source_checkpoint_root &&
+             vote.source_epoch != pos::FINAL_POW_CHECKPOINT_EPOCH) ||
+            (vote.target_epoch == old.target_epoch &&
+             (vote.source_epoch != old.source_epoch ||
+              vote.source_checkpoint_root != old.source_checkpoint_root ||
+              vote.target_checkpoint_root != old.target_checkpoint_root ||
+              vote.snapshot_epoch != old.snapshot_epoch)) ||
+            (vote.head_slot == old.head_slot &&
+             vote.head_block_root != old.head_block_root)) return false;
+        if (pos::GetVoteSigningHash(vote) == pos::GetVoteSigningHash(old)) return true;
+    }
+    next.have_vote = true;
+    next.vote = vote;
+    std::fill(std::begin(next.vote.signature), std::end(next.vote.signature), 0);
+    PersistPoSSigningHistory(key, next);
     return true;
 }
 
@@ -404,6 +932,10 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase)
             if (!crypter.Decrypt(pMasterKey.second.vchCryptedKey, _vMasterKey))
                 continue; // try another master key
             if (CCryptoKeyStore::Unlock(_vMasterKey)){
+                if (!CheckSmsgPQKeys(_vMasterKey)) {
+                    Lock();
+                    return false;
+                }
                 UnlockStealthAddresses(_vMasterKey);
                 return true;
             }
@@ -430,7 +962,7 @@ bool CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase,
                 return false;
             if (!crypter.Decrypt(pMasterKey.second.vchCryptedKey, _vMasterKey))
                 return false;
-            if (CCryptoKeyStore::Unlock(_vMasterKey) && UnlockStealthAddresses(_vMasterKey))
+            if (CCryptoKeyStore::Unlock(_vMasterKey) && CheckSmsgPQKeys(_vMasterKey) && UnlockStealthAddresses(_vMasterKey))
             {
                 int64_t nStartTime = GetTimeMillis();
                 crypter.SetKeyFromPassphrase(strNewWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod);
@@ -672,7 +1204,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         }
         encrypted_batch->WriteMasterKey(nMasterKeyMaxID, kMasterKey);
 
-        if (!EncryptKeys(_vMasterKey))
+        if (!EncryptKeys(_vMasterKey) || !EncryptSmsgPQKeys(_vMasterKey))
         {
             encrypted_batch->TxnAbort();
             delete encrypted_batch;
@@ -951,6 +1483,21 @@ bool CWallet::MarkReplaced(const uint256& originalHash, const uint256& newHash)
 bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFlushOnClose)
 {
     LOCK(cs_wallet);
+
+    // Rescanning a restored backup must retire internal keys already used on-chain.
+    for (const CTxOut& output : wtxIn.tx->vout) {
+        uint256 id;
+        pos::BondData bond;
+        pos::UnbondData unbond;
+        if (ExtractPQKeyId(output.scriptPubKey, id)) KeepPQKey(id);
+        else if (pos::ParseBondScript(output.scriptPubKey, bond) && bond.version == 2) {
+            KeepPQKey(bond.pq_signing_key_id);
+            KeepPQKey(bond.pq_reward_key_id);
+            KeepPQKey(bond.pq_withdrawal_key_id);
+        } else if (pos::ParseUnbondScript(output.scriptPubKey, unbond) && unbond.version == 2) {
+            KeepPQKey(unbond.pq_withdrawal_key_id);
+        }
+    }
 
     WalletBatch batch(*database, "r+", fFlushOnClose);
 
@@ -1385,6 +1932,16 @@ CAmount CWallet::GetDebit(const CTxIn &txin, const isminefilter& filter) const
 
 isminetype CWallet::IsMine(const CTxOut& txout) const
 {
+    pos::BondData bond;
+    pos::UnbondData unbond;
+    if (pos::ParseBondScript(txout.scriptPubKey, bond) &&
+        (bond.version == 2 ? HavePQKey(bond.pq_withdrawal_key_id) : HaveKey(CKeyID(bond.withdrawal_key_id)))) {
+        return ISMINE_SPENDABLE;
+    }
+    if (pos::ParseUnbondScript(txout.scriptPubKey, unbond) &&
+        (unbond.version == 2 ? HavePQKey(unbond.pq_withdrawal_key_id) : HaveKey(CKeyID(unbond.withdrawal_key_id)))) {
+        return ISMINE_SPENDABLE;
+    }
     return ::IsMine(*this, txout.scriptPubKey);
 }
 
@@ -1605,6 +2162,17 @@ int CWalletTx::GetRequestCount() const
 // Helper for producing a max-sized low-S signature (eg 72 bytes)
 bool CWallet::DummySignInput(CTxIn &tx_in, const CTxOut &txout) const
 {
+    uint256 policy_id;
+    std::vector<unsigned char> encoded;
+    PQMultisigPolicy policy;
+    if (ExtractPQMultisigId(txout.scriptPubKey, policy_id)) {
+        if (!GetPQMultisigPolicy(policy_id, encoded) || !DecodePQMultisigPolicy(encoded, policy) ||
+            GetPQMultisigPolicyId(policy) != policy_id) return false;
+        // Size-only placeholder; CreateTransaction replaces or clears every dummy input.
+        tx_in.scriptSig.assign(GetPQMultisigMaximumScriptSigSize(policy), 0);
+        tx_in.scriptWitness.stack.clear();
+        return true;
+    }
     // Fill in dummy signatures for fee calculation.
     const CScript& scriptPubKey = txout.scriptPubKey;
     SignatureData sigdata;
@@ -1999,6 +2567,17 @@ CAmount CWalletTx::GetImmatureCredit(bool fUseCache) const
     return 0;
 }
 
+int64_t CWalletTx::GetUnbondUnlockHeight(const pos::UnbondData& unbond) const
+{
+    AssertLockHeld(cs_main);
+    const CBlockIndex* confirmed = nullptr;
+    const int depth = GetDepthInMainChain(confirmed);
+    const uint32_t height = depth > 0 && confirmed != nullptr
+        ? confirmed->nHeight : std::max(0, chainActive.Height() + 1);
+    return pos::GetUnbondUnlockHeight(
+        unbond, height, Params().GetConsensus().nPoSUnbondingBlocks);
+}
+
 CAmount CWalletTx::GetAvailableCredit(bool fUseCache, const isminefilter& filter) const
 {
     if (pwallet == nullptr)
@@ -2022,9 +2601,19 @@ CAmount CWalletTx::GetAvailableCredit(bool fUseCache, const isminefilter& filter
     }
 
     CAmount nCredit = 0;
+    bool cacheable = true;
     uint256 hashTx = GetHash();
     for (unsigned int i = 0; i < tx->vout.size(); i++)
     {
+        pos::BondData bond;
+        if (pos::ParseBondScript(tx->vout[i].scriptPubKey, bond)) continue;
+        pos::UnbondData unbond;
+        if (pos::ParseUnbondScript(tx->vout[i].scriptPubKey, unbond)) {
+            // Recompute across unlock heights and reorgs, even for spent outputs.
+            cacheable = false;
+            if (static_cast<int64_t>(chainActive.Height()) + 1 <
+                GetUnbondUnlockHeight(unbond)) continue;
+        }
         if (!pwallet->IsSpent(hashTx, i))
         {
             const CTxOut &txout = tx->vout[i];
@@ -2034,7 +2623,7 @@ CAmount CWalletTx::GetAvailableCredit(bool fUseCache, const isminefilter& filter
         }
     }
 
-    if (cache) {
+    if (cache && cacheable) {
         *cache = nCredit;
         *cache_used = true;
     }
@@ -2185,6 +2774,101 @@ CAmount CWallet::GetBalance(const isminefilter& filter, const int min_depth) con
     return nTotal;
 }
 
+WalletProtectionBalances CWallet::GetProtectionBalances() const
+{
+    LOCK2(cs_main, cs_wallet);
+    WalletProtectionBalances result;
+    for (const auto& item : mapWallet) {
+        const CWalletTx& wtx = item.second;
+        const int depth = wtx.GetDepthInMainChain();
+        if (depth < 0 || !CheckFinalTx(*wtx.tx)) continue;
+        const bool immature = wtx.IsCoinBase() && wtx.GetBlocksToMaturity() > 0;
+        const bool trusted = wtx.IsTrusted();
+        if (immature ? depth == 0 : (!trusted && !(depth == 0 && wtx.InMempool()))) continue;
+        for (size_t i = 0; i < wtx.tx->vout.size(); ++i) {
+            const CTxOut& output = wtx.tx->vout[i];
+            if (IsSpent(item.first, i) || !(IsMine(output) & ISMINE_SPENDABLE)) continue;
+            auto& balance = IsPQOutputScript(output.scriptPubKey) ? result.pq : result.legacy;
+            pos::BondData bond;
+            pos::UnbondData unbond;
+            const bool bonded = pos::ParseBondScript(output.scriptPubKey, bond);
+            const bool unbonding = !bonded && pos::ParseUnbondScript(output.scriptPubKey, unbond) &&
+                static_cast<int64_t>(chainActive.Height()) + 1 < wtx.GetUnbondUnlockHeight(unbond);
+            CAmount& category = immature ? balance.immature :
+                bonded ? balance.bonded : unbonding ? balance.unbonding :
+                trusted ? balance.available : balance.pending;
+            category += output.nValue;
+            if (!MoneyRange(balance.Total())) throw std::runtime_error("Wallet protection balance out of range");
+        }
+    }
+    return result;
+}
+
+bool CWallet::CreateLegacyPQMigration(CTransactionRef& tx, CReserveKey& reservekey,
+                                     WalletPQMigration& migration, std::string& error)
+{
+    LOCK2(cs_main, cs_wallet);
+    tx.reset();
+    migration = {};
+    if (!Params().GetConsensus().ArePQRulesActive(chainActive.Height() + 1)) {
+        error = "Post-quantum transfers are not active on this network.";
+        return false;
+    }
+    if (IsLocked()) {
+        error = "Unlock the wallet before moving legacy coins.";
+        return false;
+    }
+    std::vector<COutput> coins;
+    AvailableCoins(coins, true, nullptr, 1, MAX_MONEY, MAX_MONEY, 0, 1);
+    std::sort(coins.begin(), coins.end(), [](const COutput& a, const COutput& b) {
+        return a.tx->tx->vout[a.i].nValue > b.tx->tx->vout[b.i].nValue;
+    });
+    CCoinControl control;
+    control.m_min_depth = 1;
+    CAmount selected = 0;
+    size_t size = 0;
+    const size_t budget = MAX_STANDARD_TX_WEIGHT / WITNESS_SCALE_FACTOR - 1000;
+    for (const COutput& coin : coins) {
+        const CTxOut& output = coin.tx->tx->vout[coin.i];
+        if (!coin.fSpendable || IsPQOutputScript(output.scriptPubKey)) continue;
+        migration.remaining += output.nValue;
+        if (!MoneyRange(migration.remaining)) {
+            error = "Legacy balance out of range.";
+            return false;
+        }
+        const int bytes = CalculateMaximumSignedInputSize(output, this);
+        if (bytes <= 0 || migration.inputs >= 100 || static_cast<size_t>(bytes) > budget - size) continue;
+        control.Select(COutPoint(coin.tx->GetHash(), coin.i));
+        selected += output.nValue;
+        size += bytes;
+        ++migration.inputs;
+    }
+    if (!control.HasSelected()) {
+        error = "No confirmed, unlocked legacy coins are available to move. Bonds and immature coins are excluded.";
+        return false;
+    }
+    uint256 pq_id;
+    if (!GeneratePQKey(pq_id) || !SetAddressBook(PQKeyHash(pq_id), "PQ migration", "receive")) {
+        error = "Unable to save the new PQ destination in this wallet.";
+        return false;
+    }
+    control.destChange = PQKeyHash(pq_id);
+    const CScript destination = GetPQScript(pq_id);
+    int change_pos = -1;
+    if (!CreateTransaction({{destination, selected, true}}, tx, reservekey, migration.fee,
+                           change_pos, error, control)) return false;
+    if (migration.fee > maxTxFee || tx->vout.size() != 1 ||
+        tx->vout[0].scriptPubKey != destination || tx->vout[0].nValue != selected - migration.fee) {
+        tx.reset();
+        error = "Unable to prepare a fee-bounded legacy-to-PQ transfer.";
+        return false;
+    }
+    migration.amount = tx->vout[0].nValue;
+    migration.remaining -= selected;
+    migration.address = EncodeDestination(PQKeyHash(pq_id));
+    return true;
+}
+
 CAmount CWallet::GetUnconfirmedBalance() const
 {
     CAmount nTotal = 0;
@@ -2265,11 +2949,23 @@ CAmount CWallet::GetLegacyBalance(const isminefilter& filter, int minDepth, cons
         // treat change outputs specially, as part of the amount debited.
         CAmount debit = wtx.GetDebit(filter);
         const bool outgoing = debit > 0;
-        for (const CTxOut& out : wtx.tx->vout) {
+        for (size_t i = 0; i < wtx.tx->vout.size(); ++i) {
+            const CTxOut& out = wtx.tx->vout[i];
             if (outgoing && IsChange(out)) {
                 debit -= out.nValue;
             } else if (IsMine(out) & filter && depth >= minDepth && (!account || *account == GetLabelName(out.scriptPubKey))) {
                 balance += out.nValue;
+            }
+            pos::BondData bond;
+            pos::UnbondData unbond;
+            const bool stake_locked = pos::ParseBondScript(out.scriptPubKey, bond) ||
+                (pos::ParseUnbondScript(out.scriptPubKey, unbond) &&
+                 static_cast<int64_t>(chainActive.Height()) + 1 <
+                     wtx.GetUnbondUnlockHeight(unbond));
+            if (stake_locked && (IsMine(out) & filter) && depth >= minDepth &&
+                (!account || *account == GetLabelName(out.scriptPubKey)) &&
+                !IsSpent(wtx.GetHash(), i)) {
+                balance -= out.nValue;
             }
         }
 
@@ -2366,7 +3062,9 @@ void CWallet::AvailableCoins(std::vector<COutput> &vCoins, bool fOnlySafe, const
             continue;
         }
 
-        if (nDepth < nMinDepth || nDepth > nMaxDepth)
+        const int minimum_depth = coinControl == nullptr
+            ? nMinDepth : std::max(nMinDepth, coinControl->m_min_depth);
+        if (nDepth < minimum_depth || nDepth > nMaxDepth)
             continue;
 
         for (unsigned int i = 0; i < pcoin->tx->vout.size(); i++) {
@@ -2381,6 +3079,14 @@ void CWallet::AvailableCoins(std::vector<COutput> &vCoins, bool fOnlySafe, const
 
             if (IsSpent(wtxid, i))
                 continue;
+
+            pos::BondData bond;
+            if (pos::ParseBondScript(pcoin->tx->vout[i].scriptPubKey, bond))
+                continue;
+            pos::UnbondData unbond;
+            if (pos::ParseUnbondScript(pcoin->tx->vout[i].scriptPubKey, unbond) &&
+                static_cast<int64_t>(chainActive.Height()) + 1 <
+                    pcoin->GetUnbondUnlockHeight(unbond)) continue;
 
             isminetype mine = IsMine(pcoin->tx->vout[i]);
 
@@ -2581,6 +3287,11 @@ bool CWallet::SelectCoins(const std::vector<COutput>& vAvailableCoins, const CAm
             // Clearly invalid input, fail
             if (pcoin->tx->vout.size() <= outpoint.n)
                 return false;
+            pos::UnbondData unbond;
+            if (pos::ParseUnbondScript(
+                    pcoin->tx->vout[outpoint.n].scriptPubKey, unbond) &&
+                static_cast<int64_t>(chainActive.Height()) + 1 <
+                    pcoin->GetUnbondUnlockHeight(unbond)) return false;
             // Just to calculate the marginal byte size
             nValueFromPresetInputs += pcoin->tx->vout[outpoint.n].nValue;
             setPresetCoins.insert(CInputCoin(pcoin->tx, outpoint.n));
@@ -2621,7 +3332,17 @@ bool CWallet::SelectCoins(const std::vector<COutput>& vAvailableCoins, const CAm
 
 bool CWallet::SignTransaction(CMutableTransaction &tx)
 {
+    AssertLockHeld(cs_main);
     AssertLockHeld(cs_wallet); // mapWallet
+
+    const ReplayProtectionContext replay_context =
+        GetReplayProtectionContextForHeight(
+            Params().GetConsensus(), chainActive.Height() + 1);
+    if (replay_context.IsEnabled()) {
+        tx.nVersion = CTransaction::POS_REPLAY_PROTECTED_VERSION;
+    }
+    const int hash_type = SIGHASH_ALL |
+        (replay_context.IsEnabled() ? SIGHASH_POS_FORKID : 0);
 
     // sign the new tx
     int nIn = 0;
@@ -2633,7 +3354,11 @@ bool CWallet::SignTransaction(CMutableTransaction &tx)
         const CScript& scriptPubKey = mi->second.tx->vout[input.prevout.n].scriptPubKey;
         const CAmount& amount = mi->second.tx->vout[input.prevout.n].nValue;
         SignatureData sigdata;
-        if (!ProduceSignature(*this, MutableTransactionSignatureCreator(&tx, nIn, amount, SIGHASH_ALL), scriptPubKey, sigdata)) {
+        if (!ProduceSignature(
+                *this,
+                MutableTransactionSignatureCreator(
+                    &tx, nIn, amount, hash_type, replay_context),
+                scriptPubKey, sigdata)) {
             return false;
         }
         UpdateInput(input, sigdata);
@@ -2667,6 +3392,10 @@ bool CWallet::FundTransaction(CMutableTransaction& tx, CAmount& nFeeRet, int& nC
     CTransactionRef tx_new;
     if (!CreateTransaction(vecSend, tx_new, reservekey, nFeeRet, nChangePosInOut, strFailReason, coinControl, false)) {
         return false;
+    }
+
+    if (tx_new->nVersion == CTransaction::POS_REPLAY_PROTECTED_VERSION) {
+        tx.nVersion = tx_new->nVersion;
     }
 
     if (nChangePosInOut != -1) {
@@ -2729,11 +3458,18 @@ OutputType CWallet::TransactionChangeType(OutputType change_type, const std::vec
 bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CTransactionRef& tx, CReserveKey& reservekey, CAmount& nFeeRet,
                                 int& nChangePosInOut, std::string& strFailReason, const CCoinControl& coin_control, bool sign)
 {
+    nFeeRet = 0;
     CAmount nValue = 0;
     int nChangePosRequest = nChangePosInOut;
     unsigned int nSubtractFeeFromAmount = 0;
     for (const auto& recipient : vecSend)
     {
+        uint256 pq_id;
+        if (IsPQOutputScript(recipient.scriptPubKey) &&
+            !Params().GetConsensus().ArePQRulesActive(chainActive.Height() + 1)) {
+            strFailReason = "Post-quantum destinations are not active on this network";
+            return false;
+        }
         if (nValue < 0 || recipient.nAmount < 0)
         {
             strFailReason = _("Transaction amounts must not be negative");
@@ -2751,6 +3487,10 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CTransac
     }
 
     CMutableTransaction txNew;
+    txNew.nVersion =
+        Params().GetConsensus().IsPoSActive(chainActive.Height() + 1)
+            ? CTransaction::POS_REPLAY_PROTECTED_VERSION
+            : CTransaction::CURRENT_VERSION;
 
     // Discourage fee sniping.
     //
@@ -2802,6 +3542,13 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CTransac
             // coin control: send change to custom address
             if (!boost::get<CNoDestination>(&coin_control.destChange)) {
                 scriptChange = GetScriptForDestination(coin_control.destChange);
+            } else if (Params().GetConsensus().ArePQRulesActive(chainActive.Height() + 1)) {
+                uint256 pq_change;
+                if (!reservekey.GetReservedPQKey(pq_change)) {
+                    strFailReason = "PQ internal key pool needs a backup: unlock the wallet and save a new complete wallet backup before sending";
+                    return false;
+                }
+                scriptChange = GetPQScript(pq_change);
             } else { // no coin control: send change to newly generated address
                 // Note: We use a new key here to keep it from being obvious which side is the change.
                 //  The drawback is that by not reusing a previous key, the change may be lost if a
@@ -3057,13 +3804,23 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CTransac
 
         if (sign)
         {
+            const ReplayProtectionContext replay_context =
+                GetReplayProtectionContextForHeight(
+                    Params().GetConsensus(), chainActive.Height() + 1);
+            const int hash_type = SIGHASH_ALL |
+                (replay_context.IsEnabled() ? SIGHASH_POS_FORKID : 0);
             int nIn = 0;
             for (const auto& coin : selected_coins)
             {
                 const CScript& scriptPubKey = coin.txout.scriptPubKey;
                 SignatureData sigdata;
 
-                if (!ProduceSignature(*this, MutableTransactionSignatureCreator(&txNew, nIn, coin.txout.nValue, SIGHASH_ALL), scriptPubKey, sigdata))
+                if (!ProduceSignature(
+                        *this,
+                        MutableTransactionSignatureCreator(
+                            &txNew, nIn, coin.txout.nValue, hash_type,
+                            replay_context),
+                        scriptPubKey, sigdata))
                 {
                     strFailReason = _("Signing transaction failed");
                     return false;
@@ -3229,6 +3986,7 @@ void CWallet::LockStealthAddresses() {
         LogPrintf("Recrypting stealth key %s\n", sxAddr.Encoded().c_str());
 
         sxAddrTemp.scan_pubkey = sxAddr.scan_pubkey;
+        sxAddrTemp.spend_pubkey = sxAddr.spend_pubkey;
         WalletBatch batch(*database);
         if (!batch.ReadStealthAddress(sxAddrTemp))
         {
@@ -3296,83 +4054,50 @@ bool CWallet::UnlockStealthAddresses(const CKeyingMaterial& vMasterKeyIn)
         
         CStealthKeyMetadata& sxKeyMeta = mi->second;
         
-        CStealthAddress sxFind;
-        sxFind.scan_pubkey = sxKeyMeta.pkScan.Raw();
-        
-        std::set<CStealthAddress>::iterator si = stealthAddresses.find(sxFind);
-        if (si == stealthAddresses.end())
-        {
-            LogPrintf("No stealth key found to add secret\n");
-            continue;
-        };
-        
         LogPrintf("Expanding secret \n");
-        
-        ec_secret sSpendR;
-        ec_secret sSpend;
-        ec_secret sScan;
-        
-        if (si->spend_secret.size() != ec_secret_size
-            || si->scan_secret.size() != ec_secret_size)
+        CKey ckey;
+        bool keyFound = false;
+        for (const CStealthAddress& candidate : stealthAddresses)
         {
-            LogPrintf("Stealth address has no secret key\n");
+            if (candidate.scan_pubkey != sxKeyMeta.pkScan.Raw() ||
+                candidate.spend_secret.size() != ec_secret_size ||
+                candidate.scan_secret.size() != ec_secret_size) {
+                continue;
+            }
+
+            ec_secret sSpendR;
+            ec_secret sSpend;
+            ec_secret sScan;
+            memcpy(&sScan.e[0], &candidate.scan_secret[0], ec_secret_size);
+            memcpy(&sSpend.e[0], &candidate.spend_secret[0], ec_secret_size);
+
+            ec_point pkEphem = sxKeyMeta.pkEphem.Raw();
+            if (StealthSecretSpend(sScan, pkEphem, sSpend, sSpendR) != 0) {
+                continue;
+            }
+
+            CKeyingMaterial vchSecret(sSpendR.e, sSpendR.e + ec_secret_size);
+            CKey candidateKey;
+            try {
+                candidateKey.Set(vchSecret.begin(), vchSecret.end(), true);
+            } catch (const std::exception& e) {
+                LogPrintf("candidateKey.Set() threw: %s.\n", e.what());
+                continue;
+            }
+
+            if (candidateKey.IsValid() && candidateKey.GetPubKey() == pubKey) {
+                ckey = candidateKey;
+                keyFound = true;
+                break;
+            }
+        }
+
+        if (!keyFound) {
+            LogPrintf("No matching stealth key found to add secret.\n");
             continue;
         }
-        
-        memcpy(&sScan.e[0], &si->scan_secret[0], ec_secret_size);
-        memcpy(&sSpend.e[0], &si->spend_secret[0], ec_secret_size);
-        
-        ec_point pkEphem = sxKeyMeta.pkEphem.Raw();
-        if (StealthSecretSpend(sScan, pkEphem, sSpend, sSpendR) != 0)
-        {
-            LogPrintf("StealthSecretSpend() failed.\n");
-            continue;
-        };
-        
-        ec_point pkTestSpendR;
-        if (SecretToPublicKey(sSpendR, pkTestSpendR) != 0)
-        {
-            LogPrintf("SecretToPublicKey() failed.\n");
-            continue;
-        };
-        
-        CKeyingMaterial vchSecret;
-        vchSecret.resize(ec_secret_size);
-        
-        memcpy(&vchSecret[0], &sSpendR.e[0], ec_secret_size);
-        CKey ckey;
-        
-        try {
-            ckey.Set(vchSecret.begin(), vchSecret.end(), true);
-        } catch (std::exception& e) {
-            LogPrintf("ckey.SetSecret() threw: %s.\n", e.what());
-            continue;
-        };
-        
+
         CPubKey cpkT = ckey.GetPubKey();
-              
-        if (!cpkT.IsValid())
-        {
-            LogPrintf("cpkT is invalid.\n");
-            continue;
-        };
-        
-        if (cpkT != pubKey)
-        {
-            LogPrintf("Error: Generated secret does not match.\n");
-            // if (fDebug)
-            // {
-            //     LogPrintf("cpkT   %s\n", HexStr(cpkT.Raw()).c_str());
-            //     LogPrintf("pubKey %s\n", HexStr(pubKey.Raw()).c_str());
-            // };
-            continue;
-        };
-        
-        if (!ckey.IsValid())
-        {
-            LogPrintf("Reconstructed key is invalid.\n");
-            continue;
-        };
         
         // if (fDebug)
         // {
@@ -3390,6 +4115,8 @@ bool CWallet::UnlockStealthAddresses(const CKeyingMaterial& vMasterKeyIn)
         WalletBatch batch(*database);
         if (!batch.EraseStealthKeyMeta(ckid))
             LogPrintf("EraseStealthKeyMeta failed\n");
+        else
+            mapStealthKeyMeta.erase(ckid);
     };
     return true;
 }
@@ -3455,7 +4182,7 @@ bool CWallet::CreateStealthTransaction(CScript scriptPubKey, CAmount nAmount, st
     if (narr.size() > 0) {
         scriptP = scriptP << OP_RETURN << narr;
     }
-    CRecipient second = {scriptP, MIN_COIN_FEE, false};
+    CRecipient second = {scriptP, 0, false};
     vecSend.push_back(second);
 
     // -- shuffle inputs, change output won't mix enough as it must be not fully random for plantext narrations
@@ -3594,7 +4321,7 @@ bool CWallet::SendStealthMoneyToDestination(CStealthAddress& sxAddress, int64_t 
     };*/
 
     // Parse VERGE address
-    CScript scriptPubKey = GetScriptForDestination(sxAddress);
+    CScript scriptPubKey = GetScriptForDestination(ckidTo);
     
     if ((sError = SendStealthMoney(scriptPubKey, nValue, ephem_pubkey, vchNarr, sNarr, wtxNew, fAskFee)) != "")
         return false;
@@ -3715,23 +4442,27 @@ bool CWallet::FindStealthTransactions(const CTransaction& tx, mapValue_t& mapNar
                 if (IsLocked())
                 {
                     LogPrintf("Wallet is locked, adding key without secret.\n");
-                    
-                    // -- add key without secret
-                    std::vector<uint8_t> vchEmpty;
-                    AddCryptedKey(cpkE, vchEmpty);
                     CKeyID keyId = cpkE.GetID();
-                    std::string sLabel = it->Encoded();
-                    SetAddressBook(keyId, sLabel, "");
-                    
                     CPubKey cpkEphem(vectorPubKey);
                     CPubKey cpkScan(it->scan_pubkey);
                     CStealthKeyMetadata lockedSkMeta(cpkEphem, cpkScan);
                     
                     WalletBatch batch(*database);
-                    if (!batch.WriteStealthKeyMeta(keyId, lockedSkMeta))
-                        LogPrintf("WriteStealthKeyMeta failed \n");
+                    if (!batch.WriteStealthKeyMeta(keyId, lockedSkMeta)) {
+                        LogPrintf("WriteStealthKeyMeta failed.\n");
+                        continue;
+                    }
+
+                    std::vector<uint8_t> vchEmpty;
+                    if (!AddCryptedKey(cpkE, vchEmpty)) {
+                        LogPrintf("AddCryptedKey failed for stealth transaction.\n");
+                        batch.EraseStealthKeyMeta(keyId);
+                        continue;
+                    }
                     
                     mapStealthKeyMeta[keyId] = lockedSkMeta;
+                    std::string sLabel = it->Encoded();
+                    SetAddressBook(keyId, sLabel, "");
                     nFoundStealth++;
                 } else
                 {
@@ -3861,7 +4592,8 @@ DBErrors CWallet::LoadWallet(bool& fFirstRunRet)
     }
 
     // This wallet is in its first run if all of these are empty
-    fFirstRunRet = mapKeys.empty() && mapCryptedKeys.empty() && mapWatchKeys.empty() && setWatchOnly.empty() && mapScripts.empty();
+    fFirstRunRet = mapKeys.empty() && mapCryptedKeys.empty() && mapPQKeys.empty() &&
+        mapCryptedPQKeys.empty() && mapWatchKeys.empty() && setWatchOnly.empty() && mapScripts.empty();
 
     if (nLoadWalletRet != DBErrors::LOAD_OK)
         return nLoadWalletRet;
@@ -4048,6 +4780,10 @@ bool CWallet::TopUpKeyPool(unsigned int kpSize)
         if (IsLocked())
             return false;
 
+        // Automatic startup/unlock refills must not populate a legacy pool in PQ-first wallets.
+        if (m_pq_first && kpSize == 0) return true;
+        if (m_pq_first && !IsHDEnabled() && !SetHDSeed(GenerateNewSeed())) return false;
+
         // Top up key pool
         unsigned int nTargetSize;
         if (kpSize > 0)
@@ -4102,8 +4838,17 @@ bool CWallet::ReserveKeyFromKeyPool(int64_t& nIndex, CKeyPool& keypool, bool fRe
     {
         LOCK(cs_wallet);
 
-        if (!IsLocked())
-            TopUpKeyPool();
+        if (!IsLocked()) {
+            if (m_pq_first) {
+                const bool internal = CanSupportFeature(FEATURE_HD_SPLIT) && fRequestedInternal;
+                if (set_pre_split_keypool.empty() &&
+                    (internal ? setInternalKeyPool : setExternalKeyPool).empty()) {
+                    TopUpKeyPool(1);
+                }
+            } else {
+                TopUpKeyPool();
+            }
+        }
 
         bool fReturningInternal = IsHDEnabled() && CanSupportFeature(FEATURE_HD_SPLIT) && fRequestedInternal;
         bool use_split_keypool = set_pre_split_keypool.empty();
@@ -4383,8 +5128,17 @@ bool CReserveKey::GetReservedKey(CPubKey& pubkey, bool internal)
     return true;
 }
 
+bool CReserveKey::GetReservedPQKey(uint256& id)
+{
+    if (m_pq_key.IsNull() && !pwallet->ReservePQKey(m_pq_key)) return false;
+    id = m_pq_key;
+    return true;
+}
+
 void CReserveKey::KeepKey()
 {
+    if (!m_pq_key.IsNull()) pwallet->KeepPQKey(m_pq_key);
+    m_pq_key.SetNull();
     if (nIndex != -1)
         pwallet->KeepKey(nIndex);
     nIndex = -1;
@@ -4393,6 +5147,8 @@ void CReserveKey::KeepKey()
 
 void CReserveKey::ReturnKey()
 {
+    if (!m_pq_key.IsNull()) pwallet->ReturnPQKey(m_pq_key);
+    m_pq_key.SetNull();
     if (nIndex != -1) {
         pwallet->ReturnKey(nIndex, fInternal, vchPubKey);
     }
@@ -4779,7 +5535,7 @@ std::shared_ptr<CWallet> CWallet::CreateWalletFromFile(const std::string& name, 
     }
 
     // Upgrade to HD if explicit upgrade
-    if (gArgs.GetBoolArg("-upgradewallet", false)) {
+    if (!fFirstRun && gArgs.GetBoolArg("-upgradewallet", false)) {
         LOCK(walletInstance->cs_wallet);
 
         // Do not upgrade versions to any version between HD_SPLIT and FEATURE_PRE_SPLIT_KEYPOOL unless already supporting HD_SPLIT
@@ -4791,7 +5547,7 @@ std::shared_ptr<CWallet> CWallet::CreateWalletFromFile(const std::string& name, 
 
         bool hd_upgrade = false;
         bool split_upgrade = false;
-        if (walletInstance->CanSupportFeature(FEATURE_HD) && !walletInstance->IsHDEnabled()) {
+        if (walletInstance->CanSupportFeature(FEATURE_HD) && !walletInstance->IsHDEnabled() && !walletInstance->IsPQFirst()) {
             LogPrintf("Upgrading wallet to HD\n");
             walletInstance->SetMinVersion(FEATURE_HD);
 
@@ -4823,6 +5579,7 @@ std::shared_ptr<CWallet> CWallet::CreateWalletFromFile(const std::string& name, 
 
     if (fFirstRun)
     {
+        LOCK2(cs_main, walletInstance->cs_wallet);
         // ensure this wallet.dat can only be opened by clients supporting HD with chain split and expects no default key
         if (!gArgs.GetBoolArg("-usehd", true)) {
             InitError(strprintf(_("Error creating %s: You can't create non-HD wallets with this version."), walletFile));
@@ -4830,25 +5587,36 @@ std::shared_ptr<CWallet> CWallet::CreateWalletFromFile(const std::string& name, 
         }
         walletInstance->SetMinVersion(FEATURE_LATEST);
 
-        // generate a new seed
-        CPubKey seed = walletInstance->GenerateNewSeed();
-        if (!walletInstance->SetHDSeed(seed))
-            throw std::runtime_error(std::string(__func__) + ": Storing HD seed failed");
-
-        // Top up the keypool
-        if (!walletInstance->TopUpKeyPool()) {
-            InitError(_("Unable to generate initial keys") += "\n");
-            return nullptr;
+        // A new chain can still be attaching its fixed genesis block during wallet loading.
+        const int next_height = std::max(0, chainActive.Height()) + 1;
+        walletInstance->m_pq_first = walletInstance->m_pq_first ||
+            Params().GetConsensus().ArePQRulesActive(next_height);
+        if (walletInstance->m_pq_first) {
+            uint256 id;
+            if (!walletInstance->GeneratePQKey(id) ||
+                !walletInstance->SetAddressBook(PQKeyHash(id), "", "receive")) {
+                InitError(_("Unable to generate initial PQ key") += "\n");
+                return nullptr;
+            }
+        } else {
+            CPubKey seed = walletInstance->GenerateNewSeed();
+            if (!walletInstance->SetHDSeed(seed))
+                throw std::runtime_error(std::string(__func__) + ": Storing HD seed failed");
+            if (!walletInstance->TopUpKeyPool()) {
+                InitError(_("Unable to generate initial keys") += "\n");
+                return nullptr;
+            }
         }
 
         walletInstance->ChainStateFlushed(chainActive.GetLocator());
     } else if (gArgs.IsArgSet("-usehd")) {
+        LOCK(walletInstance->cs_wallet);
         bool useHD = gArgs.GetBoolArg("-usehd", true);
         if (walletInstance->IsHDEnabled() && !useHD) {
             InitError(strprintf(_("Error loading %s: You can't disable HD on an already existing HD wallet"), walletFile));
             return nullptr;
         }
-        if (!walletInstance->IsHDEnabled() && useHD) {
+        if (!walletInstance->IsHDEnabled() && useHD && !walletInstance->IsPQFirst()) {
             InitError(strprintf(_("Error loading %s: You can't enable HD on an already existing non-HD wallet"), walletFile));
             return nullptr;
         }
@@ -5031,7 +5799,22 @@ void CWallet::postInitProcess()
 
 bool CWallet::BackupWallet(const std::string& strDest)
 {
-    return database->Backup(strDest);
+    LOCK(cs_wallet);
+    if (!IsLocked() && !TopUpPQKeyPool()) return false;
+    if (!database->Backup(strDest)) return false;
+    if (m_pq_internal_pool.empty()) return true;
+    // Only keys already present in the successful full backup become eligible.
+    WalletBatch batch(*database);
+    if (!batch.TxnBegin()) return false;
+    for (const auto& item : m_pq_internal_pool) {
+        if (!item.second && !batch.WritePQPool(item.first, true)) {
+            batch.TxnAbort();
+            return false;
+        }
+    }
+    if (!batch.TxnCommit(true)) { batch.TxnAbort(); return false; }
+    for (auto& item : m_pq_internal_pool) item.second = true;
+    return true;
 }
 
 CKeyPool::CKeyPool()

@@ -580,10 +580,10 @@ QVariant TransactionTableModel::data(const QModelIndex &index, int role) const
             {
             case TransactionRecord::RecvWithAddress:
             case TransactionRecord::RecvFromOther:
-                return QColor("#4fd38a");
+                return WalletTheme::color(WalletTheme::Color::Positive);
             case TransactionRecord::SendToAddress:
             case TransactionRecord::SendToOther:
-                return QColor("#ff6f7d");
+                return WalletTheme::color(WalletTheme::Color::Negative);
             default:
                 break;
             }
@@ -648,6 +648,8 @@ QVariant TransactionTableModel::data(const QModelIndex &index, int role) const
         return formatTxAmount(rec, false, VERGEUnits::separatorNever);
     case StatusRole:
         return rec->status.status;
+    case DepthRole:
+        return rec->status.depth;
     }
     return QVariant();
 }

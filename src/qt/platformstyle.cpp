@@ -6,6 +6,7 @@
 #include <qt/platformstyle.h>
 
 #include <qt/guiconstants.h>
+#include <qt/wallettheme.h>
 
 #include <QApplication>
 #include <QColor>
@@ -21,10 +22,10 @@ static const struct {
     /** Extra padding/spacing in transactionview */
     const bool useExtraSpacing;
 } platform_styles[] = {
-    {"macosx", false, false, true},
-    {"windows", true, false, false},
+    {"macosx", true, true, true},
+    {"windows", true, true, false},
     /* Other: linux, unix, ... */
-    {"other", true, false, false}
+    {"other", true, true, false}
 };
 static const unsigned platform_styles_count = sizeof(platform_styles)/sizeof(*platform_styles);
 
@@ -44,28 +45,11 @@ void MakeSingleColorImage(QImage& img, const QColor& colorbase)
     }
 }
 
-QIcon ColorizeIcon(const QIcon& ico, const QColor& colorbase)
-{
-    QIcon new_ico;
-    for (const QSize sz : ico.availableSizes())
-    {
-        QImage img(ico.pixmap(sz).toImage());
-        MakeSingleColorImage(img, colorbase);
-        new_ico.addPixmap(QPixmap::fromImage(img));
-    }
-    return new_ico;
-}
-
 QImage ColorizeImage(const QString& filename, const QColor& colorbase)
 {
     QImage img(filename);
     MakeSingleColorImage(img, colorbase);
     return img;
-}
-
-QIcon ColorizeIcon(const QString& filename, const QColor& colorbase)
-{
-    return QIcon(QPixmap::fromImage(ColorizeImage(filename, colorbase)));
 }
 
 }
@@ -75,26 +59,12 @@ PlatformStyle::PlatformStyle(const QString &_name, bool _imagesOnButtons, bool _
     name(_name),
     imagesOnButtons(_imagesOnButtons),
     colorizeIcons(_colorizeIcons),
-    useExtraSpacing(_useExtraSpacing),
-    singleColor(0,0,0),
-    textColor(0,0,0)
+    useExtraSpacing(_useExtraSpacing)
 {
-    // Determine icon highlighting color
-    if (colorizeIcons) {
-        const QColor colorHighlightBg(QApplication::palette().color(QPalette::Highlight));
-        const QColor colorHighlightFg(QApplication::palette().color(QPalette::HighlightedText));
-        const QColor colorText(QApplication::palette().color(QPalette::WindowText));
-        const int colorTextLightness = colorText.lightness();
-        QColor colorbase;
-        if (abs(colorHighlightBg.lightness() - colorTextLightness) < abs(colorHighlightFg.lightness() - colorTextLightness))
-            colorbase = colorHighlightBg;
-        else
-            colorbase = colorHighlightFg;
-        singleColor = colorbase;
-    }
-    // Determine text color
-    textColor = QColor(QApplication::palette().color(QPalette::WindowText));
 }
+
+QColor PlatformStyle::TextColor() const { return WalletTheme::color(WalletTheme::Color::Text); }
+QColor PlatformStyle::SingleColor() const { return WalletTheme::color(WalletTheme::Color::Icon); }
 
 QImage PlatformStyle::SingleColorImage(const QString& filename) const
 {
@@ -107,28 +77,28 @@ QIcon PlatformStyle::SingleColorIcon(const QString& filename) const
 {
     if (!colorizeIcons)
         return QIcon(filename);
-    return ColorizeIcon(filename, SingleColor());
+    return WalletTheme::themedIcon(QIcon(filename));
 }
 
 QIcon PlatformStyle::SingleColorIcon(const QIcon& icon) const
 {
     if (!colorizeIcons)
         return icon;
-    return ColorizeIcon(icon, SingleColor());
+    return WalletTheme::themedIcon(icon);
 }
 
 QIcon PlatformStyle::TextColorIcon(const QString& filename) const
 {
     if (!colorizeIcons)
         return QIcon(filename);
-    return ColorizeIcon(filename, TextColor());
+    return WalletTheme::themedIcon(QIcon(filename), WalletTheme::IconTone::Text);
 }
 
 QIcon PlatformStyle::TextColorIcon(const QIcon& icon) const
 {
     if (!colorizeIcons)
         return icon;
-    return ColorizeIcon(icon, TextColor());
+    return WalletTheme::themedIcon(icon, WalletTheme::IconTone::Text);
 }
 
 const PlatformStyle *PlatformStyle::instantiate(const QString &platformId)

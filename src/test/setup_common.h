@@ -53,13 +53,27 @@ private:
     const fs::path m_path_root;
 };
 
+// Exercise height gating without introducing a selectable classical-PoS mode.
+class ScopedPoSBondRulesHeight {
+    int m_previous;
+public:
+    explicit ScopedPoSBondRulesHeight(int height);
+    ~ScopedPoSBondRulesHeight();
+    void Set(int height);
+    ScopedPoSBondRulesHeight(const ScopedPoSBondRulesHeight&) = delete;
+    ScopedPoSBondRulesHeight& operator=(const ScopedPoSBondRulesHeight&) = delete;
+};
+
 /** Testing setup that configures a complete environment.
  * Included are data directory, coins database, script check threads setup.
  */
 class CConnman;
 class CNode;
 struct CConnmanTest {
+    static void AddNode(CConnman& connman, CNode& node);
     static void AddNode(CNode& node);
+    static bool RegisterOutboundNode(CConnman& connman, CNode& node);
+    static void ClearNodes(CConnman& connman);
     static void ClearNodes();
     static void StartSocketHandler(CConnman& connman, CNode& node);
 };

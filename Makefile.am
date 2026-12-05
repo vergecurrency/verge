@@ -223,6 +223,8 @@ dist_noinst_SCRIPTS = autogen.sh
 EXTRA_DIST = $(DIST_SHARE) test/functional/test_runner.py test/functional $(DIST_CONTRIB) $(DIST_DOCS) $(WINDOWS_PACKAGING) $(OSX_PACKAGING) $(BIN_CHECKS)
 
 EXTRA_DIST += \
+    test/qt_chatkey_qr_verify.py \
+    test/qt_chatkey_qr_requirements.txt \
     test/util/verge-util-test.py \
     test/util/data/verge-util-test.json \
     test/util/data/blanktxv1.hex \
