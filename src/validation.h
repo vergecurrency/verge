@@ -16,6 +16,8 @@
 #include <fs.h>
 #include <protocol.h> // For CMessageHeader::MessageStartChars
 #include <policy/feerate.h>
+#include <pos/state.h>
+#include <script/interpreter.h>
 #include <script/script_error.h>
 #include <sync.h>
 #include <versionbits.h>
@@ -71,10 +73,10 @@ static const unsigned int DEFAULT_DESCENDANT_SIZE_LIMIT = 101;
 static const unsigned int DEFAULT_MEMPOOL_EXPIRY = 336;
 /** Maximum kilobytes for transactions to store for processing during reorg */
 static const unsigned int MAX_DISCONNECTED_TX_POOL_SIZE = 20000;
-/** Maximum number of active blocks an automatic branch switch may disconnect. */
+/** Maximum number of active PoW blocks an automatic PoW branch switch may disconnect. */
 static constexpr int MAX_AUTOMATIC_REORG_DEPTH = 6;
 
-/** Local history protection; this is not a context-free block validity rule. */
+/** Local PoW history protection; PoS uses fork choice and finality instead. */
 bool IsAutomaticReorgAllowed(const CBlockIndex* active_tip, const CBlockIndex* candidate);
 /** The maximum size of a blk?????.dat file (since 0.8) */
 static const unsigned int MAX_BLOCKFILE_SIZE = 0x8000000; // 128 MiB
@@ -246,9 +248,26 @@ static const uint64_t MIN_DISK_SPACE_FOR_BLOCK_FILES = 550 * 1024 * 1024;
  * @param[in]   pblock  The block we want to process.
  * @param[in]   fForceProcessing Process this block even if unrequested; used for non-network block sources and whitelisted peers.
  * @param[out]  fNewBlock A boolean which is set to indicate if the block was first received via this call
+ * @param[in]   source_peer Network peer ID, or -1 for local blocks; used only for service readiness.
  * @return True if state.IsValid()
  */
-bool ProcessNewBlock(const CChainParams& chainparams, const std::shared_ptr<const CBlock> pblock, bool fForceProcessing, bool* fNewBlock);
+bool ProcessNewBlock(const CChainParams& chainparams, const std::shared_ptr<const CBlock> pblock, bool fForceProcessing, bool* fNewBlock, int64_t source_peer = -1);
+pos::State GetPoSStateSnapshot();
+bool ResetPoSStateForEmptyChain();
+// Reference is valid only while cs_main remains held; do not retain across callbacks.
+const pos::State& GetPoSStateView() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+struct ChainObservationStats {
+    int64_t reset_time{0};
+    uint64_t disconnected_blocks{0};
+    uint64_t replacement_events{0};
+    uint64_t replacements_during_sync{0};
+    int max_replacement_depth{0};
+    int last_replacement_depth{0};
+    int64_t last_replacement_time{0};
+    uint256 last_old_tip, last_new_tip, last_fork;
+};
+ChainObservationStats GetChainObservationStats() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 /**
  * Process incoming block headers.
@@ -283,6 +302,32 @@ void UnloadBlockIndex();
 void ThreadScriptCheck();
 /** Check whether we are doing an initial block download (synchronizing from disk or network) */
 bool IsInitialBlockDownload();
+/** Check whether services can use the active, fully selected chain. */
+bool IsChainCurrentForServices();
+/** Release only this peer's catch-up pause when its history ends or it disconnects. */
+void EndPoSDownload(int64_t source_peer);
+
+/** Runtime-only catch-up grace; duplicate or lower-height data cannot renew it. */
+class PoSDownloadProgress {
+    int m_height{-1};
+    int64_t m_last_progress{0};
+public:
+    static constexpr int64_t TIMEOUT = 60;
+
+    bool Record(int height, int64_t now)
+    {
+        if (height <= m_height || now < 0) return false;
+        m_height = height;
+        m_last_progress = now;
+        return true;
+    }
+
+    bool IsRecent(int64_t now) const
+    {
+        return m_height >= 0 && now >= m_last_progress &&
+            now - m_last_progress < TIMEOUT;
+    }
+};
 /** Retrieve a transaction (from memory pool, or from disk, if possible) */
 bool GetTransaction(const uint256& hash, CTransactionRef& tx, const Consensus::Params& params, uint256& hashBlock, bool fAllowSlow = false, CBlockIndex* blockIndex = nullptr);
 /**
@@ -293,6 +338,10 @@ bool GetTransaction(const uint256& hash, CTransactionRef& tx, const Consensus::P
  */
 bool ActivateBestChain(CValidationState& state, const CChainParams& chainparams, std::shared_ptr<const CBlock> pblock = std::shared_ptr<const CBlock>());
 CAmount GetBlockSubsidy(int nHeight, const Consensus::Params& consensusParams);
+
+/** Signature-hash domain required for transactions mined at height. */
+ReplayProtectionContext GetReplayProtectionContextForHeight(
+    const Consensus::Params& consensusParams, int height);
 
 /** Guess verification progress (as a fraction between 0.0=genesis and 1.0=current tip). */
 double GuessVerificationProgress(const ChainTxData& data, const CBlockIndex* pindex);
@@ -382,11 +431,17 @@ private:
     bool cacheStore;
     ScriptError error;
     PrecomputedTransactionData *txdata;
+    ReplayProtectionContext replay_context;
 
 public:
-    CScriptCheck(): ptxTo(nullptr), nIn(0), nFlags(0), cacheStore(false), error(SCRIPT_ERR_UNKNOWN_ERROR) {}
-    CScriptCheck(const CTxOut& outIn, const CTransaction& txToIn, unsigned int nInIn, unsigned int nFlagsIn, bool cacheIn, PrecomputedTransactionData* txdataIn) :
-        m_tx_out(outIn), ptxTo(&txToIn), nIn(nInIn), nFlags(nFlagsIn), cacheStore(cacheIn), error(SCRIPT_ERR_UNKNOWN_ERROR), txdata(txdataIn) { }
+    CScriptCheck(): ptxTo(nullptr), nIn(0), nFlags(0), cacheStore(false), error(SCRIPT_ERR_UNKNOWN_ERROR), txdata(nullptr) {}
+    CScriptCheck(const CTxOut& outIn, const CTransaction& txToIn,
+                 unsigned int nInIn, unsigned int nFlagsIn, bool cacheIn,
+                 PrecomputedTransactionData* txdataIn,
+                 const ReplayProtectionContext& replayContextIn = ReplayProtectionContext()) :
+        m_tx_out(outIn), ptxTo(&txToIn), nIn(nInIn), nFlags(nFlagsIn),
+        cacheStore(cacheIn), error(SCRIPT_ERR_UNKNOWN_ERROR), txdata(txdataIn),
+        replay_context(replayContextIn) { }
 
     bool operator()();
 
@@ -398,6 +453,7 @@ public:
         std::swap(cacheStore, check.cacheStore);
         std::swap(error, check.error);
         std::swap(txdata, check.txdata);
+        std::swap(replay_context, check.replay_context);
     }
 
     ScriptError GetScriptError() const { return error; }

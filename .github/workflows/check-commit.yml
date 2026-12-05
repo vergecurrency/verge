@@ -44,6 +44,30 @@ jobs:
       - name: Link brew deps
         run: brew link boost
 
+      - name: Build patched OpenSSL
+        run: |
+          set -euo pipefail
+          VERSION=4.0.3
+          ARCHIVE="$RUNNER_TEMP/openssl-$VERSION.tar.gz"
+          curl --fail --location --retry 3 --connect-timeout 20 --max-time 300 \
+            "https://github.com/openssl/openssl/releases/download/openssl-$VERSION/openssl-$VERSION.tar.gz" \
+            --output "$ARCHIVE"
+          echo "325b5c806167c13b40b1ffeadfe0248197c00eccc4cf123ec1e28d2d2fd216d9  $ARCHIVE" | shasum -a 256 -c -
+          SOURCE_ROOT="$RUNNER_TEMP/verge-openssl-source"
+          mkdir -p "$SOURCE_ROOT"
+          tar -xzf "$ARCHIVE" -C "$SOURCE_ROOT"
+          cd "$SOURCE_ROOT/openssl-$VERSION"
+          export GIT_CEILING_DIRECTORIES="$SOURCE_ROOT"
+          for PATCH in "$GITHUB_WORKSPACE"/depends/patches/openssl/security-202611-*.patch; do
+            git apply --check -- "$PATCH"
+            git apply -- "$PATCH"
+          done
+          PREFIX="$GITHUB_WORKSPACE/release/openssl"
+          ./Configure --prefix="$PREFIX" --libdir=lib no-tests
+          make -j4
+          make install_sw
+          echo "OPENSSL_PREFIX=$PREFIX" >> "$GITHUB_ENV"
+
       - name: Build Berkeley DB 4.8
         run: |
           set -euo pipefail
@@ -168,7 +192,6 @@ jobs:
           set -euo pipefail
           BREW_PREFIX="$(brew --prefix)"
           BOOST_PREFIX="$(brew --prefix boost)"
-          OPENSSL_PREFIX="$(brew --prefix openssl@4)"
           LIBEVENT_PREFIX="$(brew --prefix libevent)"
           PROTOBUF_PREFIX="$(brew --prefix protobuf)"
           QMAKE_BIN="$(command -v qmake6 || command -v qmake)"
@@ -176,14 +199,19 @@ jobs:
           QT_LIB_DIR="$("$QMAKE_BIN" -query QT_INSTALL_LIBS)"
           QT_PLUGIN_DIR="$("$QMAKE_BIN" -query QT_INSTALL_PLUGINS)"
 
-          export CPPFLAGS="-I$PROTOBUF_PREFIX/include -I$BOOST_PREFIX/include -I$BDB_PREFIX/include -I$BREW_PREFIX/include ${CPPFLAGS:-}"
-          export LDFLAGS="-L$PROTOBUF_PREFIX/lib -L$BOOST_PREFIX/lib -L$BDB_PREFIX/lib -L$BREW_PREFIX/lib ${LDFLAGS:-}"
-          export PKG_CONFIG_PATH="$PROTOBUF_PREFIX/lib/pkgconfig:$QT_LIB_DIR/pkgconfig:$BOOST_PREFIX/lib/pkgconfig:$BDB_PREFIX/lib/pkgconfig:$BREW_PREFIX/lib/pkgconfig:$BREW_PREFIX/share/pkgconfig:${PKG_CONFIG_PATH:-}"
+          export CPPFLAGS="-I$OPENSSL_PREFIX/include -I$PROTOBUF_PREFIX/include -I$BOOST_PREFIX/include -I$BDB_PREFIX/include -I$BREW_PREFIX/include ${CPPFLAGS:-}"
+          export LDFLAGS="-L$OPENSSL_PREFIX/lib -L$PROTOBUF_PREFIX/lib -L$BOOST_PREFIX/lib -L$BDB_PREFIX/lib -L$BREW_PREFIX/lib ${LDFLAGS:-}"
+          export PKG_CONFIG_PATH="$OPENSSL_PREFIX/lib/pkgconfig:$PROTOBUF_PREFIX/lib/pkgconfig:$QT_LIB_DIR/pkgconfig:$BOOST_PREFIX/lib/pkgconfig:$BDB_PREFIX/lib/pkgconfig:$BREW_PREFIX/lib/pkgconfig:$BREW_PREFIX/share/pkgconfig:${PKG_CONFIG_PATH:-}"
           export CXXFLAGS="-std=c++17 -D_LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION -Wno-deprecated-builtins -Wno-deprecated-declarations"
           export OBJCXXFLAGS="$CXXFLAGS"
           export CFLAGS="-Wno-deprecated-builtins -Wno-deprecated-declarations"
           export BDB_CFLAGS="-I$BDB_PREFIX/include"
           export BDB_LIBS="-L$BDB_PREFIX/lib -ldb_cxx-4.8"
+          # Keep pkg-config and broad Homebrew include/library paths from mixing releases.
+          export CRYPTO_CFLAGS="-I$OPENSSL_PREFIX/include"
+          export SSL_CFLAGS="$CRYPTO_CFLAGS"
+          export CRYPTO_LIBS="-L$OPENSSL_PREFIX/lib -lcrypto"
+          export SSL_LIBS="-L$OPENSSL_PREFIX/lib -lssl"
           ./configure \
             --disable-tests \
             --disable-bench \
@@ -196,8 +224,25 @@ jobs:
             --with-boost="$BOOST_PREFIX" \
             --bindir="$(pwd)/release/bin" \
             --libdir="$(pwd)/release/lib" \
-            --with-openssl-dir="$OPENSSL_PREFIX" \
             --with-libevent-dir="$LIBEVENT_PREFIX"
+
+      - name: Verify consensus shared library linkage
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          make -C src -j4 V=1 libvergeconsensus.la
+          CONSENSUS_LIB="$(find src/.libs -maxdepth 1 -type f -name 'libvergeconsensus*.dylib' -print -quit)"
+          if [ -z "$CONSENSUS_LIB" ]; then
+            echo "::error::Consensus shared library was not produced"
+            exit 1
+          fi
+          lipo "$CONSENSUS_LIB" -verify_arch "$EXPECTED_ARCH"
+          otool -L "$CONSENSUS_LIB"
+          if ! otool -L "$CONSENSUS_LIB" | awk 'NR > 1 { print $1 }' | grep -F "$OPENSSL_PREFIX/lib/libcrypto"; then
+            echo "::error::Consensus shared library does not use the pinned OpenSSL"
+            exit 1
+          fi
 
       - name: Build
         run: make -j4
@@ -1333,10 +1378,12 @@ jobs:
 
           mkdir -p "$PWD/release"
 
-          curl -L -o "$PWD/linuxdeploy-x86_64.AppImage" \
-            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
-          curl -L -o "$PWD/linuxdeploy-plugin-qt-x86_64.AppImage" \
-            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          curl --fail --location --retry 5 -o "$PWD/linuxdeploy-x86_64.AppImage" \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
+          curl --fail --location --retry 5 -o "$PWD/linuxdeploy-plugin-qt-x86_64.AppImage" \
+            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-qt-x86_64.AppImage
+          echo "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  $PWD/linuxdeploy-x86_64.AppImage" | sha256sum -c
+          echo "15106be885c1c48a021198e7e1e9a48ce9d02a86dd0a1848f00bdbf3c1c92724  $PWD/linuxdeploy-plugin-qt-x86_64.AppImage" | sha256sum -c
           chmod +x "$PWD/linuxdeploy-x86_64.AppImage" "$PWD/linuxdeploy-plugin-qt-x86_64.AppImage"
 
           rm -rf "$PWD/linuxdeploy-root" "$PWD/linuxdeploy-plugin-qt-root" "$PWD/AppDir-verge-qt"
@@ -1751,8 +1798,9 @@ jobs:
 
           mkdir -p "$PWD/release"
 
-          curl -L -o "$PWD/linuxdeploy-aarch64.AppImage" \
-            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-aarch64.AppImage
+          curl --fail --location --retry 5 -o "$PWD/linuxdeploy-aarch64.AppImage" \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-aarch64.AppImage
+          echo "620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff  $PWD/linuxdeploy-aarch64.AppImage" | sha256sum -c
           chmod +x "$PWD/linuxdeploy-aarch64.AppImage"
 
           rm -rf "$PWD/linuxdeploy-root" "$PWD/AppDir-verge-qt"
@@ -1981,7 +2029,7 @@ jobs:
         with:
           path: |
             build-msvc
-          key: windows64-msvc-bootstrap-v1-${{ hashFiles('contrib/windows-msvc/**') }}
+          key: windows64-msvc-bootstrap-v1-${{ hashFiles('contrib/windows-msvc/**', 'depends/patches/openssl/**') }}
           restore-keys: |
             windows64-msvc-bootstrap-v1-
 
@@ -2048,6 +2096,34 @@ jobs:
           $wizard = Join-Path $PWD "build-msvc/verge-installer.bmp"
           $header = (Resolve-Path (Join-Path $PWD "share/pixmaps/nsis-header.bmp")).Path
           $license = (Resolve-Path (Join-Path $PWD "COPYING")).Path
+          $makensisCandidates = @()
+          $makensisCommand = Get-Command makensis.exe -ErrorAction SilentlyContinue
+          if ($makensisCommand) {
+            $makensisCandidates += $makensisCommand.Source
+          }
+          $makensisCandidates += @(
+            (Join-Path $env:RUNNER_TEMP "msys64/mingw64/bin/makensis.exe"),
+            (Join-Path $env:RUNNER_TEMP "msys64/usr/bin/makensis.exe"),
+            "C:/msys64/mingw64/bin/makensis.exe",
+            "C:/msys64/usr/bin/makensis.exe"
+          )
+          $makensis = $makensisCandidates |
+            Where-Object { $_ -and (Test-Path $_) } |
+            Select-Object -First 1
+          if (-not $makensis) {
+            throw "makensis.exe was not found in PATH or an MSYS2 installation"
+          }
+
+          $nsisPrefix = Split-Path (Split-Path $makensis -Parent) -Parent
+          $nsDialogs = Get-ChildItem $nsisPrefix -Filter "nsDialogs.dll" -File -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.DirectoryName -match '[\\/]Plugins[\\/]' } |
+            Select-Object -First 1
+          if (-not $nsDialogs) {
+            throw "NSIS nsDialogs plugin not found under installed prefix $nsisPrefix"
+          }
+          $pluginDir = $nsDialogs.DirectoryName
+          Write-Host "Using NSIS compiler $makensis"
+          Write-Host "Using NSIS plugin directory $pluginDir"
 
           Add-Type -AssemblyName System.Drawing
           $wizardImage = [System.Drawing.Image]::FromFile($wizardSource)
@@ -2068,6 +2144,7 @@ jobs:
             '@WIZARD_BITMAP@' = $wizard
             '@HEADER_BITMAP@' = $header
             '@LICENSE_FILE@' = $license
+            '@NSIS_PLUGIN_DIR@' = $pluginDir
           }
 
           foreach ($entry in $replacements.GetEnumerator()) {
@@ -2075,15 +2152,6 @@ jobs:
           }
 
           Set-Content -Path $script -Value $scriptBody -Encoding ASCII -NoNewline
-
-          $makensisCandidates = @(
-            (Join-Path $env:RUNNER_TEMP "msys64/mingw64/bin/makensis.exe"),
-            (Join-Path $env:RUNNER_TEMP "msys64/usr/bin/makensis.exe")
-          )
-          $makensis = $makensisCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $makensis) {
-            throw "makensis.exe not found under $env:RUNNER_TEMP\\msys64"
-          }
 
           & $makensis -V2 $script
 

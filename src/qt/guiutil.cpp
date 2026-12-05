@@ -4,6 +4,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qt/guiutil.h>
+#include <qt/wallettheme.h>
 
 #include <qt/vergeaddressvalidator.h>
 #include <qt/vergeunits.h>
@@ -261,14 +262,10 @@ void setupAddressWidget(QValidatedLineEdit *widget, QWidget *parent)
 
     widget->setFont(fixedPitchFont());
 #if QT_VERSION >= 0x040700
-    // We don't want translators to use own addresses in translations
-    // and this is the only place, where this address is supplied.
     if(unsEnabled()){
-        widget->setPlaceholderText(QObject::tr("Enter a VERGE address or Web3 Domain(e.g. %1 or sunerok.wallet)").arg(
-            QString::fromStdString(DummyAddress(Params()))));
+        widget->setPlaceholderText(QObject::tr("Address or domain"));
     }else{
-        widget->setPlaceholderText(QObject::tr("Enter a VERGE address(e.g. %1)").arg(
-            QString::fromStdString(DummyAddress(Params()))));
+        widget->setPlaceholderText(QObject::tr("Recipient address"));
     }
 #endif
     widget->setValidator(new VERGEAddressEntryValidator(parent));
@@ -417,24 +414,23 @@ QList<QModelIndex> getEntryData(QAbstractItemView *view, int column)
     return view->selectionModel()->selectedRows(column);
 }
 
+QString getDefaultSavePath(const QString& path)
+{
+    if (!path.isEmpty() && !QDir::isRelativePath(path)) return path;
+    QString directory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    const QFileInfo documents(directory);
+    if (directory.isEmpty() || !documents.isDir() || !documents.isWritable()) {
+        directory = QDir::homePath();
+    }
+    return path.isEmpty() ? directory : QDir(directory).filePath(path);
+}
+
 QString getSaveFileName(QWidget *parent, const QString &caption, const QString &dir,
     const QString &filter,
     QString *selectedSuffixOut)
 {
     QString selectedFilter;
-    QString myDir;
-    if(dir.isEmpty()) // Default to user documents location
-    {
-#if QT_VERSION < 0x050000
-        myDir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-#else
-        myDir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-#endif
-    }
-    else
-    {
-        myDir = dir;
-    }
+    const QString myDir = getDefaultSavePath(dir);
     QString result;
     QFileDialog fileDialog(parent, caption, myDir, filter);
     fileDialog.setAcceptMode(QFileDialog::AcceptSave);
@@ -1178,14 +1174,16 @@ void EnableThemedDialogChrome(QDialog* dialog)
 
     auto* minimizeButton = new QToolButton(titleBar);
     minimizeButton->setObjectName("CustomTitleButton");
-    minimizeButton->setIcon(dialog->style()->standardIcon(QStyle::SP_TitleBarMinButton));
+    minimizeButton->setFixedSize(32, 28);
+    minimizeButton->setIcon(WalletTheme::themedIcon(dialog->style()->standardIcon(QStyle::SP_TitleBarMinButton)));
     minimizeButton->setToolTip(QObject::tr("Minimize"));
     QObject::connect(minimizeButton, &QToolButton::clicked, dialog, &QWidget::showMinimized);
     titleLayout->addWidget(minimizeButton);
 
     auto* closeButton = new QToolButton(titleBar);
     closeButton->setObjectName("CustomTitleCloseButton");
-    closeButton->setIcon(dialog->style()->standardIcon(QStyle::SP_TitleBarCloseButton));
+    closeButton->setFixedSize(32, 28);
+    closeButton->setIcon(WalletTheme::themedIcon(dialog->style()->standardIcon(QStyle::SP_TitleBarCloseButton)));
     closeButton->setToolTip(QObject::tr("Close"));
     QObject::connect(closeButton, &QToolButton::clicked, dialog, &QWidget::close);
     titleLayout->addWidget(closeButton);

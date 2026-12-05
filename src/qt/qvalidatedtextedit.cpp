@@ -6,7 +6,8 @@ QValidatedTextEdit::QValidatedTextEdit(QWidget *parent) :
 {}
  void QValidatedTextEdit::setValid(bool valid)
 {
-    setStyleSheet(valid ? "" : STYLE_INVALID);
+    setProperty("valid", valid);
+    WalletTheme::polish(this);
      if(valid)
     {
         if(toPlainText() == this->errorText)

@@ -7,13 +7,48 @@
 #endif
 
 #include <torcontroller.h>
+#include <chainparams.h>
+#include <chainparamsbase.h>
 #include <fs.h>
+#include <net.h>
 
 extern "C" {
     int tor_main(int argc, char *argv[]);
 }
 
 static boost::thread torControllerThread;
+
+unsigned int GetDefaultTorSocksPort()
+{
+    if (Params().NetworkIDString() == CBaseChainParams::TESTNET) return 19090;
+    if (Params().NetworkIDString() == CBaseChainParams::REGTEST) return 29090;
+    return 9090;
+}
+
+unsigned int GetTorSocksPort()
+{
+    const int64_t port = gArgs.GetArg("-torsocksport", static_cast<int64_t>(GetDefaultTorSocksPort()));
+    return port > 0 && port <= 65535 ? static_cast<unsigned int>(port) : GetDefaultTorSocksPort();
+}
+
+unsigned int GetDefaultTorControlPort()
+{
+    if (Params().NetworkIDString() == CBaseChainParams::TESTNET) return 19051;
+    if (Params().NetworkIDString() == CBaseChainParams::REGTEST) return 29051;
+    return 9051;
+}
+
+std::string GetDefaultTorControl()
+{
+    return "127.0.0.1:" + std::to_string(GetDefaultTorControlPort());
+}
+
+std::string GetEmbeddedTorHiddenServicePort()
+{
+    // With no explicit target, Tor maps this virtual port to the same port on
+    // 127.0.0.1. Keep this as a single port value accepted by every Tor build.
+    return std::to_string(GetListenPort());
+}
 
 char *convert_str(const std::string &s) {
     char *pc = new char[s.size()+1];
@@ -25,7 +60,7 @@ void run_tor() {
     std::string clientTransportPlugin;
     // struct stat sb;
     fs::path tor_dir = GetDataDir() / "tor";
-    fs::create_directory(tor_dir);
+    fs::create_directories(tor_dir);
     fs::path log_file = tor_dir / "tor.log";
     fs::path torrc_file = tor_dir / "torrc";
     // std::regex bridge_regex("^Bridge obfs4");
@@ -62,26 +97,21 @@ void run_tor() {
     argv.push_back("tor");
     argv.push_back("--Log");
     argv.push_back("notice file " + log_file.string());
+    argv.push_back("--DataDirectory");
+    argv.push_back(tor_dir.string());
     argv.push_back("--SocksPort");
-
-    std::string onion_port = std::to_string(DEFAULT_TOR_PORT);
-    if (gArgs.IsArgSet("-torsocksport") && gArgs.GetArg("-torsocksport", "0") != "0")
-    {
-        onion_port = gArgs.GetArg("-torsocksport", "0");
-    }
-
-    argv.push_back(onion_port.c_str());
+    argv.push_back(std::to_string(GetTorSocksPort()));
     argv.push_back("--ignore-missing-torrc");
     argv.push_back("-f");
     argv.push_back((tor_dir / "torrc").string());
     argv.push_back("--HiddenServiceDir");
     argv.push_back((tor_dir / "onion").string());
     argv.push_back("--ControlPort");
-    argv.push_back(std::to_string(DEFAULT_TOR_CONTROL_PORT));
+    argv.push_back(std::to_string(GetDefaultTorControlPort()));
     argv.push_back("--HiddenServiceVersion");
     argv.push_back("3");
     argv.push_back("--HiddenServicePort");
-    argv.push_back("21102");
+    argv.push_back(GetEmbeddedTorHiddenServicePort());
     argv.push_back("--CookieAuthentication");
     argv.push_back("1");
 
@@ -99,7 +129,13 @@ void run_tor() {
     std::vector<char *> argv_c;
     std::transform(argv.begin(), argv.end(), std::back_inserter(argv_c), convert_str);
 
-    tor_main(argv_c.size(), &argv_c[0]);
+    LogPrintf("Embedded Tor starting: data=%s socks=127.0.0.1:%u control=127.0.0.1:%u onion_port=%u\n",
+              tor_dir.string(), GetTorSocksPort(), GetDefaultTorControlPort(), GetListenPort());
+    const int result = tor_main(argv_c.size(), &argv_c[0]);
+    for (char* arg : argv_c) {
+        delete[] arg;
+    }
+    LogPrintf("Embedded Tor exited with status %d; see %s\n", result, log_file.string());
 }
 
 void InitalizeTorThread(){
@@ -122,6 +158,6 @@ void StartTorController()
         run_tor();
     }
     catch (std::exception& e) {
-        printf("%s\n", e.what());
+        LogPrintf("Embedded Tor exception: %s\n", e.what());
     }    
 }

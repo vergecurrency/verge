@@ -243,10 +243,8 @@ bool VERGEAmountField::validate()
 
 void VERGEAmountField::setValid(bool valid)
 {
-    if (valid)
-        amount->setStyleSheet("");
-    else
-        amount->setStyleSheet(STYLE_INVALID);
+    amount->setProperty("valid", valid);
+    WalletTheme::polish(amount);
 }
 
 bool VERGEAmountField::eventFilter(QObject *object, QEvent *event)

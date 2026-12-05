@@ -66,9 +66,7 @@ private:
     QColor curColor;
     int curAlignment;
     QTimer m_backgroundAnimationTimer;
-    QTimer m_textGradientTimer;
     int m_backgroundPhase;
-    int m_textGradientOffset;
     int m_progressPercent;
     bool m_isFinishing;
     bool m_coreSignalsConnected;

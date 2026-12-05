@@ -15,6 +15,7 @@
 #include <qt/csvmodelwriter.h>
 #include <qt/editaddressdialog.h>
 #include <qt/guiutil.h>
+#include <qt/wallettheme.h>
 #include <qt/platformstyle.h>
 #include <qt/receiverequestdialog.h>
 #include <qt/walletmodel.h>
@@ -22,7 +23,6 @@
 #include <smsg/smessage.h>
 #include <wallet/wallet.h>
 
-#include <QGraphicsDropShadowEffect>
 #include <QIcon>
 #include <QInputDialog>
 #include <QLineEdit>
@@ -32,15 +32,6 @@
 #include <QSortFilterProxyModel>
 
 namespace {
-void ApplyCardShadow(QWidget* widget)
-{
-    if (!widget) return;
-    QGraphicsDropShadowEffect* effect = new QGraphicsDropShadowEffect(widget);
-    effect->setBlurRadius(28.0);
-    effect->setOffset(0, 10);
-    effect->setColor(QColor(88, 28, 140, 92));
-    widget->setGraphicsEffect(effect);
-}
 
 QString GetLocalChatkey(const QString& address)
 {
@@ -49,11 +40,6 @@ QString GetLocalChatkey(const QString& address)
         return QString();
     }
     return QString::fromStdString(publicKey);
-}
-
-QString FormatShareChatkey(const QString& address, const QString& chatkey)
-{
-    return QStringLiteral("%1-%2").arg(address, chatkey);
 }
 
 bool ReceivingLabelExists(const AddressTableModel* model, const QString& label)
@@ -102,7 +88,7 @@ public:
             const QString address = sourceModel()->data(sourceIndex, Qt::EditRole).toString();
             const QString chatkey = GetLocalChatkey(address);
             if (!chatkey.isEmpty()) {
-                return FormatShareChatkey(address, chatkey);
+                return chatkey;
             }
         }
         return QSortFilterProxyModel::data(index, role);
@@ -138,7 +124,7 @@ protected:
         }
 
         const QRegularExpression re = filterRegularExpression();
-        const QString combinedChatkey = chatkeyString.isEmpty() ? QString() : FormatShareChatkey(addressString, chatkeyString);
+        const QString combinedChatkey = chatkeyString;
         if (!re.match(addressString).hasMatch() &&
             !re.match(combinedChatkey).hasMatch() &&
             !re.match(model->data(label).toString()).hasMatch()) {
@@ -170,7 +156,6 @@ AddressBookPage::AddressBookPage(const PlatformStyle *platformStyle, Mode _mode,
     ui->deleteAddress->setObjectName("AddressBookDangerButton");
     ui->exportButton->setObjectName("AddressBookSecondaryButton");
     ui->closeButton->setObjectName("DialogSecondaryButton");
-    ApplyCardShadow(ui->tableView);
 
     if (!platformStyle->getImagesOnButtons()) {
         ui->newAddress->setIcon(QIcon());
@@ -225,7 +210,7 @@ AddressBookPage::AddressBookPage(const PlatformStyle *platformStyle, Mode _mode,
         ui->deleteAddress->setVisible(false);
         ui->newAddress->setVisible(true);
         ui->newAddress->setText(tr("Make New Chatkey"));
-        ui->newAddress->setToolTip(tr("Create a new receiving address and add a chatkey to it"));
+        ui->newAddress->setToolTip(tr("Create a new post-quantum messaging identity"));
         ui->copyAddress->setText(tr("Copy Chatkey"));
         break;
     }
@@ -265,6 +250,7 @@ AddressBookPage::AddressBookPage(const PlatformStyle *platformStyle, Mode _mode,
     }
 
     connect(ui->closeButton, SIGNAL(clicked()), this, SLOT(accept()));
+    WalletTheme::polish(this);
 }
 
 AddressBookPage::~AddressBookPage()
@@ -419,6 +405,7 @@ void AddressBookPage::on_newAddress_clicked()
             return;
         }
 
+        if (!ReceiveRequestDialog::preparePQChatkey(this, walletModel, address)) return;
         const int rv = smsgModule.AddLocalAddress(address.toStdString());
         if (rv != smsg::SMSG_NO_ERROR) {
             QMessageBox::warning(this,

@@ -5,6 +5,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <txmempool.h>
+#include <chainparams.h>
 
 #include <consensus/consensus.h>
 #include <consensus/tx_verify.h>
@@ -12,6 +13,7 @@
 #include <validation.h>
 #include <policy/policy.h>
 #include <policy/fees.h>
+#include <pos/state.h>
 #include <reverse_iterator.h>
 #include <streams.h>
 #include <timedata.h>
@@ -359,6 +361,50 @@ void CTxMemPool::AddTransactionsUpdated(unsigned int n)
     nTransactionsUpdated += n;
 }
 
+void CTxMemPool::UpdateStakeStats(const CTxMemPoolEntry& entry, bool add)
+{
+    AssertLockHeld(cs);
+    uint64_t counts[2]{};
+    arith_uint256 amounts[2];
+    for (const CTxOut& output : entry.GetTx().vout) {
+        pos::BondData bond;
+        pos::UnbondData unbond;
+        int kind = -1;
+        if (pos::ParseBondScript(output.scriptPubKey, bond)) kind = 0;
+        else if (pos::ParseUnbondScript(output.scriptPubKey, unbond)) kind = 1;
+        if (kind >= 0 && MoneyRange(output.nValue)) {
+            ++counts[kind];
+            amounts[kind] += arith_uint256(static_cast<uint64_t>(output.nValue));
+        }
+    }
+    for (size_t kind = 0; kind < 2; ++kind) {
+        if (counts[kind] == 0) continue;
+        MempoolStakeStats& stats = m_stake_stats[kind];
+        auto& times = m_stake_times[kind];
+        if (add) {
+            ++stats.transactions;
+            stats.outputs += counts[kind];
+            stats.amount += amounts[kind];
+            ++times[entry.GetTime()];
+        } else {
+            assert(stats.transactions > 0 && stats.outputs >= counts[kind] && stats.amount >= amounts[kind]);
+            --stats.transactions;
+            stats.outputs -= counts[kind];
+            stats.amount -= amounts[kind];
+            auto time = times.find(entry.GetTime());
+            assert(time != times.end() && time->second > 0);
+            if (--time->second == 0) times.erase(time);
+        }
+        stats.oldest_time = times.empty() ? 0 : times.begin()->first;
+    }
+}
+
+MempoolStakeStats CTxMemPool::GetStakeStats(bool unbond) const
+{
+    LOCK(cs);
+    return m_stake_stats[unbond ? 1 : 0];
+}
+
 bool CTxMemPool::addUnchecked(const uint256& hash, const CTxMemPoolEntry &entry, setEntries &setAncestors, bool validFeeEstimate)
 {
     NotifyEntryAdded(entry.GetSharedTx());
@@ -367,6 +413,7 @@ bool CTxMemPool::addUnchecked(const uint256& hash, const CTxMemPoolEntry &entry,
     // all the appropriate checks.
     LOCK(cs);
     indexed_transaction_set::iterator newit = mapTx.insert(entry).first;
+    UpdateStakeStats(entry, true);
     mapLinks.insert(make_pair(newit, TxLinks()));
 
     // Update transaction for any feeDelta created by PrioritiseTransaction
@@ -420,6 +467,7 @@ bool CTxMemPool::addUnchecked(const uint256& hash, const CTxMemPoolEntry &entry,
 
 void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason)
 {
+    UpdateStakeStats(*it, false);
     CTransactionRef ptx = it->GetSharedTx();
     NotifyEntryRemoved(ptx, reason);
     if (reason != MemPoolRemovalReason::BLOCK && reason != MemPoolRemovalReason::CONFLICT) {
@@ -594,8 +642,27 @@ void CTxMemPool::removeForBlock(const std::vector<CTransactionRef>& vtx, unsigne
     blockSinceLastRollingFeeBump = true;
 }
 
+void CTxMemPool::removeForPoSLockouts(const pos::State& state, int nSpendHeight)
+{
+    LOCK(cs);
+    setEntries stage;
+    for (auto it = mapTx.begin(); it != mapTx.end(); ++it) {
+        for (const CTxIn& input : it->GetTx().vin) {
+            if (state.IsWithdrawalLocked(input.prevout, nSpendHeight)) {
+                CalculateDescendants(it, stage);
+                break;
+            }
+        }
+    }
+    RemoveStaged(stage, false, MemPoolRemovalReason::REORG);
+}
+
 void CTxMemPool::_clear()
 {
+    for (size_t kind = 0; kind < 2; ++kind) {
+        m_stake_stats[kind] = MempoolStakeStats();
+        m_stake_times[kind].clear();
+    }
     mapLinks.clear();
     mapTx.clear();
     mapNextTx.clear();
@@ -617,7 +684,7 @@ static void CheckInputsAndUpdateCoins(const CTransaction& tx, CCoinsViewCache& m
 {
     CValidationState state;
     CAmount txfee = 0;
-    bool fCheckResult = tx.IsCoinBase() || Consensus::CheckTxInputs(tx, state, mempoolDuplicate, spendheight, txfee);
+    bool fCheckResult = tx.IsCoinBase() || Consensus::CheckTxInputs(tx, state, mempoolDuplicate, spendheight, txfee, Params().GetConsensus());
     assert(fCheckResult);
     UpdateCoins(tx, mempoolDuplicate, 1000000);
 }
@@ -803,7 +870,13 @@ void CTxMemPool::queryHashes(std::vector<uint256>& vtxid)
 }
 
 static TxMempoolInfo GetInfo(CTxMemPool::indexed_transaction_set::const_iterator it) {
-    return TxMempoolInfo{it->GetSharedTx(), it->GetTime(), CFeeRate(it->GetFee(), it->GetTxSize()), it->GetModifiedFee() - it->GetFee()};
+    // Preserve the existing fee-filter quote in legacy billing increments,
+    // but derive it from the paid fee instead of CFeeRate's fixed-fee constructor.
+    const size_t size = it->GetTxSize();
+    assert(size > 0);
+    const size_t billed_units = size / ONE_KILO_BYTE + (size % ONE_KILO_BYTE != 0);
+    const CAmount fee_per_k = it->GetFee() / static_cast<CAmount>(billed_units);
+    return TxMempoolInfo{it->GetSharedTx(), it->GetTime(), CFeeRate(fee_per_k), it->GetModifiedFee() - it->GetFee()};
 }
 
 std::vector<TxMempoolInfo> CTxMemPool::infoAll() const
@@ -913,7 +986,7 @@ bool CCoinsViewMemPool::GetCoin(const COutPoint &outpoint, Coin &coin) const {
 size_t CTxMemPool::DynamicMemoryUsage() const {
     LOCK(cs);
     // Estimate the overhead of mapTx to be 12 pointers + an allocation, as no exact formula for boost::multi_index_contained is implemented.
-    return memusage::MallocUsage(sizeof(CTxMemPoolEntry) + 12 * sizeof(void*)) * mapTx.size() + memusage::DynamicUsage(mapNextTx) + memusage::DynamicUsage(mapDeltas) + memusage::DynamicUsage(mapLinks) + memusage::DynamicUsage(vTxHashes) + cachedInnerUsage;
+    return memusage::MallocUsage(sizeof(CTxMemPoolEntry) + 12 * sizeof(void*)) * mapTx.size() + memusage::DynamicUsage(mapNextTx) + memusage::DynamicUsage(mapDeltas) + memusage::DynamicUsage(mapLinks) + memusage::DynamicUsage(vTxHashes) + cachedInnerUsage + memusage::DynamicUsage(m_stake_times[0]) + memusage::DynamicUsage(m_stake_times[1]);
 }
 
 void CTxMemPool::RemoveStaged(setEntries &stage, bool updateDescendants, MemPoolRemovalReason reason) {

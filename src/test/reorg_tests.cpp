@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <chain.h>
+#include <chainparams.h>
 #include <test/setup_common.h>
 #include <validation.h>
 
@@ -53,6 +54,23 @@ BOOST_AUTO_TEST_CASE(bootstrap_extensions_and_short_chains)
     BOOST_CHECK(IsAutomaticReorgAllowed(&chain[MAX_AUTOMATIC_REORG_DEPTH], &fork.back()));
     BOOST_CHECK(!IsAutomaticReorgAllowed(&chain[MAX_AUTOMATIC_REORG_DEPTH + 1], &fork.back()));
     BOOST_CHECK(IsAutomaticReorgAllowed(&chain[300], &chain.back()));
+}
+
+BOOST_AUTO_TEST_CASE(pos_and_transition_candidates_use_finality)
+{
+    const int activation = Params().GetConsensus().nPoSActivationHeight;
+    BOOST_REQUIRE(activation > 0);
+    CBlockIndex last_pow;
+    last_pow.nHeight = activation - 1;
+    CBlockIndex first_pos;
+    first_pos.nHeight = activation;
+    CBlockIndex alternative_pos;
+    alternative_pos.nHeight = activation;
+    // No common ancestor: the PoW helper must defer these decisions to PoS validation.
+    BOOST_CHECK(IsAutomaticReorgAllowed(&last_pow, &first_pos));
+    BOOST_CHECK(IsAutomaticReorgAllowed(&first_pos, &alternative_pos));
+    BOOST_CHECK(IsAutomaticReorgAllowed(&first_pos, &last_pow));
+    BOOST_CHECK(!IsAutomaticReorgAllowed(&first_pos, nullptr));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

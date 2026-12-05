@@ -239,6 +239,15 @@ extern const char *GETBLOCKTXN;
  * @since protocol version 70014 as described by BIP 152
  */
 extern const char *BLOCKTXN;
+/** Independently relayed proof-of-stake checkpoint vote. */
+extern const char *POSVOTE;
+/** Independently relayed proof-of-stake vote-equivocation evidence. */
+extern const char *POSVOTEEVIDENCE;
+/** Independently relayed proof-of-stake block-equivocation evidence. */
+extern const char *POSBLOCKEVIDENCE;
+/** Request/response for bounded, parent-ordered full PoS block downloads. */
+extern const char *GETPOSBLOCKS;
+extern const char *POSBLOCKS;
 };
 
 /* Get a vector of all valid message types (see above) */
@@ -268,6 +277,10 @@ enum ServiceFlags : uint64_t {
     // NODE_SMSG means the node supports secure messaging relay messages.
     // This is a Verge-specific service bit.
     NODE_SMSG = (1 << 24),
+    // Optional bounded PoS block download transport; not a consensus signal.
+    NODE_POS_SYNC = (1 << 25),
+    // Versioned post-quantum secure-message relay; independent of chain consensus.
+    NODE_SMSG_PQ = (1 << 26),
     // NODE_NETWORK_LIMITED means the same as NODE_NETWORK with the limitation of only
     // serving the last 288 (2 day) blocks
     // See BIP159 for details on how this is implemented.
@@ -382,6 +395,9 @@ enum GetDataMsg
     // The following can only occur in getdata. Invs always use TX or BLOCK.
     MSG_FILTERED_BLOCK = 3,  //!< Defined in BIP37
     MSG_CMPCT_BLOCK = 4,     //!< Defined in BIP152
+    MSG_POS_VOTE = 5,        //!< Verge proof-of-stake checkpoint vote
+    MSG_POS_VOTE_EVIDENCE = 6, //!< Verge PoS vote-equivocation evidence
+    MSG_POS_BLOCK_EVIDENCE = 7, //!< Verge PoS block-equivocation evidence
     MSG_WITNESS_BLOCK = MSG_BLOCK | MSG_WITNESS_FLAG, //!< Defined in BIP144
     MSG_WITNESS_TX = MSG_TX | MSG_WITNESS_FLAG,       //!< Defined in BIP144
     MSG_FILTERED_WITNESS_BLOCK = MSG_FILTERED_BLOCK | MSG_WITNESS_FLAG,

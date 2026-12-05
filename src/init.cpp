@@ -22,8 +22,10 @@
 #include <httpserver.h>
 #include <httprpc.h>
 #include <index/txindex.h>
+#include <index/posutxo.h>
 #include <key.h>
 #include <validation.h>
+#include <pos/pqcrypto.h>
 #include <miner.h>
 #include <netbase.h>
 #include <net.h>
@@ -90,6 +92,7 @@ public:
     bool Verify() const override {return true;}
     bool Open() const override {LogPrintf("No wallet support compiled in!\n"); return true;}
     void Start(CScheduler& scheduler) const override {}
+    void StopStaking() const override {}
     void Flush() const override {}
     void Stop() const override {}
     void Close() const override {}
@@ -213,6 +216,9 @@ void Shutdown()
     StopREST();
     StopRPC();
     StopHTTPServer();
+    // Staking may need the scheduler to drain validation callbacks before
+    // it can finish its current block and release the chainstate lock.
+    g_wallet_init_interface.StopStaking();
     g_wallet_init_interface.Flush();
     StopMapPort();
 
@@ -274,6 +280,7 @@ void Shutdown()
         pcoinscatcher.reset();
         pcoinsdbview.reset();
         pblocktree.reset();
+        g_posutxoindex.reset();
     }
     g_wallet_init_interface.Stop();
 
@@ -402,6 +409,8 @@ void SetupServerArgs()
     hidden_args.emplace_back("-sysperms");
 #endif
     gArgs.AddArg("-txindex", strprintf("Maintain a full transaction index, used by the getrawtransaction rpc call (default: %u)", DEFAULT_TXINDEX), false, OptionsCategory::OPTIONS);
+    gArgs.AddArg("-posutxoindex", "Maintain optional persistent PoS/PQ UTXO balance aggregates (default: 0). First enablement or recovery scans existing chainstate; no full block-history index is stored.", false, OptionsCategory::OPTIONS);
+    gArgs.AddArg("-posutxoindexmaxbuckets=<n>", "Maximum withdrawal-height buckets in the optional PoS UTXO index (default: 100000; range: 1..1000000). Exceeding the cap disables statistics, not consensus.", true, OptionsCategory::OPTIONS);
     gArgs.AddArg("-algo=<algorithm>", "Sets algorithm for mining, can be changed with cli/rpc later (default: scrypt)", false, OptionsCategory::OPTIONS);
 
 
@@ -434,8 +443,8 @@ void SetupServerArgs()
     gArgs.AddArg("-timeout=<n>", strprintf("Specify connection timeout in milliseconds (minimum: 1, default: %d)", DEFAULT_CONNECT_TIMEOUT), false, OptionsCategory::CONNECTION);
     gArgs.AddArg("-without-tor", strprintf("Removes the limitation to route all traffic through tor. (default: %s)", false), false, OptionsCategory::CONNECTION);
     gArgs.AddArg("-dynamic-network", strprintf("Removes the limitation to route all traffic through tor but keeps running a tor proxy. (default: %s)", false), false, OptionsCategory::CONNECTION);
-    gArgs.AddArg("-torsocksport", strprintf("Sets the tor port to a custom socket port. (default: %i)", 9080), false, OptionsCategory::CONNECTION);
-    gArgs.AddArg("-torcontrol=<ip>:<port>", strprintf("Tor control port to use if onion listening enabled (default: %s)", DEFAULT_TOR_CONTROL), false, OptionsCategory::CONNECTION);
+    gArgs.AddArg("-torsocksport=<port>", "Set the embedded Tor SOCKS port (defaults: mainnet 9090, testnet 19090, regtest 29090)", false, OptionsCategory::CONNECTION);
+    gArgs.AddArg("-torcontrol=<ip>:<port>", "Tor control endpoint (defaults: mainnet 127.0.0.1:9051, testnet 127.0.0.1:19051, regtest 127.0.0.1:29051)", false, OptionsCategory::CONNECTION);
     gArgs.AddArg("-torpassword=<pass>", "Tor control port password (default: empty)", false, OptionsCategory::CONNECTION);
 #ifdef USE_UPNP
 #if USE_UPNP
@@ -478,6 +487,9 @@ void SetupServerArgs()
     gArgs.AddArg("-limitdescendantcount=<n>", strprintf("Do not accept transactions if any ancestor would have <n> or more in-mempool descendants (default: %u)", DEFAULT_DESCENDANT_LIMIT), true, OptionsCategory::DEBUG_TEST);
     gArgs.AddArg("-limitdescendantsize=<n>", strprintf("Do not accept transactions if any ancestor would have more than <n> kilobytes of in-mempool descendants (default: %u).", DEFAULT_DESCENDANT_SIZE_LIMIT), true, OptionsCategory::DEBUG_TEST);
     gArgs.AddArg("-vbparams=deployment:start:end", "Use given start/end times for specified version bits deployment (regtest-only)", true, OptionsCategory::DEBUG_TEST);
+    gArgs.AddArg("-posactivationheight=<n>", "Activate proof of stake at height <n> (regtest-only, minimum: 721)", true, OptionsCategory::DEBUG_TEST);
+    gArgs.AddArg("-posunbondingblocks=<n>", "Override the unbonding delay for isolated regtest tests (minimum: snapshot delay in slots; regtest-only)", true, OptionsCategory::DEBUG_TEST);
+    gArgs.AddArg("-postrustedcheckpoint=<height>:<hash>", "Require this finalized PoS checkpoint and all descendants to build on it", true, OptionsCategory::OPTIONS);
     gArgs.AddArg("-addrmantest", "Allows to test address relay on localhost", true, OptionsCategory::DEBUG_TEST);
     gArgs.AddArg("-checkaddrman", "Run expensive addrman consistency checks after addrman updates (default: 0)", true, OptionsCategory::DEBUG_TEST);
     gArgs.AddArg("-debug=<category>", strprintf("Output debugging information (default: %u, supplying <category> is optional)", 0) + ". " +
@@ -512,7 +524,7 @@ void SetupServerArgs()
     gArgs.AddArg("-whitelistrelay", strprintf("Accept relayed transactions received from whitelisted peers even when not relaying transactions (default: %d)", DEFAULT_WHITELISTRELAY), false, OptionsCategory::NODE_RELAY);
 
 
-    gArgs.AddArg("-blockmaxweight=<n>", strprintf("Set maximum BIP141 block weight (default: %d)", DEFAULT_BLOCK_MAX_WEIGHT), false, OptionsCategory::BLOCK_CREATION);
+    gArgs.AddArg("-blockmaxweight=<n>", strprintf("Set maximum block weight (default: %d for PoW, %d for PoS)", MAX_BLOCK_WEIGHT - 4000, MAX_POS_BLOCK_WEIGHT - 4000), false, OptionsCategory::BLOCK_CREATION);
     gArgs.AddArg("-blockmintxfee=<amt>", strprintf("Set lowest fee rate (in %s/kB) for transactions to be included in block creation. (default: %s)", CURRENCY_UNIT, FormatMoney(DEFAULT_BLOCK_MIN_TX_FEE)), false, OptionsCategory::BLOCK_CREATION);
     gArgs.AddArg("-blockversion=<n>", "Override block version to test forking scenarios", true, OptionsCategory::BLOCK_CREATION);
 
@@ -895,7 +907,7 @@ namespace { // Variables internal to initialization process only
 int nMaxConnections;
 int nUserMaxConnections;
 int nFD;
-ServiceFlags nLocalServices = ServiceFlags(NODE_NETWORK | NODE_NETWORK_LIMITED);
+ServiceFlags nLocalServices = ServiceFlags(NODE_NETWORK | NODE_NETWORK_LIMITED | NODE_POS_SYNC);
 
 } // namespace
 
@@ -1183,6 +1195,49 @@ bool AppInitParameterInteraction()
         fEnableReplacement = (std::find(vstrReplacementModes.begin(), vstrReplacementModes.end(), "fee") != vstrReplacementModes.end());
     }
 
+    if (gArgs.IsArgSet("-posactivationheight")) {
+        if (!chainparams.MineBlocksOnDemand()) {
+            return InitError("PoS activation height may only be overridden on regtest.");
+        }
+        int32_t activationHeight;
+        const std::string value = gArgs.GetArg("-posactivationheight", "");
+        if (!ParseInt32(value, &activationHeight) || activationHeight < 721) {
+            return InitError(strprintf("Invalid PoS activation height (%s), minimum is 721", value));
+        }
+        UpdatePoSActivationHeight(activationHeight);
+        LogPrintf("Setting regtest PoS activation height to %d\n", activationHeight);
+    }
+    if (gArgs.IsArgSet("-posunbondingblocks")) {
+        int32_t blocks;
+        const std::string value = gArgs.GetArg("-posunbondingblocks", "");
+        const uint64_t minimum = uint64_t{chainparams.GetConsensus().nPoSEpochSlots} *
+            chainparams.GetConsensus().nPoSSnapshotDelayEpochs;
+        if (!chainparams.MineBlocksOnDemand() || !ParseInt32(value, &blocks) ||
+            blocks < 1 || static_cast<uint64_t>(blocks) < minimum || blocks > 20160) {
+            return InitError("Unbonding delay override is restricted to regtest, at least the snapshot delay in slots, and at most 20160 blocks.");
+        }
+        UpdatePoSUnbondingBlocks(static_cast<uint32_t>(blocks));
+        LogPrintf("Setting regtest unbonding delay to %d blocks\n", blocks);
+    }
+    if (gArgs.IsArgSet("-postrustedcheckpoint")) {
+        const std::string value = gArgs.GetArg("-postrustedcheckpoint", "");
+        const size_t separator = value.find(':');
+        int32_t height = -1;
+        if (separator == std::string::npos ||
+            !ParseInt32(value.substr(0, separator), &height) ||
+            height < Params().GetConsensus().nPoSActivationHeight ||
+            value.size() - separator - 1 != 64 ||
+            !IsHex(value.substr(separator + 1))) {
+            return InitError("Invalid -postrustedcheckpoint; expected <PoS height>:<64-character block hash>.");
+        }
+        const uint256 hash = uint256S(value.substr(separator + 1));
+        if (hash.IsNull()) {
+            return InitError("Invalid null -postrustedcheckpoint hash.");
+        }
+        UpdatePoSTrustedCheckpoint(height, hash);
+        LogPrintf("Requiring finalized PoS checkpoint %d:%s\n",
+                  height, hash.ToString());
+    }
     if (gArgs.IsArgSet("-vbparams")) {
         // Allow overriding version bits parameters for testing
         if (!chainparams.MineBlocksOnDemand()) {
@@ -1294,6 +1349,9 @@ static void FlushAfterSync()
 
 bool AppInitMain()
 {
+    if (!pos::experimental::MLDSA44Available()) {
+        return InitError(_("This network requires an OpenSSL ML-DSA-44 backend; classical fallback is disabled."));
+    }
     const CChainParams& chainparams = Params();
     // ********************************************************* Step 4a: application initialization
 #ifndef WIN32
@@ -1386,14 +1444,15 @@ bool AppInitMain()
         SetLimited(NET_IPV6);
 
         CService onionProxy;
-        std::string defaultPort = "127.0.0.1:" + std::to_string(DEFAULT_TOR_PORT);
-        if (!Lookup(defaultPort.c_str(), onionProxy, DEFAULT_TOR_PORT, false/*name lookup*/))
-            return InitError(strprintf(_("Invalid -onion address or hostname: 127.0.0.1:9089")));
+        const unsigned int torSocksPort = GetTorSocksPort();
+        std::string defaultPort = "127.0.0.1:" + std::to_string(torSocksPort);
+        if (!Lookup(defaultPort.c_str(), onionProxy, torSocksPort, false/*name lookup*/))
+            return InitError(strprintf(_("Invalid embedded Tor SOCKS endpoint: %s"), defaultPort));
         
 
         proxyType addrOnion = proxyType(onionProxy, true);
         if (!addrOnion.IsValid())
-            return InitError(strprintf(_("Invalid -onion address or hostname: '127.0.0.1:9050'")));
+            return InitError(strprintf(_("Invalid embedded Tor SOCKS endpoint: %s"), defaultPort));
 
         SetProxy(NET_TOR, addrOnion);
         if(!gArgs.GetBoolArg("-dynamic-network", false)) {
@@ -1408,7 +1467,7 @@ bool AppInitMain()
             SetLimited(NET_IPV6, false);
         }
 
-        LogPrintf("Tor Successfully bound ...\n");
+		LogPrintf("Embedded Tor startup requested for %s\n", (GetDataDir() / "tor").string());
 	}
     
     if (gArgs.IsArgSet("-without-tor")){
@@ -1635,6 +1694,10 @@ bool AppInitMain()
                 pcoinsTip.reset(new CCoinsViewCache(pcoinscatcher.get()));
 
                 bool is_coinsview_empty = fReset || fReindexChainState || pcoinsTip->GetBestBlock().IsNull();
+                if (is_coinsview_empty && !ResetPoSStateForEmptyChain()) {
+                    strLoadError = _("Error resetting PoS state for an empty chainstate");
+                    break;
+                }
                 if (!is_coinsview_empty) {
                     // LoadChainTip sets chainActive based on pcoinsTip's best block
                     if (!LoadChainTip(chainparams)) {
@@ -1717,6 +1780,16 @@ bool AppInitMain()
     fFeeEstimatesInitialized = true;
 
     // ********************************************************* Step 8: start indexers
+    if (gArgs.GetBoolArg("-posutxoindex", false)) {
+        const int64_t limit = gArgs.GetArg("-posutxoindexmaxbuckets", 100000);
+        if (limit < 1 || limit > 1000000) return InitError("posutxoindexmaxbuckets must be between 1 and 1000000");
+        LOCK(cs_main);
+        uiInterface.InitMessage(_("Loading PoS UTXO statistics..."));
+        g_posutxoindex = MakeUnique<PoSUTXOIndex>(GetDataDir() / "indexes" / "posutxo",
+            chainparams.GetConsensus(), static_cast<size_t>(limit));
+        g_posutxoindex->Initialize(*pcoinsTip);
+        if (ShutdownRequested()) return false;
+    }
     if (gArgs.GetBoolArg("-txindex", DEFAULT_TXINDEX)) {
         g_txindex = MakeUnique<TxIndex>(nTxIndexCache, false, fReindex);
         g_txindex->Start();
@@ -1740,7 +1813,7 @@ bool AppInitMain()
 
     if (!gArgs.GetBoolArg("-disablewallet", false) &&
         gArgs.GetBoolArg("-smsg", true)) {
-        nLocalServices = ServiceFlags(nLocalServices | NODE_SMSG);
+        nLocalServices = ServiceFlags(nLocalServices | NODE_SMSG | NODE_SMSG_PQ);
     }
 
     // ********************************************************* Step 11: import blocks

@@ -11,12 +11,45 @@ JSON_TEST_FILES = \
   test/data/base58_encode_decode.json \
   test/data/key_io_valid.json \
   test/data/key_io_invalid.json \
+  test/data/mldsa44.json \
   test/data/script_tests.json \
   test/data/sighash.json \
   test/data/tx_invalid.json \
   test/data/tx_valid.json
 
 RAW_TEST_FILES =
+
+if ENABLE_WALLET
+noinst_PROGRAMS += test/test_verge-pq
+test_test_verge_pq_SOURCES = $(VERGE_TEST_SUITE) \
+  test/main_tests.cpp \
+  test/mining_template_tests.cpp \
+  test/reorg_tests.cpp \
+  test/net_oom_tests.cpp \
+  test/pos_consensus_tests.cpp \
+  test/pos_crypto_tests.cpp \
+  test/pos_pqcrypto_tests.cpp \
+  test/pos_public_eligibility_tests.cpp \
+  test/pos_block_tests.cpp \
+  test/pos_primitives_tests.cpp \
+  test/pos_stake_tests.cpp \
+  test/pos_state_tests.cpp \
+  test/pos_storage_tests.cpp \
+  test/pos_tx_tests.cpp \
+  test/pos_validation_tests.cpp \
+  test/pos_votepool_tests.cpp \
+  test/pos_vrf_tests.cpp \
+  test/smsg_tests.cpp \
+  test/smsg_pq_tests.cpp \
+  wallet/test/wallet_tests.cpp
+nodist_test_test_verge_pq_SOURCES = $(GENERATED_TEST_FILES)
+test_test_verge_pq_CPPFLAGS = $(test_test_verge_CPPFLAGS)
+test_test_verge_pq_CXXFLAGS = $(test_test_verge_CXXFLAGS)
+test_test_verge_pq_LDADD = $(test_test_verge_LDADD) $(TOR_LIBS) \
+  $(SSL_LIBS) $(CRYPTO_LIBS) $(EVENT_LIBS) $(EVENT_PTHREADS_LIBS) \
+  $(LIBEVENT_LIBS) $(LIBSECCOMP_LIBS) $(LIBCAP_LIBS) $(ZLIB_LIBS)
+test_test_verge_pq_LDFLAGS = $(test_test_verge_LDFLAGS)
+endif
 
 GENERATED_TEST_FILES = $(JSON_TEST_FILES:.json=.json.h) $(RAW_TEST_FILES:.raw=.raw.h)
 
@@ -67,6 +100,19 @@ VERGE_TESTS =\
   test/netbase_tests.cpp \
   test/pmt_tests.cpp \
   test/policyestimator_tests.cpp \
+  test/pos_consensus_tests.cpp \
+  test/pos_crypto_tests.cpp \
+  test/pos_pqcrypto_tests.cpp \
+  test/pos_public_eligibility_tests.cpp \
+  test/pos_block_tests.cpp \
+  test/pos_primitives_tests.cpp \
+  test/pos_stake_tests.cpp \
+  test/pos_state_tests.cpp \
+  test/pos_storage_tests.cpp \
+  test/pos_tx_tests.cpp \
+  test/pos_validation_tests.cpp \
+  test/pos_votepool_tests.cpp \
+  test/pos_vrf_tests.cpp \
   test/pow_tests.cpp \
   test/prevector_tests.cpp \
   test/raii_event_tests.cpp \
@@ -84,6 +130,7 @@ VERGE_TESTS =\
   test/sighash_tests.cpp \
   test/sigopcount_tests.cpp \
   test/smsg_tests.cpp \
+  test/smsg_pq_tests.cpp \
   test/skiplist_tests.cpp \
   test/stealth_tests.cpp \
   test/streams_tests.cpp \

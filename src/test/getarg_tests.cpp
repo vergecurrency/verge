@@ -3,6 +3,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <chainparams.h>
 #include <util/system.h>
 #include <test/setup_common.h>
 
@@ -171,6 +172,25 @@ BOOST_AUTO_TEST_CASE(boolargno)
     ResetArgs("-nofoo -foo"); // foo always wins:
     BOOST_CHECK(gArgs.GetBoolArg("-foo", true));
     BOOST_CHECK(gArgs.GetBoolArg("-foo", false));
+}
+
+BOOST_AUTO_TEST_CASE(testnet_seed_network_modes)
+{
+    SetupArgs({"-without-tor", "-dynamic-network"});
+    for (const std::string mode : {"", "-dynamic-network", "-without-tor"}) {
+        ResetArgs(mode);
+        const auto params = CreateChainParams(CBaseChainParams::TESTNET);
+        bool onion = false;
+        bool clearnet = false;
+        for (const auto& seed : params->DNSSeeds()) {
+            if (seed.find(".onion") != std::string::npos) onion = true;
+            else clearnet = true;
+        }
+        BOOST_CHECK_EQUAL(onion, mode != "-without-tor");
+        BOOST_CHECK_EQUAL(clearnet, !mode.empty());
+        BOOST_CHECK_EQUAL(params->GetDefaultPort(), 21104);
+    }
+    ResetArgs("");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

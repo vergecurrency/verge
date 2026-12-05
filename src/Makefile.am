@@ -20,7 +20,8 @@ else
 LIBUNIVALUE = $(UNIVALUE_LIBS)
 endif
 
-VERGE_INCLUDES  = -I$(builddir) $(BDB_CPPFLAGS) $(BOOST_CPPFLAGS) $(LEVELDB_CPPFLAGS) $(CRYPTO_CFLAGS) $(SSL_CFLAGS)
+# General dependency include directories may also contain a different OpenSSL.
+VERGE_INCLUDES  = -I$(builddir) $(CRYPTO_CFLAGS) $(SSL_CFLAGS) $(BDB_CPPFLAGS) $(BOOST_CPPFLAGS) $(LEVELDB_CPPFLAGS)
 VERGE_INCLUDES += -I$(srcdir)/secp256k1/include
 VERGE_INCLUDES += $(UNIVALUE_CFLAGS)
 
@@ -92,6 +93,10 @@ libverge_UTIL=libverge_util.a
 libverge_CRYPTO_BASE=crypto/libverge_crypto_base.a
 libvergeQT=qt/libvergeqt.a
 LIBSECP256K1=secp256k1/libsecp256k1.la
+if TARGET_WINDOWS
+# MSVC libtool does not fold secp256k1's convenience archive into the static library.
+LIBSECP256K1 += secp256k1/libsecp256k1_precomputed.la
+endif
 
 if ENABLE_ZMQ
 libverge_ZMQ=libverge_zmq.a
@@ -178,6 +183,7 @@ VERGE_CORE_H = \
   httpserver.h \
   index/base.h \
   index/txindex.h \
+  index/posutxo.h \
   indirectmap.h \
   init.h \
   interfaces/handler.h \
@@ -202,6 +208,18 @@ VERGE_CORE_H = \
   policy/fees.h \
   policy/policy.h \
   policy/rbf.h \
+  pos/consensus.h \
+  pos/crypto.h \
+  pos/block.h \
+  pos/forkchoice.h \
+  pos/primitives.h \
+  pos/pqcrypto.h \
+  pos/stake.h \
+  pos/state.h \
+  pos/storage.h \
+  pos/votepool.h \
+  pos/validation.h \
+  pos/vrf.h \
   protocol.h \
   pow.h \
   random.h \
@@ -219,6 +237,7 @@ VERGE_CORE_H = \
   script/ismine.h \
   script/sigcache.h \
   script/sign.h \
+  script/pq.h \
   script/standard.h \
   shutdown.h \
   streams.h \
@@ -287,6 +306,7 @@ libverge_server_a_SOURCES = \
   httpserver.cpp \
   index/base.cpp \
   index/txindex.cpp \
+  index/posutxo.cpp \
   init.cpp \
   dbwrapper.cpp \
   merkleblock.cpp \
@@ -297,6 +317,12 @@ libverge_server_a_SOURCES = \
   policy/fees.cpp \
   policy/policy.cpp \
   policy/rbf.cpp \
+  pos/consensus.cpp \
+  pos/block.cpp \
+  pos/state.cpp \
+  pos/storage.cpp \
+  pos/votepool.cpp \
+  pos/validation.cpp \
   pow.cpp \
   rest.cpp \
   rpc/blockchain.cpp \
@@ -344,6 +370,7 @@ libverge_wallet_a_SOURCES = \
   wallet/init.cpp \
   wallet/rpcdump.cpp \
   wallet/rpcwallet.cpp \
+  wallet/staker.cpp \
   wallet/wallet.cpp \
   wallet/walletdb.cpp \
   wallet/walletutil.cpp \
@@ -351,6 +378,9 @@ libverge_wallet_a_SOURCES = \
   smsg/crypter.cpp \
   smsg/db.cpp \
   smsg/keystore.cpp \
+  smsg/pqcrypto.cpp \
+  smsg/pqcrypto.h \
+  smsg/pqmessage.cpp \
   smsg/rpcsmessage.cpp \
   smsg/smessage.cpp \
   stealth.cpp \
@@ -360,6 +390,7 @@ libverge_wallet_a_SOURCES = \
 crypto_libverge_crypto_base_a_CPPFLAGS = $(AM_CPPFLAGS)
 crypto_libverge_crypto_base_a_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 crypto_libverge_crypto_base_a_SOURCES = \
+  crypto/pqverify.cpp \
   crypto/aes.cpp \
   crypto/aes.h \
   crypto/chacha20.h \
@@ -461,6 +492,7 @@ crypto_libverge_crypto_avx2_a_SOURCES = crypto/sha256_avx2.cpp
 libverge_consensus_a_CPPFLAGS = $(AM_CPPFLAGS) $(VERGE_INCLUDES)
 libverge_consensus_a_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 libverge_consensus_a_SOURCES = \
+  script/pq.cpp \
   amount.h \
   arith_uint256.cpp \
   arith_uint256.h \
@@ -511,6 +543,11 @@ libverge_common_a_SOURCES = \
   netaddress.cpp \
   netbase.cpp \
   policy/feerate.cpp \
+  pos/crypto.cpp \
+  pos/primitives.cpp \
+  pos/pqcrypto.cpp \
+  pos/stake.cpp \
+  pos/vrf.cpp \
   protocol.cpp \
   scheduler.cpp \
   script/ismine.cpp \
@@ -652,7 +689,7 @@ if GLIBC_BACK_COMPAT
 endif
 
 libvergeconsensus_la_LDFLAGS = $(AM_LDFLAGS) -no-undefined $(RELDFLAGS)
-libvergeconsensus_la_LIBADD = $(LIBSECP256K1)
+libvergeconsensus_la_LIBADD = $(LIBSECP256K1) $(CRYPTO_LIBS)
 libvergeconsensus_la_CPPFLAGS = $(AM_CPPFLAGS) -I$(builddir)/obj -I$(srcdir)/secp256k1/include -DBUILD_VERGE_INTERNAL
 libvergeconsensus_la_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 

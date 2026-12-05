@@ -12,6 +12,7 @@
 #include <amount.h>
 #include <bloom.h>
 #include <compat.h>
+#include <consensus/consensus.h>
 #include <crypto/siphash.h>
 #include <hash.h>
 #include <limitedmap.h>
@@ -52,8 +53,16 @@ static const int FEELER_INTERVAL = 120;
 static const unsigned int MAX_INV_SZ = 50000;
 /** The maximum number of new addresses to accumulate before announcing. */
 static const unsigned int MAX_ADDR_TO_SEND = 1000;
-/** Maximum length of incoming protocol messages (no message over 4 MB is currently acceptable). */
-static const unsigned int MAX_PROTOCOL_MESSAGE_LENGTH = 4 * 1000 * 1000;
+/** Compact-block framing may exceed the serialized full-block size. */
+static const unsigned int MAX_PROTOCOL_MESSAGE_LENGTH = 2 * MAX_BLOCK_SERIALIZED_SIZE;
+
+inline unsigned int GetMaxProtocolMessageLength(const std::string& command)
+{
+    if (command == NetMsgType::BLOCK) return MAX_BLOCK_SERIALIZED_SIZE;
+    if (command == NetMsgType::CMPCTBLOCK || command == NetMsgType::BLOCKTXN)
+        return MAX_PROTOCOL_MESSAGE_LENGTH;
+    return 4000000;
+}
 /** Maximum length of strSubVer in `version` message */
 static const unsigned int MAX_SUBVERSION_LENGTH = 256;
 /** Maximum number of automatic outgoing nodes */
@@ -113,6 +122,7 @@ struct SecMsgNode
     std::map<int64_t, std::set<uint64_t> > wantedTokens;
     uint32_t nInventoryMismatches{0};
     bool fEnabled{false};
+    bool fRemoteDisabled{false};
     bool fValidatedRelay{false};
     bool fSentValidationProbe{false};
 };
@@ -376,6 +386,7 @@ private:
 
     bool AttemptToEvictConnection();
     CNode* ConnectNode(CAddress addrConnect, const char *pszDest, bool fCountFailure, bool manual_connection);
+    bool RegisterOutboundNode(CNode* pnode);
     bool IsWhitelistedRange(const CNetAddr &addr);
 
     void DeleteNode(CNode* pnode);
@@ -736,6 +747,8 @@ public:
     // There is no final sorting before sending, as they are always sent immediately
     // and in the order requested.
     std::vector<uint256> vInventoryBlockToSend;
+    // Bounded, immediate relay queue for independently validated PoS objects.
+    std::vector<CInv> vInventoryPoSToSend;
     CCriticalSection cs_inventory;
     std::set<uint256> setAskFor;
     std::multimap<int64_t, CInv> mapAskFor;
@@ -878,6 +891,12 @@ public:
             }
         } else if (inv.type == MSG_BLOCK) {
             vInventoryBlockToSend.push_back(inv.hash);
+        } else if (inv.type == MSG_POS_VOTE ||
+                   inv.type == MSG_POS_VOTE_EVIDENCE) {
+            if (!filterInventoryKnown.contains(inv.hash) &&
+                vInventoryPoSToSend.size() < MAX_INV_SZ) {
+                vInventoryPoSToSend.push_back(inv);
+            }
         }
     }
 

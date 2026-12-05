@@ -8,6 +8,7 @@
 
 #include <QWidget>
 #include <QQueue>
+#include <QColor>
 
 class ClientModel;
 
@@ -24,6 +25,8 @@ public:
     explicit TrafficGraphWidget(QWidget *parent = 0);
     void setClientModel(ClientModel *model);
     int getGraphRangeMins() const;
+    static QColor inboundColor();
+    static QColor outboundColor();
 
 protected:
     void paintEvent(QPaintEvent *);

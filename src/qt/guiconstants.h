@@ -6,6 +6,8 @@
 #ifndef VERGE_QT_GUICONSTANTS_H
 #define VERGE_QT_GUICONSTANTS_H
 
+#include <qt/wallettheme.h>
+
 /* Milliseconds between model updates */
 static const int MODEL_UPDATE_DELAY = 250;
 
@@ -13,35 +15,32 @@ static const int MODEL_UPDATE_DELAY = 250;
 static const int MAX_PASSPHRASE_SIZE = 1024;
 
 /* VERGEGUI -- Size of icons in status bar */
-static const int STATUSBAR_ICONSIZE = 64;
+static const int STATUSBAR_ICONSIZE = 18;
 
 /* Main navigation toolbar icon size */
-static const int TOOLBAR_ICONSIZE = 64;
+static const int TOOLBAR_ICONSIZE = 20;
 
 /* General dialog and form button icon size */
-static const int FORM_BUTTON_ICONSIZE = 48;
+static const int FORM_BUTTON_ICONSIZE = 20;
 
 /* Transaction/message list decoration sizes */
-static const int OVERVIEW_DECORATION_SIZE = 108;
-static const int MESSAGE_DECORATION_SIZE = 128;
+static const int OVERVIEW_DECORATION_SIZE = 24;
+static const int MESSAGE_DECORATION_SIZE = 32;
 
 static const bool DEFAULT_SPLASHSCREEN = true;
 
-/* Invalid field background style */
-#define STYLE_INVALID "background:#FF8080"
-
 /* Transaction list -- unconfirmed transaction */
-#define COLOR_UNCONFIRMED QColor(128, 128, 128)
+#define COLOR_UNCONFIRMED WalletTheme::color(WalletTheme::Color::Warning)
 /* Transaction list -- negative amount */
-#define COLOR_NEGATIVE QColor(255, 0, 0)
+#define COLOR_NEGATIVE WalletTheme::color(WalletTheme::Color::Negative)
 /* Transaction list -- bare address (without label) */
-#define COLOR_BAREADDRESS QColor(140, 140, 140)
+#define COLOR_BAREADDRESS WalletTheme::color(WalletTheme::Color::Muted)
 /* Transaction list -- TX status decoration - open until date */
-#define COLOR_TX_STATUS_OPENUNTILDATE QColor(64, 64, 255)
+#define COLOR_TX_STATUS_OPENUNTILDATE WalletTheme::color(WalletTheme::Color::Primary)
 /* Transaction list -- TX status decoration - offline */
-#define COLOR_TX_STATUS_OFFLINE QColor(192, 192, 192)
+#define COLOR_TX_STATUS_OFFLINE WalletTheme::color(WalletTheme::Color::Muted)
 /* Transaction list -- TX status decoration - danger, tx needs attention */
-#define COLOR_TX_STATUS_DANGER QColor(200, 100, 100)
+#define COLOR_TX_STATUS_DANGER WalletTheme::color(WalletTheme::Color::Negative)
 /* Transaction list -- TX status decoration - default color */
 #define COLOR_BLACK QColor(0, 0, 0)
 

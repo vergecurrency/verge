@@ -6,14 +6,23 @@
 #ifndef VERGE_QT_OPTIONSDIALOG_H
 #define VERGE_QT_OPTIONSDIALOG_H
 
+#include <amount.h>
+
 #include <QDialog>
 #include <QValidator>
 
 class OptionsModel;
 class QValidatedLineEdit;
+class WalletModel;
 
 QT_BEGIN_NAMESPACE
 class QDataWidgetMapper;
+class QComboBox;
+class QCloseEvent;
+class QLabel;
+class QPushButton;
+class QTableWidget;
+class QTimer;
 QT_END_NAMESPACE
 
 namespace Ui {
@@ -42,6 +51,7 @@ public:
     ~OptionsDialog();
 
     void setModel(OptionsModel *model);
+    void setWalletModel(WalletModel *walletModel);
     void setMapper();
 
 private Q_SLOTS:
@@ -60,14 +70,34 @@ private Q_SLOTS:
     void updateProxyValidationState();
     /* query the networks, for which the default proxy is used */
     void updateDefaultProxyNets();
+    void refreshStakeBonds();
+    void updateBondActionState();
+    void unbondSelected();
+    void unbondAll();
 
 Q_SIGNALS:
     void proxyIpChecks(QValidatedLineEdit *pUiProxyIp, int nProxyPort);
 
+protected:
+    void closeEvent(QCloseEvent *event) override;
+
 private:
     Ui::OptionsDialog *ui;
     OptionsModel *model;
+    WalletModel *walletModel;
+    bool initialStakingEnabled;
+    CAmount initialStakingReserve;
     QDataWidgetMapper *mapper;
+    QLabel *stakingSummaryLabel;
+    QTableWidget *bondTable;
+    QPushButton *refreshBondsButton;
+    QPushButton *unbondSelectedButton;
+    QPushButton *unbondAllButton;
+    QTimer *stakingRefreshTimer;
+    QString initialTheme;
+    QComboBox *themeSelector;
+
+    void unbondRows(bool all);
 };
 
 #endif // VERGE_QT_OPTIONSDIALOG_H
