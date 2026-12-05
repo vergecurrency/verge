@@ -424,13 +424,6 @@ class NetworkThread(threading.Thread):
         super().__init__(name="NetworkThread")
         self._close_event = threading.Event()
 
-    def close(self):
-        with mininode_lock:
-            for connection in list(mininode_socket_map.values()):
-                connection.disconnect = True
-        self.join(timeout=10)
-        assert not self.is_alive()
-
     def run(self):
         while not self._close_event.is_set():
             # We check for whether to disconnect outside of the asyncore
