@@ -34,7 +34,6 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
-#include <QPainter>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QScopedValueRollback>
@@ -47,10 +46,6 @@
 
 #if defined(HAVE_CONFIG_H)
 #include <config/verge-config.h>
-#endif
-
-#ifdef USE_QRCODE
-#include <qrencode.h>
 #endif
 
 namespace {
@@ -113,53 +108,6 @@ QToolButton* CreateCopyButton(const PlatformStyle* platformStyle, const QString&
     return button;
 }
 
-QString BuildChatkeyQRCode(const QString& payload, const QString& caption, QPixmap& pixmap)
-{
-#ifdef USE_QRCODE
-    if (payload.length() > int(smsg::PQ_CHATKEY_MAX_SIZE + 256)) {
-        return QObject::tr("QR payload is too long. Shorten the label and try again.");
-    }
-
-    QRcode* code = QRcode_encodeString(payload.toUtf8().constData(), 0, QR_ECLEVEL_L, QR_MODE_8, 1);
-    if (!code) {
-        return QObject::tr("Error encoding chatkey payload into QR code.");
-    }
-
-    QImage qrImage(code->width + 8, code->width + 8, QImage::Format_RGB32);
-    qrImage.fill(0xffffff);
-    unsigned char* p = code->data;
-    for (int y = 0; y < code->width; y++) {
-        for (int x = 0; x < code->width; x++) {
-            qrImage.setPixel(x + 4, y + 4, ((*p & 1) ? 0x0 : 0xffffff));
-            p++;
-        }
-    }
-    QRcode_free(code);
-
-    const int imageSize = std::max(QR_IMAGE_SIZE, qrImage.width() * 4);
-    QImage qrAddrImage(imageSize, imageSize + 44, QImage::Format_RGB32);
-    qrAddrImage.fill(0xffffff);
-    QPainter painter(&qrAddrImage);
-    painter.drawImage(0, 0, qrImage.scaled(imageSize, imageSize));
-    QFont font = GUIUtil::fixedPitchFont();
-    QRect paddedRect = qrAddrImage.rect();
-    qreal fontSize = GUIUtil::calculateIdealFontSize(paddedRect.width() - 20, caption, font);
-    font.setPointSizeF(fontSize);
-    painter.setFont(font);
-    paddedRect.setHeight(imageSize + 36);
-    painter.drawText(paddedRect, Qt::AlignBottom | Qt::AlignCenter, caption);
-    painter.end();
-
-    pixmap = QPixmap::fromImage(qrAddrImage);
-    return QString();
-#else
-    Q_UNUSED(payload);
-    Q_UNUSED(caption);
-    Q_UNUSED(pixmap);
-    return QObject::tr("QR code support is not available in this build.");
-#endif
-}
-
 void ShowChatkeyDialog(QWidget* parent, const PlatformStyle* platformStyle, const QString& address, const QString& chatkey, const QString& label)
 {
     const QString payload = FormatChatkeyURI(address, chatkey, label);
@@ -174,19 +122,17 @@ void ShowChatkeyDialog(QWidget* parent, const PlatformStyle* platformStyle, cons
 
     QRImageWidget* qrCode = new QRImageWidget(&dialog);
     qrCode->setObjectName("ReceiveRequestQRCode");
-    qrCode->setMinimumSize(300, 340);
+    qrCode->setMinimumSize(300, 360);
     qrCode->setAlignment(Qt::AlignCenter);
     qrCode->setWordWrap(true);
 
-    QPixmap qrPixmap;
-    const QString qrError = BuildChatkeyQRCode(payload, address, qrPixmap);
-    if (!qrError.isEmpty()) {
+    QString qrError;
+    const bool qrReady = qrCode->setChatkeyURI(payload, qrError);
+    if (!qrReady) {
         qrCode->setText(qrError);
-    } else {
-        qrCode->setProperty("qrExportImage", qrPixmap);
-        qrCode->setPixmap(qrPixmap.scaled(370, 414, Qt::KeepAspectRatio, Qt::FastTransformation));
     }
     mainLayout->addWidget(qrCode);
+    mainLayout->addWidget(qrCode->createAnimationControls(&dialog));
 
     QTextEdit* details = new QTextEdit(&dialog);
     details->setObjectName("ReceiveRequestDetails");
@@ -230,9 +176,9 @@ void ShowChatkeyDialog(QWidget* parent, const PlatformStyle* platformStyle, cons
     });
     buttonLayout->addWidget(copyQrPayloadButton);
 
-    QPushButton* saveQrButton = new QPushButton(QObject::tr("Save Image..."), &dialog);
+    QPushButton* saveQrButton = new QPushButton(QObject::tr("Save GIF..."), &dialog);
     saveQrButton->setObjectName("ReceiveRequestActionButton");
-    saveQrButton->setEnabled(!qrPixmap.isNull());
+    saveQrButton->setEnabled(qrReady);
     QObject::connect(saveQrButton, SIGNAL(clicked()), qrCode, SLOT(saveImage()));
     buttonLayout->addWidget(saveQrButton);
 

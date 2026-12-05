@@ -27,6 +27,7 @@
 
 #include <QCloseEvent>
 #include <QDialog>
+#include <QFile>
 #include <QLabel>
 #include <QMainWindow>
 #include <QRegularExpression>
@@ -60,6 +61,11 @@ HelpMessageDialog::HelpMessageDialog(interfaces::Node& node, QWidget *parent, bo
 
         /// HTML-format the license message from the core
         QString licenseInfo = QString::fromStdString(LicenseInfo());
+        for (const QString& path : {QStringLiteral(":/licenses/bc-ur"), QStringLiteral(":/licenses/bc-ur-notice"),
+                                    QStringLiteral(":/licenses/cgif")}) {
+            QFile license(path);
+            if (license.open(QIODevice::ReadOnly)) licenseInfo += QStringLiteral("\n\n") + QString::fromUtf8(license.readAll());
+        }
         QString licenseInfoHTML = licenseInfo;
         // Make URLs clickable
         const QRegularExpression uri("<(.*?)>");

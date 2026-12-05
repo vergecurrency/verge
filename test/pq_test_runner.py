@@ -195,8 +195,13 @@ def main():
             results.append(unit_test("unit-tests", group["units"]))
         if group.get("qt"):
             report = output / "qt.xml"
+            env["VERGE_QT_TEST_QR_OUTPUT"] = str(output / "chatkey-qr")
             results.append(run_command("qt-tests", [str(qt), "-o", str(report) + ",junitxml"],
                                        output, env, options.timeout, report))
+            if results[-1]["status"] == "PASS":
+                results.append(run_command("chatkey-qr-decoding", [sys.executable,
+                    str(source / "test/qt_chatkey_qr_verify.py"), str(output / "chatkey-qr")],
+                    output, env, options.timeout))
         for index, arguments in enumerate(group.get("functional", ())):
             name = "{:02d}-{}".format(index, Path(arguments[0]).stem)
             command = [sys.executable, str(source / "test/functional" / arguments[0]),

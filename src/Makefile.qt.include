@@ -191,6 +191,7 @@ PROTOBUF_H = qt/paymentrequest.pb.h
 PROTOBUF_PROTO = qt/paymentrequest.proto
 
 VERGE_QT_H = \
+  qt/chatkeyqr.h \
   qt/wallettheme.h \
   qt/addressbookpage.h \
   qt/addresstablemodel.h \
@@ -385,6 +386,8 @@ RES_THEME = \
   qt/res/icons/lucide/layout-dashboard.svg \
   qt/res/icons/lucide/messages-square.svg \
   qt/res/icons/lucide/minus.svg \
+  qt/res/icons/lucide/pause.svg \
+  qt/res/icons/lucide/play.svg \
   qt/res/icons/lucide/panel-left-close.svg \
   qt/res/icons/lucide/panel-left-open.svg \
   qt/res/icons/lucide/plus.svg \
@@ -466,8 +469,28 @@ if TARGET_WINDOWS
 VERGE_QT_CPP += $(VERGE_QT_WINDOWS_CPP)
 endif
 if ENABLE_WALLET
-VERGE_QT_CPP += $(VERGE_QT_WALLET_CPP)
+VERGE_QT_CPP += $(VERGE_QT_WALLET_CPP) qt/chatkeyqr.cpp $(CHATKEY_UR_CPP) \
+  qt/third_party/bc-ur/crc32.c qt/third_party/cgif/cgif.c qt/third_party/cgif/cgif_raw.c
 endif
+
+CHATKEY_UR_CPP = \
+  qt/third_party/bc-ur/bytewords.cpp \
+  qt/third_party/bc-ur/fountain-encoder.cpp \
+  qt/third_party/bc-ur/fountain-utils.cpp \
+  qt/third_party/bc-ur/random-sampler.cpp \
+  qt/third_party/bc-ur/ur.cpp \
+  qt/third_party/bc-ur/ur-encoder.cpp \
+  qt/third_party/bc-ur/utils.cpp \
+  qt/third_party/bc-ur/xoshiro256.cpp
+
+EXTRA_DIST += qt/third_party/README.md \
+  qt/third_party/bc-ur/LICENSE qt/third_party/bc-ur/NOTICE \
+  qt/third_party/bc-ur/bytewords.hpp qt/third_party/bc-ur/cbor-lite.hpp \
+  qt/third_party/bc-ur/crc32.h qt/third_party/bc-ur/fountain-encoder.hpp \
+  qt/third_party/bc-ur/fountain-utils.hpp qt/third_party/bc-ur/random-sampler.hpp \
+  qt/third_party/bc-ur/ur.hpp qt/third_party/bc-ur/ur-encoder.hpp \
+  qt/third_party/bc-ur/utils.hpp qt/third_party/bc-ur/xoshiro256.hpp \
+  qt/third_party/cgif/LICENSE qt/third_party/cgif/cgif.h qt/third_party/cgif/cgif_raw.h
 
 RES_IMAGES = \
   qt/games/Tetris/images/background.png \
@@ -481,6 +504,7 @@ VERGE_QT_INCLUDES = -DQT_NO_KEYWORDS -DQT_USE_QSTRINGBUILDER
 qt_libvergeqt_a_CPPFLAGS = $(AM_CPPFLAGS) $(VERGE_INCLUDES) $(VERGE_QT_INCLUDES) \
   $(QT_INCLUDES) $(QT_DBUS_INCLUDES) $(PROTOBUF_CFLAGS) $(QR_CFLAGS) $(BOOST_CPPFLAGS)
 qt_libvergeqt_a_CXXFLAGS = $(AM_CXXFLAGS) $(QT_PIE_FLAGS) $(QT_CXXFLAGS)
+qt_libvergeqt_a_CFLAGS = $(AM_CFLAGS) $(QT_PIE_FLAGS)
 qt_libvergeqt_a_OBJCXXFLAGS = $(AM_OBJCXXFLAGS) $(QT_PIE_FLAGS)
 
 qt_libvergeqt_a_SOURCES = $(VERGE_QT_CPP) $(VERGE_QT_H) $(QT_FORMS_UI) \

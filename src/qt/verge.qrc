@@ -96,8 +96,13 @@
         <file alias="space-grotesk">res/fonts/space-grotesk-OFL.txt</file>
         <file alias="jetbrains-mono">res/fonts/jetbrains-mono-OFL.txt</file>
         <file alias="lucide">res/icons/lucide/LICENSE</file>
+        <file alias="bc-ur">third_party/bc-ur/LICENSE</file>
+        <file alias="bc-ur-notice">third_party/bc-ur/NOTICE</file>
+        <file alias="cgif">third_party/cgif/LICENSE</file>
     </qresource>
     <qresource prefix="/lucide">
+        <file alias="play">res/icons/lucide/play.svg</file>
+        <file alias="pause">res/icons/lucide/pause.svg</file>
         <file alias="chevron-down-light">res/icons/lucide/chevron-down-light.svg</file>
         <file alias="chevron-up-light">res/icons/lucide/chevron-up-light.svg</file>
         <file alias="chevron-right-light">res/icons/lucide/chevron-right-light.svg</file>

@@ -160,6 +160,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: pq-test-binaries
+      - name: Install independent QR verification tools
+        if: matrix.group == 'gui'
+        run: python -m pip install --only-binary=:all: -r test/qt_chatkey_qr_requirements.txt
       - name: Verify test binary provenance
         run: |
           set -euo pipefail
@@ -209,5 +212,7 @@ jobs:
             pq-results/${{ matrix.group }}/**/*.xml
             pq-results/${{ matrix.group }}/**/*.md
             pq-results/${{ matrix.group }}/**/*.log
+            pq-results/${{ matrix.group }}/**/*.gif
+            pq-results/${{ matrix.group }}/**/*.png
           if-no-files-found: ignore
           retention-days: 14

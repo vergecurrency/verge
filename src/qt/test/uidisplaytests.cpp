@@ -34,6 +34,12 @@
 #include <qt/vergeamountfield.h>
 #include <qt/sendmessagesentry.h>
 #include <qt/messagemodel.h>
+#include <qt/chatkeyqr.h>
+#include <qt/third_party/bc-ur/bytewords.hpp>
+#include <qt/third_party/bc-ur/cbor-lite.hpp>
+#include <qt/third_party/bc-ur/ur-decoder.hpp>
+#include <qt/third_party/bc-ur/ur-encoder.hpp>
+#include <qt/third_party/bc-ur/xoshiro256.hpp>
 #include <interfaces/node.h>
 #include <interfaces/wallet.h>
 #include <chainparams.h>
@@ -78,6 +84,11 @@
 #include <QTabWidget>
 #include <QSettings>
 #include <QFrame>
+#include <QImageReader>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QVBoxLayout>
 #include <QStandardItemModel>
 
 #include <limits>
@@ -115,6 +126,39 @@ double Contrast(const QColor& first, const QColor& second)
     const double a = luminance(first), b = luminance(second);
     return (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
 }
+}
+
+void UIDisplayTests::chatkeyQRTransport()
+{
+    // Published BC-UR vectors, not just our own encoder/decoder round trip.
+    const ur::ByteVector bytewords{0, 1, 2, 128, 255};
+    QCOMPARE(QString::fromStdString(ur::Bytewords::encode(ur::Bytewords::style::minimal, bytewords)),
+             QStringLiteral("aeadaolazmjendeoti"));
+    ur::ByteVector cbor;
+    CborLite::encodeBytes(cbor, ur::Xoshiro256("Wolf").next_data(50));
+    const std::string single = ur::UREncoder::encode(ur::UR("bytes", cbor));
+    QCOMPARE(QString::fromStdString(single), QStringLiteral(
+        "ur:bytes/hdeymejtswhhylkepmykhhtsytsnoyoyaxaedsuttydmmhhpktpmsrjtgwdpfnsboxgwlbaawzuefywkdplrsrjynbvygabwjldapfcsdwkbrkch"));
+    QVERIFY(ur::URDecoder::decode(single).cbor() == cbor);
+    cbor.clear();
+    CborLite::encodeBytes(cbor, ur::Xoshiro256("Wolf").next_data(256));
+    ur::UREncoder encoder(ur::UR("bytes", cbor), 30);
+    std::vector<std::string> parts;
+    for (int i = 0; i < 20; ++i) parts.push_back(encoder.next_part());
+    QCOMPARE(QString::fromStdString(parts[0]), QStringLiteral(
+        "ur:bytes/1-9/lpadascfadaxcywenbpljkhdcahkadaemejtswhhylkepmykhhtsytsnoyoyaxaedsuttydmmhhpktpmsrjtdkgslpgh"));
+    QCOMPARE(QString::fromStdString(parts[11]), QStringLiteral(
+        "ur:bytes/12-9/lpbnascfadaxcywenbpljkhdcarllaluzmdmgstospeyiefmwejlwtpedamktksrvlcygmzemovovllarodtmtbnptrs"));
+    ur::URDecoder decoder;
+    QVERIFY(!decoder.receive_part("not a UR"));
+    // Discard a systematic part, reverse the remainder, and repeat each frame.
+    for (int i = int(parts.size()) - 1; i >= 1 && !decoder.is_complete(); --i) {
+        decoder.receive_part(parts[i]);
+        decoder.receive_part(parts[i]);
+    }
+    QVERIFY(decoder.is_success());
+    QCOMPARE(QString::fromStdString(decoder.result_ur().type()), QStringLiteral("bytes"));
+    QVERIFY(decoder.result_ur().cbor() == cbor);
 }
 
 void UIDisplayTests::pqChatkeyEntry()
@@ -231,6 +275,122 @@ void UIDisplayTests::pqChatkeyEntry()
     share.setInfo(SendCoinsRecipient(address, "PQ chatkey", 0, QString()), ReceiveRequestDialog::ChatkeyRequest);
     QVERIFY(QMetaObject::invokeMethod(&share, "on_btnCopyAddress_clicked", Qt::DirectConnection));
     QCOMPARE(QApplication::clipboard()->text(), chatkey);
+
+#ifdef USE_QRCODE
+    QVERIFY(QMetaObject::invokeMethod(&share, "on_btnCopyURI_clicked", Qt::DirectConnection));
+    const QString chat_uri = QApplication::clipboard()->text();
+    ChatkeyQR animation;
+    QString error;
+    QVERIFY2(animation.setURI(chat_uri, error), qPrintable(error));
+    QVERIFY(animation.frameCount() > 2);
+    QVERIFY(animation.frameCount() <= ChatkeyQR::MAX_FRAMES);
+    ur::URDecoder uri_decoder;
+    for (int i = animation.frameCount() - 1; i >= 1 && !uri_decoder.is_complete(); --i) {
+        uri_decoder.receive_part(animation.framePayload(i).toStdString());
+    }
+    QVERIFY(uri_decoder.is_success());
+    ur::ByteVector uri_bytes;
+    auto cbor_first = uri_decoder.result_ur().cbor().begin();
+    const auto cbor_end = uri_decoder.result_ur().cbor().end();
+    CborLite::decodeBytes(cbor_first, cbor_end, uri_bytes);
+    QVERIFY(cbor_first == cbor_end);
+    QCOMPARE(QByteArray(reinterpret_cast<const char*>(uri_bytes.data()), int(uri_bytes.size())), chat_uri.toUtf8());
+    QVERIFY(animation.frameImage(-1).isNull());
+    QVERIFY(animation.frameImage(animation.frameCount()).isNull());
+    QVERIFY(animation.frameImage(0, 0).isNull());
+    const QImage marked = animation.frameImage(0);
+    QVERIFY(!marked.isNull());
+    for (int y = 0; y < marked.height(); ++y) {
+        for (int x = 0; x < marked.width(); ++x) {
+            if (x < 24 || y < 24 || x >= marked.width() - 24 || y >= marked.height() - 24) {
+                QCOMPARE(marked.pixel(x, y), qRgb(255, 255, 255));
+            }
+        }
+    }
+
+    const QString file = temporary.path() + "/chatkey-v.gif";
+    QVERIFY2(animation.saveGIF(file, error), qPrintable(error));
+    QImageReader reader(file, "gif");
+    QVERIFY(reader.supportsAnimation());
+    QCOMPARE(reader.imageCount(), animation.frameCount());
+    QCOMPARE(reader.loopCount(), -1);
+    for (int i = 0; i < animation.frameCount(); ++i) {
+        const QImage frame = reader.read();
+        QVERIFY2(!frame.isNull(), qPrintable(reader.errorString()));
+        QCOMPARE(frame.convertToFormat(QImage::Format_RGB32), animation.frameImage(i));
+        QCOMPARE(reader.nextImageDelay(), ChatkeyQR::FRAME_INTERVAL_MS);
+    }
+    QVERIFY(!animation.saveGIF(temporary.path() + "/missing/chatkey.gif", error));
+    QVERIFY(!error.isEmpty());
+    QVERIFY(!QFileInfo::exists(temporary.path() + "/missing/chatkey.gif"));
+    // Unicode paths and replacing an existing file use the same atomic writer.
+    const QString unicode_file = temporary.path() + QString::fromUtf8("/chatkey-\xc3\xa9.gif");
+    QVERIFY(animation.saveGIF(unicode_file, error));
+    QVERIFY(animation.saveGIF(unicode_file, error));
+    ChatkeyQR invalid;
+    QVERIFY(!invalid.setURI(QStringLiteral("verge:bad?chatkey=not-a-key"), error));
+    QVERIFY(!invalid.setURI(chat_uri + QString(ChatkeyQR::MAX_PAYLOAD_BYTES, QLatin1Char('x')), error));
+    QCOMPARE(invalid.frameCount(), 0);
+    QVERIFY(!invalid.saveGIF(temporary.path() + "/empty.gif", error));
+
+    QRImageWidget* animated_widget = share.findChild<QRImageWidget*>("ReceiveRequestQRCode");
+    QVERIFY(animated_widget && animated_widget->isAnimated());
+    QTimer* frame_timer = animated_widget->findChild<QTimer*>("ChatkeyQRFrameTimer");
+    QVERIFY(frame_timer && !frame_timer->isActive());
+    share.resize(600, 720);
+    share.show();
+    QCoreApplication::processEvents();
+    QVERIFY(frame_timer->isActive());
+    QToolButton* pause = share.findChild<QToolButton*>("ChatkeyQRPause");
+    QVERIFY(!share.findChild<QCheckBox*>("ChatkeyQRBrand"));
+    QLabel* counter = share.findChild<QLabel*>("ChatkeyQRFrameCounter");
+    QVERIFY(pause && counter);
+    const QString initial_counter = counter->text();
+    QTRY_VERIFY(counter->text() != initial_counter);
+    pause->click();
+    QVERIFY(!frame_timer->isActive());
+    const QImage paused_frame = animated_widget->exportImage();
+    QTest::qWait(ChatkeyQR::FRAME_INTERVAL_MS + 30);
+    QCOMPARE(animated_widget->exportImage(), paused_frame);
+    animated_widget->copyImage();
+    QCOMPARE(QApplication::clipboard()->text(), chat_uri);
+    pause->click();
+    QVERIFY(frame_timer->isActive());
+    share.hide();
+    QVERIFY(!frame_timer->isActive());
+    share.show();
+    QCoreApplication::processEvents();
+    QVERIFY(frame_timer->isActive());
+
+    QString qr_output = qEnvironmentVariable("VERGE_QT_TEST_QR_OUTPUT");
+    if (qr_output.isEmpty()) {
+        const QString screenshots = qEnvironmentVariable("VERGE_QT_TEST_SCREENSHOTS");
+        if (!screenshots.isEmpty()) qr_output = screenshots + "/chatkey-qr";
+    }
+    if (!qr_output.isEmpty()) {
+        QVERIFY(QDir().mkpath(qr_output));
+        QVERIFY(animation.saveGIF(qr_output + "/chatkey-v.gif", error));
+        QJsonArray frames;
+        for (int i = 0; i < animation.frameCount(); ++i) {
+            frames.push_back(animation.framePayload(i));
+            for (int scale : {3, 4}) {
+                const QString filename = QStringLiteral("/v-%1-%2.png").arg(scale).arg(i);
+                QVERIFY(animation.frameImage(i, scale).save(qr_output + filename));
+            }
+        }
+        QFile manifest(qr_output + "/manifest.json");
+        QVERIFY(manifest.open(QIODevice::WriteOnly));
+        const QJsonObject data{{"uri", chat_uri}, {"frames", frames}, {"interval_ms", ChatkeyQR::FRAME_INTERVAL_MS}};
+        QVERIFY(manifest.write(QJsonDocument(data).toJson()) > 0);
+        QVERIFY(share.grab().save(qr_output + "/dialog.png"));
+    }
+    share.setInfo(SendCoinsRecipient(address, "Payment", 0, QString()));
+    QVERIFY(!animated_widget->isAnimated());
+    QVERIFY(!frame_timer->isActive());
+    QVERIFY(!animated_widget->exportImage().isNull());
+    QVERIFY(share.findChild<QWidget*>("ChatkeyQRControls")->isHidden());
+    share.close();
+#endif
 
     entry.resize(729, 300);
     entry.show();

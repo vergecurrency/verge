@@ -8,7 +8,7 @@ TESTS += qt/test/test_verge-qt
 if ENABLE_WALLET
 noinst_PROGRAMS += qt/test/test_verge-pq
 qt_test_test_verge_pq_SOURCES = qt/test/pq_tests.cpp qt/test/uidisplaytests.cpp \
-  qt/test/uidisplaytests.h test/setup_common.cpp test/setup_common.h
+  qt/test/uidisplaytests.h test/setup_common.cpp test/setup_common.h $(CHATKEY_UR_TEST_SOURCES)
 nodist_qt_test_test_verge_pq_SOURCES = qt/test/moc_uidisplaytests.cpp
 qt_test_test_verge_pq_CPPFLAGS = $(qt_test_test_verge_qt_CPPFLAGS)
 qt_test_test_verge_pq_CXXFLAGS = $(qt_test_test_verge_qt_CXXFLAGS) $(QT_CXXFLAGS)
@@ -40,6 +40,10 @@ TEST_QT_H = \
   qt/test/paymentservertests.h \
   qt/test/wallettests.h
 
+CHATKEY_UR_TEST_SOURCES = \
+  qt/third_party/bc-ur/ur-decoder.cpp qt/third_party/bc-ur/ur-decoder.hpp \
+  qt/third_party/bc-ur/fountain-decoder.cpp qt/third_party/bc-ur/fountain-decoder.hpp
+
 TEST_VERGE_CPP = \
   test/setup_common.cpp
 
@@ -64,6 +68,7 @@ qt_test_test_verge_qt_SOURCES += \
   qt/test/paymentservertests.cpp \
   qt/test/wallettests.cpp \
   qt/test/uidisplaytests.cpp \
+  $(CHATKEY_UR_TEST_SOURCES) \
   wallet/test/wallet_test_fixture.cpp
 endif
 
