@@ -332,6 +332,30 @@ BOOST_AUTO_TEST_CASE(full_block_serialization_is_version_gated)
     BOOST_CHECK(pos::CheckStructure(decoded.posExtension) == pos::StructureError::NONE);
 }
 
+BOOST_AUTO_TEST_CASE(standard_mainnet_pow_headers_keep_legacy_encoding)
+{
+    const auto main = CreateChainParams(CBaseChainParams::MAIN);
+    BOOST_CHECK(main->GenesisBlock().GetHash() == main->GetConsensus().hashGenesisBlock);
+    for (const auto algorithm : {BLOCK_VERSION_SCRYPT, BLOCK_VERSION_X17,
+             BLOCK_VERSION_LYRA2RE, BLOCK_VERSION_BLAKE, BLOCK_VERSION_GROESTL}) {
+        CBlockHeader header = main->GenesisBlock().GetBlockHeader();
+        header.nVersion = BLOCK_VERSION_STEALTH | algorithm;
+        header.hashPoSData = uint256S("1");
+        CDataStream legacy(SER_NETWORK, PROTOCOL_VERSION);
+        legacy << header.nVersion << header.hashPrevBlock << header.hashMerkleRoot
+               << header.nTime << header.nBits << header.nNonce;
+        CDataStream actual(SER_NETWORK, PROTOCOL_VERSION);
+        actual << header;
+        BOOST_CHECK_EQUAL(actual.size(), 80U);
+        BOOST_CHECK_EQUAL_COLLECTIONS(actual.begin(), actual.end(), legacy.begin(), legacy.end());
+        BOOST_CHECK(header.GetHash() == header.GetPoWHash(ALGO_SCRYPT));
+        CBlockHeader decoded;
+        actual >> decoded;
+        BOOST_CHECK(decoded.hashPoSData.IsNull());
+        BOOST_CHECK(decoded.GetHash() == header.GetHash());
+    }
+}
+
 BOOST_AUTO_TEST_CASE(full_block_serialization_ignores_client_version_flag_bits)
 {
     static const int CLIENT_VERSION_27 = 27000000;

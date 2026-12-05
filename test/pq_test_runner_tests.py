@@ -20,6 +20,13 @@ import pq_test_runner as runner
 
 
 class PQRunnerTests(unittest.TestCase):
+    def test_consensus_group_keeps_version_pow_and_activation_coverage(self):
+        group = runner.GROUPS["consensus"]
+        for suite in ("clientversion_tests", "pow_tests", "pos_consensus_tests"):
+            self.assertIn(suite, group["units"])
+        self.assertIn(("feature_pos_activation.py",), group["functional"])
+        self.assertIn(("feature_pos_transition.py", "--mempool-boundary"), group["functional"])
+
     def test_workflow_yaml_syntax_and_run_commands(self):
         import yaml
         root = Path(__file__).resolve().parents[1] / ".github/workflows"

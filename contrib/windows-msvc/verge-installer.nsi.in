@@ -10,11 +10,11 @@ RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 BrandingText "Verge"
 
-VIProductVersion 2026.0.0.0
+VIProductVersion @NUMERIC_VERSION@
 VIAddVersionKey ProductName "Verge"
-VIAddVersionKey ProductVersion "2026"
+VIAddVersionKey ProductVersion "@VERSION@"
 VIAddVersionKey CompanyName "Verge"
-VIAddVersionKey FileVersion "2026"
+VIAddVersionKey FileVersion "@VERSION@"
 VIAddVersionKey FileDescription "Verge Installer"
 VIAddVersionKey LegalCopyright "Copyright (C) 2026 Verge"
 
@@ -65,6 +65,7 @@ Section "Install"
 
   WriteRegStr HKLM "Software\Verge" "Install_Dir" "$INSTDIR"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Verge" "DisplayName" "@APP_NAME@"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Verge" "DisplayVersion" "@VERSION@"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Verge" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Verge" "DisplayIcon" "$INSTDIR\verge-qt.exe"
   WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Verge" "NoModify" 1

@@ -67,7 +67,8 @@ SplashScreen::SplashScreen(interfaces::Node& node, Qt::WindowFlags f, const Netw
     painter.drawText(QRect(114, 87, 410, 58), Qt::AlignLeft | Qt::AlignVCenter, WalletTheme::name());
     painter.setFont(WalletTheme::headingFont(12));
     painter.setPen(WalletTheme::color(WalletTheme::Color::Secondary));
-    painter.drawText(QRect(116, 145, 410, 28), Qt::AlignLeft | Qt::AlignVCenter, tr("v27 / Core Wallet"));
+    painter.drawText(QRect(116, 145, 410, 28), Qt::AlignLeft | Qt::AlignVCenter,
+        tr("%1 / Core Wallet").arg(QString::fromStdString(FormatFullVersion())));
     painter.setFont(QApplication::font());
     painter.setPen(WalletTheme::color(WalletTheme::Color::Muted));
     painter.drawText(QRect(32, 24, SPLASH_WIDTH - 64, 24), Qt::AlignRight | Qt::AlignVCenter, networkStyle->getTitleAddText());
@@ -76,7 +77,7 @@ SplashScreen::SplashScreen(interfaces::Node& node, Qt::WindowFlags f, const Netw
         Qt::AlignLeft | Qt::AlignVCenter, QString::fromStdString(FormatFullVersion()));
     painter.end();
 
-    setWindowTitle(WalletTheme::name() + " v27 " + networkStyle->getTitleAddText());
+    setWindowTitle(WalletTheme::name() + " " + QString::fromStdString(FormatFullVersion()) + " " + networkStyle->getTitleAddText());
     curMessage = tr("Starting wallet...");
     resize(logicalSize);
     setFixedSize(logicalSize);

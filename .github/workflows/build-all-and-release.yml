@@ -371,6 +371,8 @@ jobs:
             
             # Create .app bundle
             APP_NAME="Verge-Qt.app"
+            APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' share/qt/Info.plist)"
+            APP_BUILD_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' share/qt/Info.plist)"
             mkdir -p "$APP_NAME/Contents/MacOS"
             cp -fL "$MACHO_BINARY" "$APP_NAME/Contents/MacOS/verge-qt"
             chmod +x "$APP_NAME/Contents/MacOS/verge-qt"
@@ -385,7 +387,9 @@ jobs:
             echo '  <key>CFBundleIdentifier</key>' >> "$APP_NAME/Contents/Info.plist"
             echo '  <string>org.vergefoundation.verge-qt</string>' >> "$APP_NAME/Contents/Info.plist"
             echo '  <key>CFBundleVersion</key>' >> "$APP_NAME/Contents/Info.plist"
-            echo '  <string>1.0</string>' >> "$APP_NAME/Contents/Info.plist"
+            printf '  <string>%s</string>\n' "$APP_BUILD_VERSION" >> "$APP_NAME/Contents/Info.plist"
+            echo '  <key>CFBundleShortVersionString</key>' >> "$APP_NAME/Contents/Info.plist"
+            printf '  <string>%s</string>\n' "$APP_VERSION" >> "$APP_NAME/Contents/Info.plist"
             echo '  <key>CFBundleExecutable</key>' >> "$APP_NAME/Contents/Info.plist"
             echo '  <string>verge-qt</string>' >> "$APP_NAME/Contents/Info.plist"
             echo '  <key>CFBundlePackageType</key>' >> "$APP_NAME/Contents/Info.plist"
@@ -2078,7 +2082,15 @@ jobs:
           }
 
           $scriptBody = Get-Content $template -Raw
+          $fileVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $bundle "verge-qt.exe"))
+          $versionParts = @($fileVersion.FileMajorPart, $fileVersion.FileMinorPart, $fileVersion.FileBuildPart, $fileVersion.FilePrivatePart)
+          $numericVersion = $versionParts -join '.'
+          $lastComponent = 3
+          while ($lastComponent -gt 1 -and $versionParts[$lastComponent] -eq 0) { $lastComponent-- }
+          $displayVersion = $versionParts[0..$lastComponent] -join '.'
           $replacements = @{
+            '@VERSION@' = $displayVersion
+            '@NUMERIC_VERSION@' = $numericVersion
             '@APP_NAME@' = 'Verge (64-bit)'
             '@OUTPUT_EXE@' = $output
             '@BUNDLE_DIR@' = $bundle

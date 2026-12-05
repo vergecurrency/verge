@@ -53,6 +53,29 @@ BOOST_AUTO_TEST_CASE(mainnet_activation_boundaries)
     BOOST_CHECK_EQUAL(GetBlockSubsidy(9780000, params), 0);
 }
 
+BOOST_AUTO_TEST_CASE(mainnet_and_public_testnet_share_staking_rules)
+{
+    const auto main = CreateChainParams(CBaseChainParams::MAIN);
+    const auto test = CreateChainParams(CBaseChainParams::TESTNET);
+    const auto& params = main->GetConsensus();
+    const auto& tested = test->GetConsensus();
+    BOOST_CHECK_EQUAL(params.nPoSMinStake, tested.nPoSMinStake);
+    BOOST_CHECK_EQUAL(params.nPoSStakeMaturity, tested.nPoSStakeMaturity);
+    BOOST_CHECK_EQUAL(params.nPoSSlotSeconds, tested.nPoSSlotSeconds);
+    BOOST_CHECK_EQUAL(params.nPoSEpochSlots, tested.nPoSEpochSlots);
+    BOOST_CHECK_EQUAL(params.nPoSSnapshotDelayEpochs, tested.nPoSSnapshotDelayEpochs);
+    BOOST_CHECK_EQUAL(params.nPoSUnbondingBlocks, tested.nPoSUnbondingBlocks);
+    BOOST_CHECK_NE(params.nPoSNetworkId, tested.nPoSNetworkId);
+    BOOST_CHECK(!params.fPowNoRetargeting);
+    BOOST_CHECK(!params.fPowAllowMinDifficultyBlocks);
+    BOOST_CHECK_EQUAL(params.nFixedPoWSubsidy, 0);
+    BOOST_CHECK_EQUAL(params.nPowTargetSpacing, 30);
+    BOOST_CHECK_EQUAL(params.MULTI_ALGO_SWITCH_BLOCK, 340000);
+    BOOST_CHECK_EQUAL(params.FlexibleMiningAlgorithms, 2042000);
+    BOOST_CHECK_EQUAL(params.powLimit.GetHex(),
+        "00000fffff000000000000000000000000000000000000000000000000000000");
+}
+
 BOOST_AUTO_TEST_CASE(public_testnet_bootstrap_subsidy_is_network_scoped)
 {
     const auto test = CreateChainParams(CBaseChainParams::TESTNET);

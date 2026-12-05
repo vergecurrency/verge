@@ -31,7 +31,7 @@ GROUPS = {
     },
     "consensus": {
         "name": "Consensus",
-        "units": ["main_tests", "mining_template_tests", "reorg_tests",
+        "units": ["clientversion_tests", "pow_tests", "pos_consensus_tests", "main_tests", "mining_template_tests", "reorg_tests",
                   "pos_block_tests", "pos_assembler_tests", "pos_primitives_tests",
                   "pos_validation_tests", "pos_state_tests", "pos_tx_tests", "pos_votepool_tests"],
         "functional": [("feature_pos_activation.py",), ("feature_pos_transition.py",),

@@ -115,7 +115,8 @@ BOOST_AUTO_TEST_CASE(multialgo_consensus_regression)
 
     BOOST_CHECK_EQUAL(DarkGravityWave3(&blocks.back(), ALGO_SCRYPT, chainParams->GetConsensus()), 0x1e0eaaa9U);
     BOOST_CHECK_EQUAL(GetAlgoWeight(ALGO_GROESTL), 500U);
-    BOOST_CHECK_EQUAL(GetAlgoWeight(ALGO_BLAKE), 15U);
+    // Historical floating-point truncation is consensus-sensitive; do not round it.
+    BOOST_CHECK_EQUAL(GetAlgoWeight(ALGO_BLAKE), 14U);
     BOOST_CHECK_EQUAL(GetAlgoWeight(ALGO_X17), 600000U);
     BOOST_CHECK_EQUAL(GetAlgoWeight(ALGO_LYRA2RE), 600000U);
     BOOST_CHECK_EQUAL(GetAlgoWeight(ALGO_SCRYPT), 140000U);

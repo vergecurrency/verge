@@ -31,6 +31,7 @@
 #endif
 
 #include <chainparams.h>
+#include <clientversion.h>
 #include <init.h>
 #include <interfaces/handler.h>
 #include <interfaces/node.h>
@@ -439,7 +440,7 @@ VERGEGUI::VERGEGUI(interfaces::Node& node, const PlatformStyle *_platformStyle, 
         move(available.center() - rect().center());
     }
 
-    QString windowTitle = tr(kGuiAppName) + " v27 - ";
+    QString windowTitle = tr(kGuiAppName) + " " + QString::fromStdString(FormatFullVersion()) + " - ";
 #ifdef ENABLE_WALLET
     enableWallet = WalletModel::isWalletEnabled();
 #endif // ENABLE_WALLET
@@ -962,7 +963,7 @@ void VERGEGUI::createToolBars()
     brandLabels->setSpacing(0);
     QLabel* title = new QLabel(WalletTheme::name(), brandText);
     title->setObjectName("ShellBrand");
-    QLabel* subtitle = new QLabel(tr("v27 / CORE WALLET"), brandText);
+    QLabel* subtitle = new QLabel(tr("%1 / CORE WALLET").arg(QString::fromStdString(FormatFullVersion())), brandText);
     subtitle->setObjectName("ShellBrandCaption");
     brandLabels->addWidget(title);
     brandLabels->addWidget(subtitle);
