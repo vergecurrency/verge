@@ -1,5 +1,5 @@
-]\dnl require autoconf 2.60 (AS_ECHO/AS_ECHO_N)
-AC_PREREQ([2.60])
+]\dnl require autoconf 2.70 for the bundled Tor build
+AC_PREREQ([2.70])
 define(_CLIENT_VERSION_MAJOR, 27)
 define(_CLIENT_VERSION_MINOR, 0)
 define(_CLIENT_VERSION_REVISION, 1)

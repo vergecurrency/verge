@@ -31,6 +31,8 @@ Dependencies
 
 These dependencies are required:
 
+Building from Git also requires Autoconf 2.70 or newer for the bundled Tor build.
+
  Library     | Purpose          | Description
  ------------|------------------|----------------------
  libssl      | Crypto           | Random Number Generation, Elliptic Curve Cryptography

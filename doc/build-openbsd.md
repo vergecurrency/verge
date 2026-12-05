@@ -13,7 +13,7 @@ Run the following as root to install the base dependencies for building:
 
 ```bash
 pkg_add git gmake libevent libtool boost
-pkg_add autoconf # (select highest version, e.g. 2.69)
+pkg_add autoconf # (select version 2.70 or newer, e.g. 2.72)
 pkg_add automake # (select highest version, e.g. 1.15)
 pkg_add python # (select highest version, e.g. 3.6)
 
@@ -58,8 +58,9 @@ Preparation:
 ```bash
 
 # Replace this with the autoconf version that you installed. Include only
-# the major and minor parts of the version: use "2.69" for "autoconf-2.69p2".
-export AUTOCONF_VERSION=2.69
+# the major and minor parts of the version: use "2.72" for "autoconf-2.72p2".
+# Autoconf 2.70 or newer is required by bundled Tor.
+export AUTOCONF_VERSION=2.72
 
 # Replace this with the automake version that you installed. Include only
 # the major and minor parts of the version: use "1.15" for "automake-1.15.1".
