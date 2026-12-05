@@ -558,11 +558,16 @@ void CTxMemPool::removeRecursive(const CTransaction &origTx, MemPoolRemovalReaso
 
 void CTxMemPool::removeForReorg(const CCoinsViewCache *pcoins, unsigned int nMemPoolHeight, int flags)
 {
-    // Remove transactions spending a coinbase which are now immature and no-longer-final transactions
+    // Recheck the next block's replay format as well as locks and coinbase maturity.
     LOCK(cs);
+    const bool pos_active = Params().GetConsensus().IsPoSActive(nMemPoolHeight);
     setEntries txToRemove;
     for (indexed_transaction_set::const_iterator it = mapTx.begin(); it != mapTx.end(); it++) {
         const CTransaction& tx = it->GetTx();
+        if (pos_active != (tx.nVersion == CTransaction::POS_REPLAY_PROTECTED_VERSION)) {
+            txToRemove.insert(it);
+            continue;
+        }
         LockPoints lp = it->GetLockPoints();
         bool validLP =  TestLockPointValidity(&lp);
         if (!CheckFinalTx(tx, flags) || !CheckSequenceLocks(tx, flags, &lp, validLP)) {

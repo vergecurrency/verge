@@ -107,6 +107,83 @@ BOOST_AUTO_TEST_CASE(slot_boundaries)
     BOOST_CHECK(!pos::GetSlotInfo(final_pow_time, first_time - 30, params, info));
 }
 
+BOOST_AUTO_TEST_CASE(mainnet_first_slot_and_epoch_boundary_matrix)
+{
+    const auto main = CreateChainParams(CBaseChainParams::MAIN);
+    const auto& params = main->GetConsensus();
+    const uint32_t maximum = std::numeric_limits<uint32_t>::max();
+    for (const uint32_t final_pow_time : {0U, 29U, 30U, 31U, maximum - 7500}) {
+        const uint64_t first_slot = uint64_t{final_pow_time} / params.nPoSSlotSeconds + 1;
+        const uint32_t first_time = first_slot * params.nPoSSlotSeconds;
+        pos::SlotInfo info;
+        BOOST_CHECK(!pos::GetSlotInfo(final_pow_time, first_time - 1, params, info));
+        BOOST_CHECK(!pos::GetSlotInfo(final_pow_time,
+                                       first_time - params.nPoSSlotSeconds, params, info));
+        for (const uint32_t offset : {0U, 119U, 120U, 239U, 240U}) {
+            const uint64_t candidate_time = uint64_t{first_time} + offset * params.nPoSSlotSeconds;
+            BOOST_REQUIRE_LE(candidate_time, maximum);
+            BOOST_REQUIRE(pos::GetSlotInfo(final_pow_time,
+                static_cast<uint32_t>(candidate_time), params, info));
+            BOOST_CHECK_EQUAL(info.activation_slot, first_slot);
+            BOOST_CHECK_EQUAL(info.global_slot, first_slot + offset);
+            BOOST_CHECK_EQUAL(info.relative_slot, offset);
+            BOOST_CHECK_EQUAL(info.epoch, offset / params.nPoSEpochSlots);
+            BOOST_CHECK_EQUAL(info.slot_in_epoch, offset % params.nPoSEpochSlots);
+        }
+    }
+    pos::SlotInfo info;
+    BOOST_CHECK(!pos::GetSlotInfo(maximum, maximum, params, info));
+    BOOST_CHECK(!pos::GetSlotInfo(maximum,
+        maximum - maximum % params.nPoSSlotSeconds, params, info));
+    auto invalid = params;
+    invalid.nPoSSlotSeconds = 0;
+    BOOST_CHECK(!pos::GetSlotInfo(0, 30, invalid, info));
+    invalid = params;
+    invalid.nPoSEpochSlots = 0;
+    BOOST_CHECK(!pos::GetSlotInfo(0, 30, invalid, info));
+}
+
+BOOST_AUTO_TEST_CASE(initial_seed_is_bound_to_production_network_and_activation)
+{
+    const auto main = CreateChainParams(CBaseChainParams::MAIN);
+    const auto& params = main->GetConsensus();
+    const uint256 entropy = pos::MixPoWEntropy(uint256(),
+        params.nPoSActivationHeight - 1, uint256S("012345"));
+    uint256 seed, changed;
+    BOOST_REQUIRE(pos::ComputeInitialEpochSeed(params.nPoSNetworkId,
+        params.nPoSActivationHeight, params.hashGenesisBlock, entropy, seed));
+    BOOST_REQUIRE(pos::ComputeInitialEpochSeed(params.nPoSNetworkId,
+        params.nPoSActivationHeight, params.hashGenesisBlock, entropy, changed));
+    BOOST_CHECK(seed == changed);
+    for (const auto network : {CBaseChainParams::TESTNET, CBaseChainParams::REGTEST}) {
+        const auto chain = CreateChainParams(network);
+        const auto& other = chain->GetConsensus();
+        BOOST_REQUIRE(pos::ComputeInitialEpochSeed(other.nPoSNetworkId,
+            params.nPoSActivationHeight, params.hashGenesisBlock, entropy, changed));
+        BOOST_CHECK(seed != changed);
+        BOOST_REQUIRE(pos::ComputeInitialEpochSeed(params.nPoSNetworkId,
+            params.nPoSActivationHeight, other.hashGenesisBlock, entropy, changed));
+        BOOST_CHECK(seed != changed);
+    }
+    for (const int height : {params.nPoSActivationHeight - 1, params.nPoSActivationHeight + 1}) {
+        BOOST_REQUIRE(pos::ComputeInitialEpochSeed(params.nPoSNetworkId,
+            height, params.hashGenesisBlock, entropy, changed));
+        BOOST_CHECK(seed != changed);
+    }
+    BOOST_REQUIRE(pos::ComputeInitialEpochSeed(params.nPoSNetworkId,
+        params.nPoSActivationHeight, params.hashGenesisBlock,
+        pos::MixPoWEntropy(entropy, params.nPoSActivationHeight - 1, uint256S("012346")), changed));
+    BOOST_CHECK(seed != changed);
+    BOOST_CHECK(!pos::ComputeInitialEpochSeed(0, params.nPoSActivationHeight,
+        params.hashGenesisBlock, entropy, changed));
+    BOOST_CHECK(!pos::ComputeInitialEpochSeed(params.nPoSNetworkId, -1,
+        params.hashGenesisBlock, entropy, changed));
+    BOOST_CHECK(!pos::ComputeInitialEpochSeed(params.nPoSNetworkId,
+        params.nPoSActivationHeight, uint256(), entropy, changed));
+    BOOST_CHECK(!pos::ComputeInitialEpochSeed(params.nPoSNetworkId,
+        params.nPoSActivationHeight, params.hashGenesisBlock, uint256(), changed));
+}
+
 BOOST_AUTO_TEST_CASE(block_limits_change_at_pos_not_prebonding)
 {
     for (const auto& network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET,

@@ -35,6 +35,7 @@ GROUPS = {
                   "pos_block_tests", "pos_assembler_tests", "pos_primitives_tests",
                   "pos_validation_tests", "pos_state_tests", "pos_tx_tests", "pos_votepool_tests"],
         "functional": [("feature_pos_activation.py",), ("feature_pos_transition.py",),
+                       ("feature_pos_transition.py", "--mempool-boundary"),
                        ("feature_pos_block_limits.py",), ("feature_pos_worker.py",)],
     },
     "wallet": {

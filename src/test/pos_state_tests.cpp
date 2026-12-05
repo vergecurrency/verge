@@ -219,6 +219,99 @@ BOOST_AUTO_TEST_CASE(track_bonds_snapshots_and_undo)
     BOOST_CHECK(state.FindBond(bond_outpoint) == nullptr);
 }
 
+BOOST_AUTO_TEST_CASE(mainnet_initial_snapshot_exact_maturity_cutoff_and_replay)
+{
+    const auto main = CreateChainParams(CBaseChainParams::MAIN);
+    const auto& params = main->GetConsensus();
+    const int snapshot_height = pos::GetInitialStakeSnapshotHeight(params);
+    pos::BondData bond = MakeBond();
+    bond.version = pos::HYBRID_POS_OBJECT_VERSION;
+    std::memset(bond.vrf_public_key, 0, sizeof(bond.vrf_public_key));
+    bond.reward_key_id.SetNull();
+    bond.withdrawal_key_id.SetNull();
+    bond.pq_signing_key_id = uint256S("01");
+    bond.pq_reward_key_id = uint256S("02");
+    bond.pq_withdrawal_key_id = uint256S("03");
+    BOOST_REQUIRE(pos::IsValid(bond));
+
+    pos::State state;
+    const auto encoded = [&state]() {
+        CDataStream stream(SER_DISK, CLIENT_VERSION);
+        stream << state;
+        return std::vector<unsigned char>(stream.begin(), stream.end());
+    };
+    const auto empty = encoded();
+    const auto create = [&](uint32_t input) {
+        CMutableTransaction tx;
+        tx.vin.emplace_back(COutPoint(uint256S("10"), input));
+        tx.vout.emplace_back(params.nPoSMinStake, pos::GetBondScript(bond));
+        return MakeTransactionRef(tx);
+    };
+    const auto mature = create(0);
+    const auto immature = create(1);
+    const auto late = create(2);
+    pos::StateUndo mature_undo, immature_undo, snapshot_undo, late_undo;
+    BOOST_REQUIRE(state.ApplyBlock(MakeBlock({MakeCoinbase(), mature}),
+        params.nPoSActivationHeight - params.nPoSStakeMaturity, false, 0, 0, params, mature_undo));
+    BOOST_REQUIRE(state.ApplyBlock(MakeBlock({MakeCoinbase(), immature}),
+        params.nPoSActivationHeight - params.nPoSStakeMaturity + 1, false, 0, 0, params, immature_undo));
+    const auto before_snapshot = encoded();
+    CBlock capture = MakeBlock({MakeCoinbase()});
+    BOOST_REQUIRE(state.ApplyBlock(capture, snapshot_height, false, 0, 0, params, snapshot_undo));
+    const auto* initial = state.FindSnapshot(pos::INITIAL_SNAPSHOT_EPOCH);
+    BOOST_REQUIRE(initial != nullptr);
+    BOOST_CHECK_EQUAL(initial->source_height, snapshot_height);
+    BOOST_REQUIRE_EQUAL(initial->entries.size(), 1U);
+    BOOST_CHECK(initial->entries[0].outpoint == COutPoint(mature->GetHash(), 0));
+    BOOST_CHECK_EQUAL(initial->total_value, params.nPoSMinStake);
+    const uint256 root = initial->root;
+    const auto after_snapshot = encoded();
+
+    BOOST_REQUIRE(state.ApplyBlock(MakeBlock({MakeCoinbase(), late}),
+        snapshot_height + 1, false, 0, 0, params, late_undo));
+    BOOST_CHECK_EQUAL(state.Bonds().size(), 3U);
+    BOOST_CHECK(state.FindSnapshot(pos::INITIAL_SNAPSHOT_EPOCH)->root == root);
+    BOOST_CHECK_EQUAL(state.FindSnapshot(pos::INITIAL_SNAPSHOT_EPOCH)->entries.size(), 1U);
+    BOOST_REQUIRE(state.UndoBlock(late_undo));
+    BOOST_CHECK(encoded() == after_snapshot);
+
+    CDataStream journal(SER_DISK, CLIENT_VERSION);
+    journal << snapshot_undo;
+    pos::StateUndo restored_undo;
+    journal >> restored_undo;
+    BOOST_REQUIRE(state.UndoBlock(restored_undo));
+    BOOST_CHECK(encoded() == before_snapshot);
+    pos::StateUndo replay_undo;
+    BOOST_REQUIRE(state.ApplyBlock(capture, snapshot_height, false, 0, 0, params, replay_undo));
+    BOOST_CHECK(encoded() == after_snapshot);
+    BOOST_REQUIRE(state.UndoBlock(replay_undo));
+    BOOST_REQUIRE(state.UndoBlock(immature_undo));
+    BOOST_REQUIRE(state.UndoBlock(mature_undo));
+    BOOST_CHECK(encoded() == empty);
+}
+
+BOOST_AUTO_TEST_CASE(mainnet_empty_initial_snapshot_has_no_eligible_producer)
+{
+    const auto main = CreateChainParams(CBaseChainParams::MAIN);
+    const auto& params = main->GetConsensus();
+    pos::State state;
+    pos::StateUndo undo;
+    BOOST_REQUIRE(state.ApplyBlock(MakeBlock({MakeCoinbase()}),
+        pos::GetInitialStakeSnapshotHeight(params), false, 0, 0, params, undo));
+    const auto* initial = state.FindSnapshot(pos::INITIAL_SNAPSHOT_EPOCH);
+    BOOST_REQUIRE(initial != nullptr);
+    BOOST_CHECK(initial->entries.empty());
+    BOOST_CHECK_EQUAL(initial->total_value, 0);
+    COutPoint winner(uint256S("01"), 0);
+    uint256 selection = uint256S("02");
+    BOOST_CHECK(!pos::SelectPublicStake(*initial, params.nPoSNetworkId,
+        uint256S("03"), 1, winner, selection));
+    BOOST_CHECK(winner.IsNull());
+    BOOST_CHECK(selection.IsNull());
+    BOOST_REQUIRE(state.UndoBlock(undo));
+    BOOST_CHECK(state.FindSnapshot(pos::INITIAL_SNAPSHOT_EPOCH) == nullptr);
+}
+
 BOOST_AUTO_TEST_CASE(stale_pre_activation_snapshot_can_be_replaced)
 {
     Consensus::Params params = Params().GetConsensus();
