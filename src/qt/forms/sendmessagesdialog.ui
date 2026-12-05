@@ -13,65 +13,6 @@
   <property name="windowTitle">
    <string>Send Messages</string>
   </property>
-  <property name="styleSheet">
-   <string notr="true">#SendMessagesDialog {
-background-color: #14051f;
-color: #f3e9ff;
-}
-QFrame#frameAddressFrom {
-background-color: #1c082b;
-border: 1px solid #7d2cff;
-border-radius: 6px;
-}
-QLabel {
-color: #f3e9ff;
-background: transparent;
-}
-QScrollArea {
-background-color: #14051f;
-border: 1px solid #54207f;
-border-radius: 6px;
-}
-QScrollArea > QWidget > QWidget {
-background-color: #14051f;
-}
-QComboBox, QPushButton, QToolButton {
-background-color: #2a0b44;
-color: #f3e9ff;
-border: 1px solid #8c39ff;
-border-radius: 5px;
-padding: 5px 8px;
-}
-QComboBox::drop-down {
-border: 0px;
-}
-QComboBox QAbstractItemView {
-background-color: #1a0829;
-color: #f3e9ff;
-selection-background-color: #7d2cff;
-selection-color: #ffffff;
-border: 1px solid #8c39ff;
-}
-QPushButton:hover, QToolButton:hover, QComboBox:hover {
-background-color: #3a1260;
-border-color: #b06cff;
-}
-QPushButton:pressed, QToolButton:pressed {
-background-color: #4b1780;
-}
-QPushButton#sendButton {
-background-color: #7d2cff;
-border-color: #c08dff;
-font-weight: 600;
-}
-QPushButton#sendButton:hover {
-background-color: #9247ff;
-}
-QPushButton#closeButton, QPushButton#clearButton {
-background-color: #220934;
-}
-</string>
-  </property>
   <layout class="QVBoxLayout" name="verticalLayout" stretch="0,1,0">
    <property name="bottomMargin">
     <number>8</number>
@@ -98,7 +39,7 @@ background-color: #220934;
      </property>
      <layout class="QHBoxLayout" name="horizontalLayout_3">
       <item>
-         <widget class="QLabel" name="addressFromLabel">
+       <widget class="QLabel" name="addressFromLabel">
         <property name="text">
          <string>Address &amp;From:</string>
         </property>
@@ -137,7 +78,7 @@ background-color: #220934;
            <string>Choose address from address book</string>
           </property>
           <property name="text">
-           <string/>
+           <string />
           </property>
           <property name="icon">
            <iconset resource="../verge.qrc">
@@ -154,7 +95,7 @@ background-color: #220934;
            <string>Paste address from clipboard</string>
           </property>
           <property name="text">
-           <string/>
+           <string />
           </property>
           <property name="icon">
            <iconset resource="../verge.qrc">
@@ -317,9 +258,9 @@ background-color: #220934;
    </item>
   </layout>
  </widget>
- <customwidgets/>
+ <customwidgets />
  <resources>
-  <include location="../verge.qrc"/>
+  <include location="../verge.qrc" />
  </resources>
- <connections/>
+ <connections />
 </ui>

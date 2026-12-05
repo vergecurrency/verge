@@ -66,6 +66,23 @@ struct Params {
     int ForkHeight;
     int CLOCK_DRIFT_FORK;
 
+    /** Proof-of-stake activation and consensus parameters. */
+    uint32_t nPoSNetworkId;
+    int nPoSBondRulesHeight;
+    int nPoSActivationHeight;
+    int64_t nPoSMinStake;
+    uint32_t nPoSStakeMaturity;
+    uint32_t nPoSSlotSeconds;
+    uint32_t nPoSEpochSlots;
+    uint32_t nPoSSnapshotDelayEpochs;
+    uint32_t nPoSUnbondingBlocks;
+    int nPoSTrustedCheckpointHeight;
+    uint256 hashPoSTrustedCheckpoint;
+
+    bool IsPoSActive(int height) const { return height >= nPoSActivationHeight; }
+    bool ArePoSBondRulesActive(int height) const { return height >= nPoSBondRulesHeight; }
+    bool ArePQRulesActive(int height) const { return ArePoSBondRulesActive(height); }
+
 
     /**
      * Minimum blocks including miner confirmation of the total of 2016 blocks in a retargeting period,
@@ -84,6 +101,9 @@ struct Params {
     int64_t DifficultyAdjustmentInterval() const { return nPowTargetTimespan / nPowTargetSpacing; }
     uint256 nMinimumChainWork;
     uint256 defaultAssumeValid;
+
+    /** Optional fixed pre-PoS subsidy; zero preserves the historical schedule. */
+    int64_t nFixedPoWSubsidy{0};
 
 };
 } // namespace Consensus

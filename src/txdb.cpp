@@ -8,6 +8,8 @@
 
 #include <chainparams.h>
 #include <hash.h>
+#include <pos/primitives.h>
+#include <pos/storage.h>
 #include <random.h>
 #include <pow.h>
 #include <shutdown.h>
@@ -30,6 +32,7 @@ static const char DB_HEAD_BLOCKS = 'H';
 static const char DB_FLAG = 'F';
 static const char DB_REINDEX_FLAG = 'R';
 static const char DB_LAST_BLOCK = 'l';
+static const char DB_POS_UNDO = 'U';
 
 namespace {
 
@@ -121,7 +124,7 @@ bool CCoinsViewDB::BatchWrite(CCoinsMap &mapCoins, const uint256 &hashBlock) {
         mapCoins.erase(itOld);
         if (batch.SizeEstimate() > batch_size) {
             LogPrint(BCLog::COINDB, "Writing partial batch of %.2f MiB\n", batch.SizeEstimate() * (1.0 / 1048576.0));
-            db.WriteBatch(batch);
+            if (!db.WriteBatch(batch)) return false;
             batch.Clear();
             if (crash_simulate) {
                 static FastRandomContext rng;
@@ -138,7 +141,8 @@ bool CCoinsViewDB::BatchWrite(CCoinsMap &mapCoins, const uint256 &hashBlock) {
     batch.Write(DB_BEST_BLOCK, hashBlock);
 
     LogPrint(BCLog::COINDB, "Writing final batch of %.2f MiB\n", batch.SizeEstimate() * (1.0 / 1048576.0));
-    bool ret = db.WriteBatch(batch);
+    // Later PoS undo pruning must not overtake this chainstate commit.
+    bool ret = db.WriteBatch(batch, true);
     LogPrint(BCLog::COINDB, "Committed %u changed transaction outputs (out of %u) to coin database...\n", (unsigned int)changed, (unsigned int)count);
     return ret;
 }
@@ -241,6 +245,120 @@ bool CBlockTreeDB::WriteFlag(const std::string &name, bool fValue) {
     return Write(std::make_pair(DB_FLAG, name), fValue ? '1' : '0');
 }
 
+bool CBlockTreeDB::WritePoSState(const pos::State& state)
+try {
+    CDBBatch batch(*this);
+    if (!pos::StateStorage::WriteFull(*this, batch, state)) return false;
+    return WriteBatch(batch, true);
+} catch (const dbwrapper_error& e) {
+    return error("WritePoSState: %s", e.what());
+}
+
+bool CBlockTreeDB::ReadPoSState(pos::State& state)
+{
+    return pos::StateStorage::Read(*this, state);
+}
+
+bool CBlockTreeDB::UpgradePreActivationPoSState(const uint256& verified_tip,
+    int32_t verified_height, const Consensus::Params& params)
+{
+    return pos::StateStorage::UpgradePreActivation(*this, verified_tip,
+                                                 verified_height, params);
+}
+
+bool CBlockTreeDB::WritePoSUndo(const uint256& block_hash,
+                                const pos::StateUndo& undo)
+{
+    return Write(std::make_pair(DB_POS_UNDO, block_hash), undo);
+}
+
+bool CBlockTreeDB::ReadPoSUndo(const uint256& block_hash,
+                               pos::StateUndo& undo)
+{
+    return Read(std::make_pair(DB_POS_UNDO, block_hash), undo);
+}
+
+bool CBlockTreeDB::ErasePoSUndo(const uint256& block_hash)
+{
+    return Erase(std::make_pair(DB_POS_UNDO, block_hash));
+}
+
+bool CBlockTreeDB::WritePoSStateTransition(const pos::State& state,
+                                           const uint256& block_hash,
+                                           const pos::StateUndo& undo,
+                                           bool save_undo)
+try {
+    if (state.BestBlock() != block_hash || undo.previous_best_block == block_hash) return false;
+    CDBBatch batch(*this);
+    pos::StateChanges changes;
+    changes.AddUndo(undo);
+    if (!pos::StateStorage::WriteChanges(*this, batch, state, changes,
+                                        undo.previous_best_block)) return false;
+    if (save_undo) batch.Write(std::make_pair(DB_POS_UNDO, block_hash), undo);
+    LogPrint(BCLog::BENCH, "PoS state batch tip=%s estimated_bytes=%u undo=%d\n",
+             block_hash.ToString(), batch.SizeEstimate(), save_undo);
+    // Before the bootstrap snapshot the state can be reconstructed from UTXOs.
+    // After it, retain the existing durable state/undo commit ordering.
+    return WriteBatch(batch, save_undo);
+} catch (const dbwrapper_error& e) {
+    return error("WritePoSStateTransition: %s", e.what());
+}
+
+bool CBlockTreeDB::PrunePoSUndo(const std::vector<uint256>& block_hashes)
+try {
+    CDBBatch batch(*this);
+    for (const uint256& hash : block_hashes) {
+        batch.Erase(std::make_pair(DB_POS_UNDO, hash));
+    }
+    return WriteBatch(batch, true);
+} catch (const dbwrapper_error& e) {
+    return error("PrunePoSUndo: %s", e.what());
+}
+
+bool CBlockTreeDB::WritePoSStateRollback(const pos::State& state,
+                                         const uint256& block_hash)
+try {
+    CDBBatch batch(*this);
+    pos::StateUndo undo;
+    if (ReadPoSUndo(block_hash, undo)) {
+        if (state.BestBlock() != undo.previous_best_block) return false;
+        pos::StateChanges changes;
+        changes.AddUndo(undo);
+        if (!pos::StateStorage::WriteChanges(*this, batch, state, changes,
+                                            block_hash)) return false;
+    } else if (!pos::StateStorage::WriteFull(*this, batch, state, &block_hash)) {
+        return false;
+    }
+    batch.Erase(std::make_pair(DB_POS_UNDO, block_hash));
+    return WriteBatch(batch, true);
+} catch (const dbwrapper_error& e) {
+    return error("WritePoSStateRollback: %s", e.what());
+}
+
+bool CBlockTreeDB::WritePoSStateRecovery(
+    const pos::State& state, const std::vector<uint256>& block_hashes)
+try {
+    CDBBatch batch(*this);
+    pos::StateChanges changes;
+    uint256 expected = block_hashes.empty() ? state.BestBlock() : block_hashes.front();
+    for (const uint256& block_hash : block_hashes) {
+        pos::StateUndo undo;
+        if (block_hash != expected || !ReadPoSUndo(block_hash, undo) ||
+            undo.previous_best_block == block_hash) return false;
+        changes.AddUndo(undo);
+        expected = undo.previous_best_block;
+    }
+    if (expected != state.BestBlock() ||
+        !pos::StateStorage::WriteChanges(*this, batch, state, changes,
+            block_hashes.empty() ? state.BestBlock() : block_hashes.front())) return false;
+    for (const uint256& block_hash : block_hashes) {
+        batch.Erase(std::make_pair(DB_POS_UNDO, block_hash));
+    }
+    return WriteBatch(batch, true);
+} catch (const dbwrapper_error& e) {
+    return error("WritePoSStateRecovery: %s", e.what());
+}
+
 bool CBlockTreeDB::ReadFlag(const std::string &name, bool &fValue) {
     char ch;
     if (!Read(std::make_pair(DB_FLAG, name), ch))
@@ -293,11 +411,26 @@ bool CBlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& consensusParams, 
                 pindexNew->nTime          = diskindex.nTime;
                 pindexNew->nBits          = diskindex.nBits;
                 pindexNew->nNonce         = diskindex.nNonce;
+                pindexNew->hashPoSData    = diskindex.hashPoSData;
                 pindexNew->nStatus        = diskindex.nStatus;
                 pindexNew->nTx            = diskindex.nTx;
 
-                if (!CheckProofOfWork(diskindex.hashPOWShared, pindexNew->nBits, consensusParams))
-                    return error("%s: CheckProofOfWork failed: %s", __func__, pindexNew->ToString());
+                const bool is_pos = pos::IsPoSVersion(pindexNew->nVersion);
+                if (is_pos) {
+                    if (!consensusParams.IsPoSActive(pindexNew->nHeight) ||
+                        pindexNew->nBits != 0 || pindexNew->nNonce != 0) {
+                        return error("%s: invalid PoS block index entry: %s",
+                                     __func__, pindexNew->ToString());
+                    }
+                } else {
+                    if (consensusParams.IsPoSActive(pindexNew->nHeight) ||
+                        !CheckProofOfWork(diskindex.hashPOWShared,
+                                          pindexNew->nBits,
+                                          consensusParams)) {
+                        return error("%s: CheckProofOfWork failed: %s",
+                                     __func__, pindexNew->ToString());
+                    }
+                }
 
                 ++nLoadedBlockIndexEntries;
                 const int64_t nNow = GetTimeMillis();

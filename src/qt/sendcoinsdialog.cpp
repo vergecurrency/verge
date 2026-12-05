@@ -14,6 +14,7 @@
 #include <qt/optionsmodel.h>
 #include <qt/platformstyle.h>
 #include <qt/sendcoinsentry.h>
+#include <qt/wallettheme.h>
 
 #include <chainparams.h>
 #include <interfaces/node.h>
@@ -26,22 +27,10 @@
 
 #include <array>
 #include <QFontMetrics>
-#include <QGraphicsDropShadowEffect>
 #include <QScrollBar>
 #include <QSettings>
 #include <QTextDocument>
 
-namespace {
-void ApplyCardShadow(QWidget* widget)
-{
-    if (!widget) return;
-    QGraphicsDropShadowEffect* effect = new QGraphicsDropShadowEffect(widget);
-    effect->setBlurRadius(28.0);
-    effect->setOffset(0, 10);
-    effect->setColor(QColor(88, 28, 140, 92));
-    widget->setGraphicsEffect(effect);
-}
-}
 
 static const std::array<int, 9> confTargets = { {2, 4, 6, 12, 24, 48, 144, 504, 1008} };
 int getConfTargetForIndex(int index) {
@@ -72,6 +61,10 @@ SendCoinsDialog::SendCoinsDialog(const PlatformStyle *_platformStyle, QWidget *p
     platformStyle(_platformStyle)
 {
     ui->setupUi(this);
+    ui->verticalLayout->setContentsMargins(28, 26, 28, 24);
+    ui->verticalLayout->setSpacing(18);
+    ui->verticalLayout->insertWidget(0, WalletTheme::pageTitle(tr("Send"), this));
+    ui->sendButton->setProperty("primary", true);
     setObjectName("SendCoinsDialog");
     ui->frameCoinControl->setObjectName("SendCoinControlCard");
     ui->frameFee->setObjectName("SendFeeCard");
@@ -96,18 +89,15 @@ SendCoinsDialog::SendCoinsDialog(const PlatformStyle *_platformStyle, QWidget *p
     ui->lineEditCoinControlChange->setObjectName("SendTextField");
     ui->customFee->setObjectName("SendAmountField");
     ui->widgetCoinControl->setObjectName("SendCoinControlStats");
-    ApplyCardShadow(ui->frameCoinControl);
-    ApplyCardShadow(ui->frameFee);
-    ApplyCardShadow(ui->frameFeeSelection);
 
     if (!_platformStyle->getImagesOnButtons()) {
         ui->addButton->setIcon(QIcon());
         ui->clearButton->setIcon(QIcon());
         ui->sendButton->setIcon(QIcon());
     } else {
-        ui->addButton->setIcon(_platformStyle->SingleColorIcon(":/icons/add"));
-        ui->clearButton->setIcon(_platformStyle->SingleColorIcon(":/icons/remove"));
-        ui->sendButton->setIcon(_platformStyle->SingleColorIcon(":/icons/send"));
+        ui->addButton->setIcon(WalletTheme::icon("plus"));
+        ui->clearButton->setIcon(WalletTheme::icon("x"));
+        ui->sendButton->setIcon(WalletTheme::icon("arrow-up-right", true));
     }
 
     GUIUtil::setupAddressWidget(ui->lineEditCoinControlChange, this);
@@ -166,6 +156,7 @@ SendCoinsDialog::SendCoinsDialog(const PlatformStyle *_platformStyle, QWidget *p
     ui->customFee->setValue(settings.value("nTransactionFee").toLongLong());
     ui->checkBoxMinimumFee->setChecked(settings.value("fPayOnlyMinFee").toBool());
     minimizeFeeSection(settings.value("fFeeSectionMinimized").toBool());
+    WalletTheme::polish(this);
 }
 
 void SendCoinsDialog::setClientModel(ClientModel *_clientModel)
@@ -815,7 +806,8 @@ void SendCoinsDialog::coinControlChangeEdited(const QString& text)
     {
         // Default to no change address until verified
         CoinControlDialog::coinControl()->destChange = CNoDestination();
-        ui->labelCoinControlChangeLabel->setStyleSheet("QLabel{color:red;}");
+        ui->labelCoinControlChangeLabel->setProperty("error", true);
+        WalletTheme::polish(ui->labelCoinControlChangeLabel);
 
         const CTxDestination dest = DecodeDestination(text.toStdString());
 
@@ -841,13 +833,15 @@ void SendCoinsDialog::coinControlChangeEdited(const QString& text)
                 else
                 {
                     ui->lineEditCoinControlChange->setText("");
-                    ui->labelCoinControlChangeLabel->setStyleSheet("QLabel{color:#d7dbe5;}");
+                    ui->labelCoinControlChangeLabel->setProperty("error", false);
+                    WalletTheme::polish(ui->labelCoinControlChangeLabel);
                     ui->labelCoinControlChangeLabel->setText("");
                 }
             }
             else // Known change address
             {
-                ui->labelCoinControlChangeLabel->setStyleSheet("QLabel{color:#d7dbe5;}");
+                ui->labelCoinControlChangeLabel->setProperty("error", false);
+                WalletTheme::polish(ui->labelCoinControlChangeLabel);
 
                 // Query label
                 QString associatedLabel = model->getAddressTableModel()->labelForAddress(text);

@@ -3,7 +3,7 @@ param(
     [string]$QtVersion = "6.10.2",
     [string]$QtArch = "win64_msvc2022_64",
     [string]$BoostVersion = "1.91.0",
-    [string]$OpenSSLVersion = "4.0.2",
+    [string]$OpenSSLVersion = "4.0.3",
     [string]$BdbVersion = "4.8.30.NC",
     [string]$VcpkgRoot = "",
     [switch]$SkipQt,
@@ -291,10 +291,37 @@ function Install-OpenSSL {
         "https://www.openssl.org/source/old/$opensslSeries/openssl-$Version.tar.gz",
         "https://github.com/openssl/openssl/releases/download/openssl-$Version/openssl-$Version.tar.gz"
     ) $archive
+    if ($Version -eq "4.0.3" -and
+        (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne
+            "325b5c806167c13b40b1ffeadfe0248197c00eccc4cf123ec1e28d2d2fd216d9") {
+        throw "OpenSSL archive checksum mismatch"
+    }
     if (-not (Test-Path $sourceRoot)) {
         Expand-ArchiveAny $archive $extractRoot
     }
     Push-Location $sourceRoot
+    if ($Version -eq "4.0.3") {
+        $patchRoot = Join-Path $PSScriptRoot "../../depends/patches/openssl"
+          $previousCeiling = $env:GIT_CEILING_DIRECTORIES
+          try {
+              # Do not let git apply treat archive paths as paths in the parent checkout.
+              $env:GIT_CEILING_DIRECTORIES = $extractRoot
+              foreach ($number in 1..12) {
+                  $patch = (Resolve-Path (Join-Path $patchRoot ("security-202611-{0:D2}.patch" -f $number))).Path
+                  $previousPreference = $ErrorActionPreference
+                  try {
+                      $ErrorActionPreference = 'Continue'
+                      & git apply --reverse --check -- $patch 2>$null
+                      $alreadyApplied = $LASTEXITCODE -eq 0
+                  } finally { $ErrorActionPreference = $previousPreference }
+                  if ($alreadyApplied) { continue }
+                  & git apply --check -- $patch
+                  if ($LASTEXITCODE -ne 0) { throw "OpenSSL security patch check failed: $patch" }
+                  & git apply -- $patch
+                  if ($LASTEXITCODE -ne 0) { throw "OpenSSL security patch failed: $patch" }
+              }
+          } finally { $env:GIT_CEILING_DIRECTORIES = $previousCeiling }
+    }
     perl Configure VC-WIN64A no-shared "--prefix=$InstallRoot" "--openssldir=$InstallRoot\ssl"
     if ($LASTEXITCODE -ne 0) {
         throw "OpenSSL configure failed"
@@ -460,6 +487,7 @@ function Install-VcpkgDeps {
         throw "vcpkg bootstrap failed"
     }
     .\vcpkg.exe install `
+        "--overlay-ports=$(Join-Path $PSScriptRoot 'vcpkg-ports')" `
         "libevent[openssl]:$Triplet" `
         "protobuf:$Triplet" `
         "libqrencode:$Triplet" `
@@ -567,8 +595,8 @@ $pcDir = Convert-ToForwardPath $pkgConfigRoot
 Write-Section "Writing pkg-config metadata"
 Write-PkgConfigFile -Directory $pkgConfigRoot -Name "libssl" -Prefix $pcPrefixOpenSSL -Description "OpenSSL SSL" -Version $OpenSSLVersion -Libs '-L${libdir} -llibssl -lcrypt32 -lws2_32' -Cflags '-I${includedir}'
 Write-PkgConfigFile -Directory $pkgConfigRoot -Name "libcrypto" -Prefix $pcPrefixOpenSSL -Description "OpenSSL Crypto" -Version $OpenSSLVersion -Libs '-L${libdir} -llibcrypto -ladvapi32 -lcrypt32 -lws2_32 -luser32' -Cflags '-I${includedir}'
-Write-PkgConfigFile -Directory $pkgConfigRoot -Name "libevent" -Prefix $pcPrefixVcpkg -Description "libevent" -Version "2.1.12-stable" -Libs '-L${libdir} -levent' -Cflags '-I${includedir}'
-Write-PkgConfigFile -Directory $pkgConfigRoot -Name "libevent_pthreads" -Prefix $pcPrefixVcpkg -Description "libevent pthreads" -Version "2.1.12-stable" -Libs '-L${libdir} -levent_pthreads' -Cflags '-I${includedir}'
+Write-PkgConfigFile -Directory $pkgConfigRoot -Name "libevent" -Prefix $pcPrefixVcpkg -Description "libevent" -Version "2.1.13-stable" -Libs '-L${libdir} -levent' -Cflags '-I${includedir}'
+Write-PkgConfigFile -Directory $pkgConfigRoot -Name "libevent_pthreads" -Prefix $pcPrefixVcpkg -Description "libevent pthreads" -Version "2.1.13-stable" -Libs '-L${libdir} -levent_pthreads' -Cflags '-I${includedir}'
 Write-PkgConfigFile -Directory $pkgConfigRoot -Name "libqrencode" -Prefix $pcPrefixVcpkg -Description "QRencode" -Version "4" -Libs '-L${libdir} -lqrencode' -Cflags '-I${includedir}'
 Write-PkgConfigFile -Directory $pkgConfigRoot -Name "protobuf" -Prefix $pcPrefixVcpkg -Description "Protocol Buffers" -Version "5" -Libs '-L${libdir} -llibprotobuf' -Cflags '-I${includedir}'
 Write-PkgConfigFile -Directory $pkgConfigRoot -Name "libzmq" -Prefix $pcPrefixVcpkg -Description "ZeroMQ" -Version "4" -Libs '-L${libdir} -llibzmq' -Cflags '-I${includedir}'

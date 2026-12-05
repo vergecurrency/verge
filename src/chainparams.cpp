@@ -11,6 +11,7 @@
 #include <util/strencodings.h>
 
 #include <assert.h>
+#include <stdexcept>
 
 #include <chainparamsseeds.h>
 #include <arith_uint256.h>
@@ -47,11 +48,31 @@ const char* pszTimestamp = isTestnet ? "VERGE TESTNET" : "Name: Dogecoin Dark";
 return CreateGenesisBlock(pszTimestamp, nTime, nNonce, nBits, nVersion);
 }
 
+std::string CChainParams::Bech32PQHRP() const
+{
+    if (strNetworkID == CBaseChainParams::MAIN) return "vergeqx";
+    if (strNetworkID == CBaseChainParams::TESTNET) return "vergeqxtest";
+    if (strNetworkID == CBaseChainParams::REGTEST) return "vergeqxreg";
+    throw std::runtime_error("No PQ address prefix for this network");
+}
+
 void CChainParams::UpdateVersionBitsParameters(Consensus::DeploymentPos d, int64_t nStartTime, int64_t nTimeout)
 {
 consensus.vDeployments[d].nStartTime = nStartTime;
 consensus.vDeployments[d].nTimeout = nTimeout;
 }
+
+void CChainParams::UpdatePoSActivationHeight(int height)
+{
+consensus.nPoSActivationHeight = height;
+}
+
+void CChainParams::UpdatePoSTrustedCheckpoint(int height, const uint256& hash)
+{
+consensus.nPoSTrustedCheckpointHeight = height;
+consensus.hashPoSTrustedCheckpoint = hash;
+}
+
 
 /**
 * Main network
@@ -73,6 +94,20 @@ consensus.MULTI_ALGO_SWITCH_BLOCK = 340000;
 consensus.STEALTH_TX_SWITCH_BLOCK = 1824150;
 consensus.FlexibleMiningAlgorithms = 2042000;
 consensus.CLOCK_DRIFT_FORK = 2218500;
+consensus.nPoSNetworkId = 1;
+// Mainnet activation height for the PoW-to-PoS transition.
+consensus.nPoSActivationHeight = 9780000;
+consensus.nPoSMinStake = 1000 * COIN;
+consensus.nPoSStakeMaturity = 720;
+consensus.nPoSSlotSeconds = 30;
+consensus.nPoSEpochSlots = 120;
+consensus.nPoSSnapshotDelayEpochs = 2;
+consensus.nPoSUnbondingBlocks = 20160;
+// Keep the pre-bonding window aligned when the mainnet activation is selected.
+consensus.nPoSBondRulesHeight = consensus.nPoSActivationHeight -
+    consensus.nPoSUnbondingBlocks - consensus.nPoSStakeMaturity;
+consensus.nPoSTrustedCheckpointHeight = -1;
+consensus.hashPoSTrustedCheckpoint.SetNull();
 consensus.nSubsidyHalvingInterval = 500000;
 
 consensus.BIP34Height = consensus.ForkHeight;
@@ -361,11 +396,24 @@ public:
 CTestNetParams() {
 // KeyNote: we'll leave testnet as is for now
 strNetworkID = "test";
+consensus.ForkHeight = 0;
 consensus.nSubsidyHalvingInterval = 210000;
 consensus.MULTI_ALGO_SWITCH_BLOCK = 340000;
 consensus.STEALTH_TX_SWITCH_BLOCK = 1824150;
 consensus.FlexibleMiningAlgorithms = 2042000;
 consensus.CLOCK_DRIFT_FORK = 2218500;
+consensus.nPoSNetworkId = 2;
+consensus.nPoSBondRulesHeight = 1;
+consensus.nPoSActivationHeight = 5000;
+consensus.nFixedPoWSubsidy = 500000 * COIN;
+consensus.nPoSMinStake = 1000 * COIN;
+consensus.nPoSStakeMaturity = 720;
+consensus.nPoSSlotSeconds = 30;
+consensus.nPoSEpochSlots = 120;
+consensus.nPoSSnapshotDelayEpochs = 2;
+consensus.nPoSUnbondingBlocks = 20160;
+consensus.nPoSTrustedCheckpointHeight = -1;
+consensus.hashPoSTrustedCheckpoint.SetNull();
 
 consensus.BIP34Height = 0;
 consensus.BIP65Height = 0; // 00000000007f6655f22f98e72ed80d8b06dc761d5da09df0fa1dc4be4f861eb6
@@ -391,33 +439,54 @@ consensus.vDeployments[Consensus::DEPLOYMENT_SEGWIT].bit = 1;
 consensus.vDeployments[Consensus::DEPLOYMENT_SEGWIT].nStartTime = 1462060800; // May 1st 2016
 consensus.vDeployments[Consensus::DEPLOYMENT_SEGWIT].nTimeout = 1493596800; // May 1st 2017
 
-// The best chain should have at least this much work.
-consensus.nMinimumChainWork = uint256S("0x000000000000000000000000000000000000000000000000000000000000000f");
+// This is a fresh testnet chain. Add work and assume-valid anchors only after
+// stable blocks from this reset have been selected.
+consensus.nMinimumChainWork = uint256S("0x00");
+consensus.defaultAssumeValid = uint256S("0x00");
 
-// By default assume that the signatures in ancestors of this block are valid.
-consensus.defaultAssumeValid = uint256S("0x65b4e101cacf3e1e4f3a9237e3a74ffd1186e595d8b78fa8ea22c21ef5bf9347"); //also genesis
-
-pchMessageStart[0] = 0xcd;
-pchMessageStart[1] = 0xf2;
-pchMessageStart[2] = 0xc0;
-pchMessageStart[3] = 0xef;
+// First four SHA256 bytes of "Verge PQ PoS Testnet Reset 2026-11-29 height 3000".
+pchMessageStart[0] = 0xb5;
+pchMessageStart[1] = 0x7a;
+pchMessageStart[2] = 0x5a;
+pchMessageStart[3] = 0x6e;
 nDefaultPort = 21104;
 nPruneAfterHeight = 1000;
 
-genesis = CreateGenesisBlock(1462058066, 2, 0x1e0fffff, 1, true);
+genesis = CreateGenesisBlock("VERGE TESTNET RESET 2026-10-17",
+                             1792251000, 4607376, 0x1e0fffff, 1);
 consensus.hashGenesisBlock = genesis.GetHash();
 
-assert(consensus.hashGenesisBlock == uint256S("0x65b4e101cacf3e1e4f3a9237e3a74ffd1186e595d8b78fa8ea22c21ef5bf9347"));
-assert(genesis.hashMerkleRoot == uint256S("0x768cc22f70bbcc4de26f83aca1b4ea2a7e25f0d100497ba47c7ff2d9b696414c"));
+assert(consensus.hashGenesisBlock == uint256S("0x000005e0bb94e3a30a565d1a14ad95a189d47ca45c5bbbe48ee7a32eab8cb980"));
+assert(genesis.hashMerkleRoot == uint256S("0x2ebf7632df1eac8f32e205e6628a0508181f191c0a1ec0c57277c7bfee9e9765"));
 
 vFixedSeeds.clear();
 vSeeds.clear();
+// Onion seeds.
+if (!gArgs.IsArgSet("-without-tor") || gArgs.GetBoolArg("-dynamic-network", false)) {
 // nodes with support for servicebits filtering should be at the top
+vSeeds.emplace_back("zzjebetoqy5jovyuzpwz4ppvkuyp3vymqbwbvi4qzq7h6a62cjgmopyd.onion");
 vSeeds.emplace_back("uacxdw34wnfybshfjs6hxdfzwkqxs765peu4iyyakqnz2mqyvspubeqd.onion"); // dedicated testnet server
-vSeeds.emplace_back("ankgfybzzxzvu3ogo4fkopz6nfk4qv3j7gbxllawx6or5oxxjtujeyqd.onion"); // testnet blockchain explorer
+vSeeds.emplace_back("ankgfybzzxzvu3ogo4fkopz6nfk4qv3j7gbxllawx6or5oxxjtujeyqd.onion:21104"); // testnet blockchain explorer
 vSeeds.emplace_back("2l7hxpeyhmy4c2tnlmgf7rgcn6epsaaspv7473f3r5uncqzs6pnltqqd.onion");
 vSeeds.emplace_back("qwwqi7h6bkkcw6clp34ttg5mxmcwerkot2hepfhi6g4yclvlhsv2kxid.onion");
-vSeeds.emplace_back("2l7hxpeyhmy4c2tnlmgf7rgcn6epsaaspv7473f3r5uncqzs6pnltqqd.onion");
+vSeeds.emplace_back("62kvblkuv42lujxq7dhf5y43bmqje77i4wncbdopkpoq2ga3yisadyad.onion");
+vSeeds.emplace_back("qu4lblwlawk7a2rf3a3sl7n3fnyiwzwkqgeywdc5oxprpgybcn6dzxad.onion");
+vSeeds.emplace_back("4g3lidpwqzilm4frdigszdu2whzbcv4yblf5mj45odwfybtbiny6khad.onion");
+vSeeds.emplace_back("pvjvgzkhtzcglhrhsved4noaxckk67viz5jpifqwktcbt2kuqzvadbqd.onion"); // whitenix
+vSeeds.emplace_back("uubzb43qj2jnb5medjettkk7ttfazovrisolcuzatzccuyzrb2ybpgyd.onion");
+vSeeds.emplace_back("24txokfnxuuqzt27qvdflfivlgrejzyi2hv3xjx6y7a3ojkd6m6ehayd.onion"); // meemr
+vSeeds.emplace_back("47pdavktmkfnimr2jkme5d6e5umbud4bdibq5td3tewdd3cbdrmz5xid.onion"); // sleepyb
+vSeeds.emplace_back("ogwdsgy3hurlqte4trublgniy55nbazp2kkpwtxkevjrydfeekatk3qd.onion"); // frie
+vSeeds.emplace_back("2mk5kkpzo77lpdky6i76ggm2guhsylzkcuapppsayzecatzpesyt75id.onion"); // MoneB
+vSeeds.emplace_back("kue4jtswrefgltmyhwxbuujnc573cusos5lfonvmvdo4wshwyx5tk5id.onion"); // evdark
+vSeeds.emplace_back("5gajsbsrz32vizh4rwirpwe6xe4ag33uvbw62p3thmunqrwozookeiyd.onion"); // p5
+vSeeds.emplace_back("llz5hw54x6mbdrquypdomxba6kwligqghvm2juqzgryoa5vlzmqagzad.onion"); // bart5070
+}
+
+// Clearnet seeds.
+if (gArgs.IsArgSet("-without-tor") || gArgs.GetBoolArg("-dynamic-network", false)) {
+vSeeds.emplace_back("seed.testnet.vergecurrency.com");
+}
 
 base58Prefixes[PUBKEY_ADDRESS] = std::vector<unsigned char>(1,115);
 base58Prefixes[SCRIPT_ADDRESS] = std::vector<unsigned char>(1,198);
@@ -436,15 +505,14 @@ fMineBlocksOnDemand = false;
 
 checkpointData = {
 {
-{0, uint256S("65b4e101cacf3e1e4f3a9237e3a74ffd1186e595d8b78fa8ea22c21ef5bf9347")},
+{0, uint256S("000005e0bb94e3a30a565d1a14ad95a189d47ca45c5bbbe48ee7a32eab8cb980")},
 }
 };
 
 chainTxData = ChainTxData{
-// Data as of block 000000000000033cfa3c975eb83ecf2bb4aaedf68e6d279f6ed2b427c64caff9 (height 1260526)
-1462058066,
-1,
-0.1
+0,
+0,
+0
 };
 
 /* enable fallback fee on testnet */
@@ -464,11 +532,22 @@ consensus.BIP34Height = 100000000; // BIP34 has not activated on regtest (far in
 consensus.BIP65Height = 1351; // BIP65 activated on regtest (Used in rpc activation tests)
 consensus.BIP66Height = 1251; // BIP66 activated on regtest (Used in rpc activation tests)
 
-consensus.ForkHeight = 2800000;
+consensus.ForkHeight = 0;
 consensus.MULTI_ALGO_SWITCH_BLOCK = 340000;
 consensus.STEALTH_TX_SWITCH_BLOCK = 1824150;
 consensus.FlexibleMiningAlgorithms = 2042000;
 consensus.CLOCK_DRIFT_FORK = 2218500;
+consensus.nPoSNetworkId = 3;
+consensus.nPoSBondRulesHeight = 1;
+consensus.nPoSActivationHeight = std::numeric_limits<int>::max();
+consensus.nPoSMinStake = 1000 * COIN;
+consensus.nPoSStakeMaturity = 720;
+consensus.nPoSSlotSeconds = 30;
+consensus.nPoSEpochSlots = 120;
+consensus.nPoSSnapshotDelayEpochs = 2;
+consensus.nPoSUnbondingBlocks = 20160;
+consensus.nPoSTrustedCheckpointHeight = -1;
+consensus.hashPoSTrustedCheckpoint.SetNull();
 consensus.nSubsidyHalvingInterval = 500000;
 consensus.powLimit = uint256S("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
 
@@ -565,4 +644,19 @@ globalChainParams = CreateChainParams(network);
 void UpdateVersionBitsParameters(Consensus::DeploymentPos d, int64_t nStartTime, int64_t nTimeout)
 {
 globalChainParams->UpdateVersionBitsParameters(d, nStartTime, nTimeout);
+}
+
+void UpdatePoSActivationHeight(int height)
+{
+globalChainParams->UpdatePoSActivationHeight(height);
+}
+
+void UpdatePoSUnbondingBlocks(uint32_t blocks)
+{
+globalChainParams->UpdatePoSUnbondingBlocks(blocks);
+}
+
+void UpdatePoSTrustedCheckpoint(int height, const uint256& hash)
+{
+    globalChainParams->UpdatePoSTrustedCheckpoint(height, hash);
 }

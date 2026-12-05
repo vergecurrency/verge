@@ -717,18 +717,15 @@ EOF
 }
 
 patch_verge_sources_for_windows() {
-  local httpserver_cpp="$repo_root/src/httpserver.cpp"
   local tradepage_cpp="$repo_root/src/qt/tradepage.cpp"
   local verge_qt_cpp="$repo_root/src/qt/verge.cpp"
 
-  perl -0pi -e 's/evhttp_connection_get_peer\(con, \(char\*\*\)&address, &port\);/evhttp_connection_get_peer(con, \&address, \&port);/' "$httpserver_cpp"
   perl -0pi -e 's/#include <QWebEnginePage>/#include <QtWebEngineCore\/QWebEnginePage>/' "$tradepage_cpp"
   perl -0pi -e 's/#include <QWebEngineView>/#include <QtWebEngineWidgets\/QWebEngineView>/' "$tradepage_cpp"
   if ! grep -q 'VERGE_MSVC_PROTOBUF_MEMSWAP_ALIAS' "$verge_qt_cpp"; then
     perl -0pi -e 's/#include <qt\/vergegui\.h>\r?\n/#include <qt\/vergegui.h>\n\n#if defined(_WIN32) \&\& defined(__clang__)\n#pragma comment(linker, "\/alternatename:??\$memswap@\$0BA@@internal@protobuf@google@@YAXPEIAD0@Z=??\$memswap@\$0BA@@internal@protobuf@google@@YAXPEAD0@Z")\n#endif\n\/\* VERGE_MSVC_PROTOBUF_MEMSWAP_ALIAS \*\/\n/' "$verge_qt_cpp"
   fi
 
-  grep -n 'evhttp_connection_get_peer(con, &address, &port);' "$httpserver_cpp" >/dev/null
   grep -n '#include <QtWebEngineCore/QWebEnginePage>' "$tradepage_cpp" >/dev/null
   grep -n '#include <QtWebEngineWidgets/QWebEngineView>' "$tradepage_cpp" >/dev/null
   grep -n 'VERGE_MSVC_PROTOBUF_MEMSWAP_ALIAS' "$verge_qt_cpp" >/dev/null
@@ -831,7 +828,6 @@ patch_generated_makefiles_for_windows() {
     done
   fi
 
-  perl -0pi -e 's/^LIBSECP256K1 = secp256k1\/libsecp256k1\.la$/LIBSECP256K1 = secp256k1\/libsecp256k1.la secp256k1\/libsecp256k1_precomputed.la/m' "$top_makefile"
   protobuf_memswap_alias_flags=' -Wl,--verge-protobuf-memswap16-alias'
   protobuf_makefile_libs="${protobuf_link_libs}${protobuf_static_libs}${protobuf_memswap_alias_flags}"
   if [ -n "$protobuf_link_libs" ] || [ -n "$protobuf_static_libs" ]; then
@@ -842,7 +838,8 @@ patch_generated_makefiles_for_windows() {
   perl -0pi -e 's/-lQt6Widgets/-lQt6EntryPoint -lQt6Widgets/' "$top_makefile"
   perl -0pi -e 's/-lQt6WebEngineWidgets/-lQt6WebEngineWidgets -lQt6WebEngineCore/' "$top_makefile"
 
-  grep -n '^LIBSECP256K1 = secp256k1/libsecp256k1.la secp256k1/libsecp256k1_precomputed.la$' "$top_makefile" >/dev/null
+  grep -n '^LIBSECP256K1 = secp256k1/libsecp256k1.la \$(am__append_1)$' "$top_makefile" >/dev/null
+  grep -n '^am__append_1 = secp256k1/libsecp256k1_precomputed.la$' "$top_makefile" >/dev/null
   grep -n '^PROTOBUF_LIBS = .*repeated_ptr_field\.cc\.obj .*--verge-protobuf-memswap16-alias' "$top_makefile" >/dev/null
   grep -n '^qt_verge_qt_LDFLAGS = .* -Wl,/subsystem:windows$' "$top_makefile" >/dev/null
   grep -n 'Qt6EntryPoint -lQt6Widgets' "$top_makefile" >/dev/null

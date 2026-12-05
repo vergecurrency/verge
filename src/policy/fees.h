@@ -288,7 +288,7 @@ public:
     /** Create new FeeFilterRounder */
     explicit FeeFilterRounder(const CFeeRate& minIncrementalFee);
 
-    /** Quantize a minimum fee for privacy purpose before broadcast **/
+    /** Quantize a minimum fee downwards for privacy before broadcast. */
     CAmount round(CAmount currentMinFee);
 
 private:

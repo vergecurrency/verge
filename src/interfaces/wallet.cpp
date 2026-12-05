@@ -7,23 +7,30 @@
 
 #include <amount.h>
 #include <chain.h>
+#include <chainparams.h>
 #include <consensus/validation.h>
 #include <interfaces/handler.h>
+#include <key_io.h>
 #include <net.h>
 #include <policy/feerate.h>
 #include <policy/fees.h>
 #include <policy/policy.h>
+#include <pos/state.h>
 #include <primitives/transaction.h>
+#include <script/pq.h>
 #include <script/ismine.h>
 #include <script/standard.h>
 #include <support/allocators/secure.h>
 #include <sync.h>
 #include <timedata.h>
+#include <txmempool.h>
 #include <ui_interface.h>
 #include <uint256.h>
 #include <validation.h>
+#include <wallet/coincontrol.h>
 #include <wallet/feebumper.h>
 #include <wallet/fees.h>
+#include <wallet/staker.h>
 #include <wallet/wallet.h>
 
 namespace interfaces {
@@ -44,8 +51,27 @@ public:
         std::string& reject_reason) override
     {
         LOCK2(cs_main, m_wallet.cs_wallet);
+        if (m_pq_migration) {
+            if (!PQMigrationReady(reject_reason)) return false;
+            CCoinControl control;
+            control.m_min_depth = 1;
+            for (const auto& input : m_tx->vin) control.Select(input.prevout);
+            std::vector<COutput> coins;
+            m_wallet.AvailableCoins(coins, true, &control);
+            if (coins.size() != m_tx->vin.size()) {
+                reject_reason = "The selected legacy coins changed. Prepare the transfer again.";
+                return false;
+            }
+            CValidationState check;
+            bool missing = false;
+            if (!AcceptToMemoryPool(mempool, check, m_tx, &missing, nullptr, false, maxTxFee, true)) {
+                reject_reason = missing ? "The selected legacy coins are no longer available." : FormatStateMessage(check);
+                return false;
+            }
+        }
         CValidationState state;
-        if (!m_wallet.CommitTransaction(m_tx, std::move(value_map), std::move(order_form), std::move(from_account), m_key, g_connman.get(), state)) {
+        if (!m_wallet.CommitTransaction(m_tx, std::move(value_map), std::move(order_form), std::move(from_account), m_key, g_connman.get(), state) ||
+            (m_pq_migration && !state.IsValid())) {
             reject_reason = state.GetRejectReason();
             return false;
         }
@@ -55,6 +81,22 @@ public:
     CTransactionRef m_tx;
     CWallet& m_wallet;
     CReserveKey m_key;
+    bool m_pq_migration{false};
+
+    bool PQMigrationReady(std::string& error)
+    {
+        if (!Params().GetConsensus().ArePQRulesActive(chainActive.Height() + 1)) {
+            error = "Post-quantum transfers are not active on this network.";
+        } else if (!IsChainCurrentForServices() || !g_connman ||
+                   !g_connman->GetNetworkActive() || g_connman->GetNodeCount(CConnman::CONNECTIONS_ALL) == 0) {
+            error = "Wait for the wallet to synchronize and connect to peers.";
+        } else if (!m_wallet.GetBroadcastTransactions()) {
+            error = "Transaction broadcasting is disabled for this wallet.";
+        } else {
+            return true;
+        }
+        return false;
+    }
 };
 
 //! Construct wallet tx struct.
@@ -137,9 +179,81 @@ public:
     void abortRescan() override { m_wallet.AbortRescan(); }
     bool backupWallet(const std::string& filename) override { return m_wallet.BackupWallet(filename); }
     std::string getWalletName() override { return m_wallet.GetName(); }
+    bool isStakingEnabled() override
+    {
+        LOCK(m_wallet.cs_wallet);
+        return m_wallet.IsStakingEnabled();
+    }
+    CAmount getStakingReserveBalance() override
+    {
+        LOCK(m_wallet.cs_wallet);
+        return m_wallet.GetStakingReserveBalance();
+    }
+    bool setStakingPolicy(bool enabled, CAmount reserve) override
+    {
+        LOCK(m_wallet.cs_wallet);
+        return m_wallet.SetStakingReserveBalance(reserve) &&
+               m_wallet.SetStakingEnabled(enabled);
+    }
+    uint32_t getStakeUnbondingBlocks() override
+    {
+        return Params().GetConsensus().nPoSUnbondingBlocks;
+    }
+    std::vector<WalletStakeBond> getStakeBonds() override
+    {
+        std::vector<WalletStakeBond> result;
+        for (const WalletStakeBondInfo& bond : GetWalletStakeBonds(m_wallet)) {
+            WalletStakeBond item;
+            item.txid = bond.txid;
+            item.vout = bond.vout;
+            item.amount = bond.amount;
+            item.confirmations = bond.confirmations;
+            item.mature = bond.mature;
+            item.eligible = bond.eligible;
+            item.eligibility_locked = bond.eligibility_locked;
+            item.withdrawal_locked = bond.withdrawal_locked;
+            item.unbond_pending = bond.unbond_pending;
+            item.unlock_height = bond.unlock_height;
+            item.blocks_until_unlock = bond.blocks_until_unlock;
+            result.push_back(std::move(item));
+        }
+        return result;
+    }
+    bool unbondStake(const uint256& txid, uint32_t vout,
+                     WalletUnbond& result, std::string& error) override
+    {
+        WalletUnbondResult unbond;
+        if (!UnbondWalletStake(m_wallet, txid, vout, unbond, error)) {
+            return false;
+        }
+        result.txid = unbond.txid;
+        result.unlock_height = unbond.unlock_height;
+        result.amount = unbond.amount;
+        return true;
+    }
     bool getKeyFromPool(bool internal, CPubKey& pub_key) override
     {
         return m_wallet.GetKeyFromPool(pub_key, internal);
+    }
+    bool createPQReceiveAddress(const std::string& label, std::string& address, std::string& error) override
+    {
+        LOCK2(cs_main, m_wallet.cs_wallet);
+        address.clear();
+        if (!Params().GetConsensus().ArePQRulesActive(chainActive.Height() + 1)) {
+            error = "Post-quantum receiving addresses are not active on this network.";
+            return false;
+        }
+        if (m_wallet.IsLocked()) {
+            error = "Unlock the wallet before creating a PQ receiving address.";
+            return false;
+        }
+        uint256 id;
+        if (!m_wallet.GeneratePQKey(id) || !m_wallet.SetAddressBook(PQKeyHash(id), label, "receive")) {
+            error = "Unable to save the new PQ receiving address in this wallet.";
+            return false;
+        }
+        address = EncodeDestination(PQKeyHash(id));
+        return true;
     }
     bool getPubKey(const CKeyID& address, CPubKey& pub_key) override { return m_wallet.GetPubKey(address, pub_key); }
     bool getPrivKey(const CKeyID& address, CKey& key) override { return m_wallet.GetKey(address, key); }
@@ -237,6 +351,16 @@ public:
         return std::move(pending);
     }
     bool transactionCanBeAbandoned(const uint256& txid) override { return m_wallet.TransactionCanBeAbandoned(txid); }
+    std::unique_ptr<PendingWalletTx> createLegacyPQMigration(WalletPQMigration& migration,
+                                                           std::string& error) override
+    {
+        LOCK2(cs_main, m_wallet.cs_wallet);
+        auto pending = MakeUnique<PendingWalletTxImpl>(m_wallet);
+        if (!pending->PQMigrationReady(error) ||
+            !m_wallet.CreateLegacyPQMigration(pending->m_tx, pending->m_key, migration, error)) return {};
+        pending->m_pq_migration = true;
+        return std::move(pending);
+    }
     bool abandonTransaction(const uint256& txid) override
     {
         LOCK2(cs_main, m_wallet.cs_wallet);
@@ -294,6 +418,18 @@ public:
         }
         return result;
     }
+    std::vector<WalletTx> getLegacyPQMigrationTxs() override
+    {
+        LOCK2(::cs_main, m_wallet.cs_wallet);
+        std::vector<WalletTx> result;
+        for (const auto& entry : m_wallet.mapWallet) {
+            const auto comment = entry.second.mapValue.find("comment");
+            if (comment != entry.second.mapValue.end() && comment->second == "Legacy to PQ migration") {
+                result.emplace_back(MakeWalletTx(m_wallet, entry.second));
+            }
+        }
+        return result;
+    }
     bool tryGetTxStatus(const uint256& txid,
         interfaces::WalletTxStatus& tx_status,
         int& num_blocks,
@@ -337,10 +473,18 @@ public:
     }
     WalletBalances getBalances() override
     {
+        LOCK2(::cs_main, m_wallet.cs_wallet);
         WalletBalances result;
-        result.balance = m_wallet.GetBalance();
-        result.unconfirmed_balance = m_wallet.GetUnconfirmedBalance();
-        result.immature_balance = m_wallet.GetImmatureBalance();
+        const auto amounts = m_wallet.GetProtectionBalances();
+        result.balance = amounts.legacy.available + amounts.pq.available;
+        result.spendable_balance = m_wallet.GetAvailableBalance();
+        result.unconfirmed_balance = amounts.legacy.pending + amounts.pq.pending;
+        result.immature_balance = amounts.legacy.immature + amounts.pq.immature;
+        result.bonded_balance = amounts.legacy.bonded + amounts.pq.bonded;
+        result.unbonding_balance = amounts.legacy.unbonding + amounts.pq.unbonding;
+        result.legacy_balance = amounts.legacy.Total();
+        result.pq_balance = amounts.pq.Total();
+        result.pq_enabled = Params().GetConsensus().ArePQRulesActive(chainActive.Height() + 1);
         result.have_watch_only = m_wallet.HaveWatchOnly();
         if (result.have_watch_only) {
             result.watch_only_balance = m_wallet.GetBalance(ISMINE_WATCH_ONLY);

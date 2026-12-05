@@ -83,9 +83,6 @@
               <bold>true</bold>
              </font>
             </property>
-            <property name="styleSheet">
-             <string notr="true">font-weight:bold;</string>
-            </property>
             <property name="text">
              <string>Coin Control Features</string>
             </property>
@@ -103,9 +100,6 @@
           </property>
           <item>
            <widget class="QPushButton" name="pushButtonCoinControl">
-            <property name="styleSheet">
-             <string notr="true"/>
-            </property>
             <property name="text">
              <string>Inputs...</string>
             </property>
@@ -131,9 +125,6 @@
               <weight>75</weight>
               <bold>true</bold>
              </font>
-            </property>
-            <property name="styleSheet">
-             <string notr="true">color:red;font-weight:bold;</string>
             </property>
             <property name="text">
              <string>Insufficient funds!</string>
@@ -171,9 +162,6 @@
             <width>0</width>
             <height>0</height>
            </size>
-          </property>
-          <property name="styleSheet">
-           <string notr="true"/>
           </property>
           <layout class="QHBoxLayout" name="horizontalLayoutCoinControl5">
            <property name="leftMargin">
@@ -550,7 +538,7 @@
              </size>
             </property>
             <property name="text">
-             <string/>
+             <string />
             </property>
             <property name="margin">
              <number>3</number>
@@ -720,9 +708,6 @@
                   <bold>true</bold>
                  </font>
                 </property>
-                <property name="styleSheet">
-                 <string notr="true">font-weight:bold;</string>
-                </property>
                 <property name="text">
                  <string>Transaction Fee:</string>
                 </property>
@@ -731,7 +716,7 @@
               <item>
                <widget class="QLabel" name="labelFeeMinimized">
                 <property name="text">
-                 <string/>
+                 <string />
                 </property>
                </widget>
               </item>
@@ -765,10 +750,10 @@
              <string>Using the fallbackfee can result in sending a transaction that will take several hours or days (or never) to confirm. Consider choosing your fee manually or wait until you have validated the complete chain.</string>
             </property>
             <property name="font">
-            <font>
-                <weight>75</weight>
-                <bold>true</bold>
-            </font>
+             <font>
+              <weight>75</weight>
+              <bold>true</bold>
+             </font>
             </property>
             <property name="text">
              <string>Warning: Fee estimation is currently not possible.</string>
@@ -846,7 +831,7 @@
                <item>
                 <layout class="QHBoxLayout" name="horizontalLayoutFee13">
                  <item>
-                  <widget class="VERGEAmountField" name="customFee"/>
+                  <widget class="VERGEAmountField" name="customFee" />
                  </item>
                  <item>
                   <spacer name="horizontalSpacer_6">
@@ -871,7 +856,7 @@
                     <string>Paying only the minimum fee is just fine as long as there is less transaction volume than space in the blocks. But be aware that this can end up in a never confirming transaction once there is more demand for VERGE transactions than the network can process.</string>
                    </property>
                    <property name="text">
-                    <string/>
+                    <string />
                    </property>
                   </widget>
                  </item>
@@ -978,7 +963,7 @@
                  <item>
                   <widget class="QLabel" name="labelSmartFee">
                    <property name="text">
-                    <string/>
+                    <string />
                    </property>
                    <property name="margin">
                     <number>2</number>
@@ -988,7 +973,7 @@
                  <item>
                   <widget class="QLabel" name="labelFeeEstimation">
                    <property name="text">
-                    <string/>
+                    <string />
                    </property>
                   </widget>
                  </item>
@@ -1023,7 +1008,6 @@
                   <layout class="QVBoxLayout" name="verticalLayoutFee6">
                    <item>
                     <widget class="QLabel" name="labelSmartFee3">
-                    
                      <property name="margin">
                       <number>2</number>
                      </property>
@@ -1259,10 +1243,10 @@
   </customwidget>
  </customwidgets>
  <resources>
-  <include location="../verge.qrc"/>
+  <include location="../verge.qrc" />
  </resources>
- <connections/>
+ <connections />
  <buttongroups>
-  <buttongroup name="groupFee"/>
+  <buttongroup name="groupFee" />
  </buttongroups>
 </ui>

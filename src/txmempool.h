@@ -15,6 +15,7 @@
 #include <string>
 
 #include <amount.h>
+#include <arith_uint256.h>
 #include <coins.h>
 #include <crypto/siphash.h>
 #include <indirectmap.h>
@@ -39,6 +40,9 @@
 #include <boost/signals2/signal.hpp>
 
 class CBlockIndex;
+namespace pos {
+class State;
+}
 
 /** Fake height value used in Coin to signify they are only in the memory pool (since 0.8) */
 static const uint32_t MEMPOOL_HEIGHT = 0x7FFFFFFF;
@@ -342,7 +346,7 @@ struct TxMempoolInfo
     /** Time the transaction entered the mempool. */
     int64_t nTime;
 
-    /** Feerate of the transaction. */
+    /** Actual paid feerate of the transaction. */
     CFeeRate feeRate;
 
     /** The fee delta. */
@@ -448,6 +452,13 @@ public:
  * prevent these calculations from being too CPU intensive.
  *
  */
+struct MempoolStakeStats {
+    uint64_t transactions{0};
+    uint64_t outputs{0};
+    arith_uint256 amount;
+    int64_t oldest_time{0};
+};
+
 class CTxMemPool
 {
 private:
@@ -557,6 +568,7 @@ public:
     void removeForReorg(const CCoinsViewCache *pcoins, unsigned int nMemPoolHeight, int flags);
     void removeConflicts(const CTransaction &tx);
     void removeForBlock(const std::vector<CTransactionRef>& vtx, unsigned int nBlockHeight);
+    void removeForPoSLockouts(const pos::State& state, int nSpendHeight);
 
     void clear();
     void _clear() EXCLUSIVE_LOCKS_REQUIRED(cs); //lock free
@@ -564,6 +576,7 @@ public:
     void queryHashes(std::vector<uint256>& vtxid);
     bool isSpent(const COutPoint& outpoint) const;
     unsigned int GetTransactionsUpdated() const;
+    MempoolStakeStats GetStakeStats(bool unbond) const;
     void AddTransactionsUpdated(unsigned int n);
     /**
      * Check that none of this transactions inputs are in the mempool, and thus
@@ -701,6 +714,9 @@ private:
      *  removal.
      */
     void removeUnchecked(txiter entry, MemPoolRemovalReason reason = MemPoolRemovalReason::UNKNOWN) EXCLUSIVE_LOCKS_REQUIRED(cs);
+    MempoolStakeStats m_stake_stats[2] GUARDED_BY(cs);
+    std::map<int64_t, uint64_t> m_stake_times[2] GUARDED_BY(cs);
+    void UpdateStakeStats(const CTxMemPoolEntry& entry, bool add) EXCLUSIVE_LOCKS_REQUIRED(cs);
 };
 
 /** 

@@ -26,6 +26,7 @@ public:
 
     void setModel(MessageModel* model);
     bool validate();
+    QString validationError() const;
     SendMessagesRecipient getValue();
     bool isClear();
     void setValue(const SendMessagesRecipient& value);
@@ -46,11 +47,11 @@ private Q_SLOTS:
     void on_pasteButton_clicked();
     void on_addressBookButton_clicked();
     void on_sendTo_textChanged(const QString& address);
+    void on_sendTo_editingFinished();
     void updateMessageCountdown();
 
 private:
-    bool splitCombinedChatkey(const QString& text, QString& addressOut, QString& pubkeyOut) const;
-    bool applyCombinedChatkey(const QString& text);
+    bool resolveRecipient(QString& address, QString& pubkey, QString& error) const;
     bool updateLabel(const QString& address);
     bool resolveKnownPublicKey(const QString& address, bool updateField);
     void enforceMessageLimit();
@@ -59,6 +60,7 @@ private:
     MessageModel* model;
     QLabel* messageCountLabel;
     bool paidMessageEnabled;
+    QString recipientError;
 };
 
 #endif // VERGE_QT_SENDMESSAGESENTRY_H

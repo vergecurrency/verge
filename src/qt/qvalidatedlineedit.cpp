@@ -23,14 +23,8 @@ void QValidatedLineEdit::setValid(bool _valid)
         return;
     }
 
-    if(_valid)
-    {
-        setStyleSheet("");
-    }
-    else
-    {
-        setStyleSheet(STYLE_INVALID);
-    }
+    setProperty("valid", _valid);
+    WalletTheme::polish(this);
     this->valid = _valid;
 }
 

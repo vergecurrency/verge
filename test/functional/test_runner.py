@@ -80,6 +80,26 @@ BASE_SCRIPTS = [
     'mining_getblocktemplate_longpoll.py',
     'feature_maxuploadtarget.py',
     'feature_block.py',
+    'feature_pos_activation.py',
+    'feature_pos_block_limits.py',
+    'feature_pos_public_eligibility.py',
+    'feature_pos_post_quantum.py',
+    'feature_pos_transition.py',
+    'feature_pos_fork_tree.py',
+    'feature_pos_crash_recovery.py',
+    'feature_pos_storage.py',
+    'feature_pos_soak.py --large-wallet-bonds=1000',
+    'feature_pos_vote_heads.py',
+    'feature_pos_sync_readiness.py',
+    'feature_pos_worker.py',
+    'p2p_initial_header_sync.py',
+    'p2p_pos_header_time.py',
+    'p2p_pos_prefetch.py',
+    'p2p_pos_admission.py',
+    'wallet_pos_bond_batching.py',
+    'wallet_pos_unbond.py',
+    'wallet_pq_first.py',
+    'wallet_pq_backup.py',
     'rpc_fundrawtransaction.py',
     'p2p_compactblocks.py',
     'feature_segwit.py',
@@ -131,6 +151,8 @@ BASE_SCRIPTS = [
     'p2p_disconnect_ban.py',
     'rpc_decodescript.py',
     'rpc_blockchain.py',
+    'rpc_pos_info.py',
+    'rpc_pos_observability.py',
     'rpc_deprecated.py',
     'wallet_disable.py',
     'rpc_net.py',
@@ -190,12 +212,14 @@ BASE_SCRIPTS = [
     'feature_help.py',
     'feature_shutdown.py',
     'feature_smsg_walletless.py',
+    'feature_smsg_post_quantum.py',
     # Don't append tests at the end to avoid merge conflicts
     # Put them in a random line within the section that fits their approximate run-time
 ]
 
 EXTENDED_SCRIPTS = [
     'feature_memory_usage.py',
+    'feature_pos_soak.py',
     # These tests are not run by the travis build process.
     # Longest test should go first, to favor running tests in parallel
     'feature_pruning.py',

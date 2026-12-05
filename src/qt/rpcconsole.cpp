@@ -8,11 +8,13 @@
 #endif
 
 #include <qt/rpcconsole.h>
+#include <qt/wallettheme.h>
 #include <qt/forms/ui_debugwindow.h>
 
 #include <qt/bantablemodel.h>
 #include <qt/clientmodel.h>
 #include <qt/platformstyle.h>
+#include <qt/trafficgraphwidget.h>
 #include <qt/walletmodel.h>
 #include <chainparams.h>
 #include <interfaces/node.h>
@@ -496,7 +498,7 @@ RPCConsole::RPCConsole(interfaces::Node& node, const PlatformStyle *_platformSty
 
         m_minimizeButton = new QToolButton(m_titleBar);
         m_minimizeButton->setObjectName("CustomTitleButton");
-        m_minimizeButton->setIcon(style()->standardIcon(QStyle::SP_TitleBarMinButton));
+        m_minimizeButton->setIcon(WalletTheme::themedIcon(style()->standardIcon(QStyle::SP_TitleBarMinButton)));
         m_minimizeButton->setToolTip(tr("Minimize"));
         connect(m_minimizeButton, &QToolButton::clicked, this, &QWidget::showMinimized);
         titleLayout->addWidget(m_minimizeButton);
@@ -511,7 +513,7 @@ RPCConsole::RPCConsole(interfaces::Node& node, const PlatformStyle *_platformSty
 
         m_closeButton = new QToolButton(m_titleBar);
         m_closeButton->setObjectName("CustomTitleCloseButton");
-        m_closeButton->setIcon(style()->standardIcon(QStyle::SP_TitleBarCloseButton));
+        m_closeButton->setIcon(WalletTheme::themedIcon(style()->standardIcon(QStyle::SP_TitleBarCloseButton)));
         m_closeButton->setToolTip(tr("Close"));
         connect(m_closeButton, &QToolButton::clicked, this, &QWidget::close);
         titleLayout->addWidget(m_closeButton);
@@ -540,6 +542,17 @@ RPCConsole::RPCConsole(interfaces::Node& node, const PlatformStyle *_platformSty
     ui->clearButton->setIcon(platformStyle->SingleColorIcon(":/icons/remove"));
     ui->fontBiggerButton->setIcon(platformStyle->SingleColorIcon(":/icons/fontbigger"));
     ui->fontSmallerButton->setIcon(platformStyle->SingleColorIcon(":/icons/fontsmaller"));
+
+    auto styleTrafficLegend = [](QFrame* swatch, QLabel* label, QLabel* total, const char* series) {
+        swatch->setFrameShape(QFrame::NoFrame);
+        swatch->setFixedSize(18, 3);
+        label->setProperty("trafficSeries", series);
+        total->setProperty("trafficSeries", series);
+    };
+    ui->line->setObjectName("TrafficReceivedLegend");
+    ui->line_2->setObjectName("TrafficSentLegend");
+    styleTrafficLegend(ui->line, ui->label_16, ui->lblBytesIn, "received");
+    styleTrafficLegend(ui->line_2, ui->label_17, ui->lblBytesOut, "sent");
 
     // Install event filter for up and down arrow
     ui->lineEdit->installEventFilter(this);
@@ -683,7 +696,7 @@ void RPCConsole::updateMaximizeRestoreButton()
 {
 #ifndef Q_OS_MAC
     if (!m_maximizeButton) return;
-    m_maximizeButton->setIcon(style()->standardIcon(isMaximized() ? QStyle::SP_TitleBarNormalButton : QStyle::SP_TitleBarMaxButton));
+    m_maximizeButton->setIcon(WalletTheme::themedIcon(style()->standardIcon(isMaximized() ? QStyle::SP_TitleBarNormalButton : QStyle::SP_TitleBarMaxButton)));
     m_maximizeButton->setToolTip(isMaximized() ? tr("Restore") : tr("Maximize"));
 #endif
 }

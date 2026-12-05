@@ -1,0 +1,219 @@
+/* Shared layout; semantic colors are supplied by WalletTheme. */
+QWidget { color: @text@; selection-background-color: @selection@; selection-color: @text@; }
+QMainWindow, QDialog, QMessageBox, QWizard { background: @window@; }
+QMainWindow::separator { width: 1px; height: 1px; background: @divider@; }
+QWidget:disabled { color: @disabled@; }
+QLabel { background: transparent; }
+QLabel[muted="true"], QLabel#OverviewMutedLabel,
+QLabel#ReceiveIntroText, QLabel#StakingSummaryLabel { color: @muted@; }
+QLabel[heading="true"] { font-family: "Space Grotesk"; font-size: 20pt; font-weight: 600; }
+QLabel[sectionTitle="true"], QLabel#OverviewSectionTitle,
+QLabel#ReceiveSectionTitle { font-family: "Space Grotesk"; font-size: 13pt; font-weight: 600; }
+QLabel[monospace="true"] { font-family: "JetBrains Mono"; }
+QLabel[accent="true"] { color: @primary@; }
+QLabel[warning="true"] { color: @warning@; }
+QLabel[error="true"] { color: @negative@; }
+
+QPushButton, QToolButton {
+    background: @raised@; border: 1px solid @border@; border-radius: 6px;
+    padding: 8px 14px; min-height: 20px; font-weight: 500;
+}
+QPushButton:hover, QToolButton:hover { background: @hover@; border-color: @borderStrong@; }
+QPushButton:pressed, QToolButton:pressed { background: @pressed@; border-color: @primary@; }
+QPushButton:focus, QToolButton:focus { border-color: @primary@; }
+QPushButton:disabled, QToolButton:disabled { background: @disabledBg@; border-color: @divider@; color: @disabled@; }
+QPushButton[primary="true"], QPushButton:default,
+QPushButton#SendCoinsPrimaryButton, QPushButton#ReceivePrimaryButton,
+QPushButton#MessagePrimaryButton, QPushButton#SendMessagePrimaryButton {
+    background: @primary@; color: @primaryText@; border-color: @primary@; font-weight: 600;
+}
+QPushButton[primary="true"]:hover, QPushButton:default:hover,
+QPushButton#SendCoinsPrimaryButton:hover, QPushButton#ReceivePrimaryButton:hover,
+QPushButton#MessagePrimaryButton:hover, QPushButton#SendMessagePrimaryButton:hover {
+    background: @primaryHover@; border-color: @primaryHover@;
+}
+QPushButton[primary="true"]:disabled, QPushButton:default:disabled,
+QPushButton#SendCoinsPrimaryButton:disabled, QPushButton#ReceivePrimaryButton:disabled,
+QPushButton#MessagePrimaryButton:disabled, QPushButton#SendMessagePrimaryButton:disabled {
+    background: @primaryDisabled@; color: @primaryDisabledText@; border-color: @primaryDisabled@;
+}
+QPushButton[danger="true"], QPushButton#AddressBookDangerButton,
+QToolButton#SendEntryDeleteButton { color: @negative@; }
+QPushButton[danger="true"]:hover, QPushButton#AddressBookDangerButton:hover,
+QToolButton#SendEntryDeleteButton:hover { background: @dangerBg@; border-color: @negative@; }
+QToolButton { padding: 7px; }
+QPushButton:flat { background: transparent; border-color: transparent; }
+QPushButton:flat:hover { background: @hover@; }
+
+QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox, QComboBox {
+    background: @surface@; border: 1px solid @border@; border-radius: 6px;
+    padding: 8px 10px; min-height: 20px;
+}
+QLineEdit:hover, QTextEdit:hover, QPlainTextEdit:hover,
+QAbstractSpinBox:hover, QComboBox:hover { border-color: @borderStrong@; }
+QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus,
+QAbstractSpinBox:focus, QComboBox:focus { border: 1px solid @primary@; background: @focus@; }
+QLineEdit:disabled, QTextEdit:disabled, QPlainTextEdit:disabled,
+QAbstractSpinBox:disabled, QComboBox:disabled { background: @subtle@; border-color: @divider@; }
+QLineEdit[valid="false"], QPlainTextEdit[valid="false"], QAbstractSpinBox[valid="false"] { border-color: @negative@; background: @dangerBg@; }
+QLineEdit[monospace="true"], QValidatedLineEdit { font-family: "JetBrains Mono"; }
+QAbstractSpinBox QLineEdit { background: transparent; border: none; padding: 0; min-height: 0; }
+QComboBox { padding-right: 30px; }
+QComboBox::drop-down { width: 26px; border: none; }
+QComboBox::down-arrow { image: url(:/lucide/chevron-down@indicatorVariant@); width: 14px; height: 14px; }
+QComboBox QAbstractItemView { border: 1px solid @borderStrong@; padding: 4px; outline: none; }
+QComboBox QAbstractItemView::item { min-height: 30px; }
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button { width: 22px; border-left: 1px solid @border@; }
+QAbstractSpinBox::up-arrow { image: url(:/lucide/chevron-up@indicatorVariant@); width: 12px; height: 12px; }
+QAbstractSpinBox::down-arrow { image: url(:/lucide/chevron-down@indicatorVariant@); width: 12px; height: 12px; }
+
+QCheckBox, QRadioButton { spacing: 9px; min-height: 24px; background: transparent; }
+QCheckBox::indicator { width: 18px; height: 18px; border: 1px solid @borderStrong@; border-radius: 4px; background: @surface@; }
+QCheckBox::indicator:checked { background: @selection@; border-color: @primary@; image: url(:/lucide/check@indicatorVariant@); }
+QCheckBox::indicator:indeterminate { background: @selection@; border-color: @primary@; image: url(:/lucide/minus@indicatorVariant@); }
+QCheckBox::indicator:hover, QCheckBox::indicator:focus { border-color: @primary@; }
+QCheckBox::indicator:disabled { border-color: @border@; background-color: @disabledBg@; }
+QRadioButton::indicator { width: 18px; height: 18px; border: 1px solid @borderStrong@; border-radius: 10px; background: @surface@; }
+QRadioButton::indicator:checked { border: 5px solid @primary@; width: 10px; height: 10px; background: @pressed@; }
+QRadioButton::indicator:hover { border-color: @primary@; }
+
+QGroupBox { background: transparent; border: 1px solid @divider@; border-radius: 6px; margin-top: 18px; padding: 16px 12px 12px; }
+QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 5px; color: @text@; font-weight: 600; }
+QTabWidget::pane { border: 1px solid @divider@; background: @subtle@; top: -1px; }
+QTabBar::tab { padding: 11px 15px; background: transparent; color: @muted@; border-bottom: 2px solid transparent; }
+QTabBar::tab:selected { color: @primary@; border-bottom-color: @primary@; background: @selection@; }
+QTabBar::tab:hover:!selected { background: @raised@; color: @text@; }
+QTabBar::tab:disabled { color: @disabled@; }
+
+QTableView, QTreeView, QListView {
+    background: @subtle@; alternate-background-color: @surface@;
+    border: 1px solid @divider@; border-radius: 6px; gridline-color: @divider@;
+    outline: none; selection-background-color: @selection@; selection-color: @text@;
+}
+QTableView::item, QTreeView::item { padding: 8px; border-bottom: 1px solid @hover@; }
+QTableView::item:hover, QTreeView::item:hover { background: @selection@; }
+QTableView::item:selected, QTreeView::item:selected { background: @selection@; }
+QTableView::item:focus, QTreeView::item:focus { border: 1px solid @primary@; }
+QHeaderView { background: @disabledBg@; }
+QHeaderView::section { background: @disabledBg@; color: @muted@; padding: 10px 9px; border: none; border-bottom: 1px solid @border@; font-weight: 500; }
+QHeaderView::section:hover { color: @primary@; }
+QHeaderView::up-arrow { image: url(:/lucide/chevron-up@indicatorVariant@); width: 12px; height: 12px; }
+QHeaderView::down-arrow { image: url(:/lucide/chevron-down@indicatorVariant@); width: 12px; height: 12px; }
+QTableCornerButton::section { background: @disabledBg@; border: none; }
+QScrollBar:vertical { width: 10px; margin: 2px; background: transparent; }
+QScrollBar:horizontal { height: 10px; margin: 2px; background: transparent; }
+QScrollBar::handle { background: @borderStrong@; border-radius: 4px; min-height: 28px; min-width: 28px; }
+QScrollBar::handle:hover { background: @borderStrong@; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+QScrollArea { border: none; background: transparent; }
+QScrollArea > QWidget > QWidget { background: transparent; }
+QSplitter::handle { background: @divider@; width: 1px; height: 1px; }
+
+QMenuBar { background: @window@; padding: 4px 8px; border-bottom: 1px solid @divider@; }
+QMenuBar::item { background: transparent; padding: 6px 11px; color: @muted@; border-radius: 4px; }
+QMenuBar::item:selected, QMenuBar::item:pressed { background: @hover@; color: @text@; }
+QMenu { background: @disabledBg@; border: 1px solid @borderStrong@; padding: 6px; }
+QMenu::item { padding: 9px 30px 9px 12px; border-radius: 4px; }
+QMenu::item:selected { background: @selection@; color: @text@; }
+QMenu::item:disabled { color: @disabled@; }
+QMenu::separator { height: 1px; background: @border@; margin: 5px 6px; }
+QToolTip { color: @text@; background: @raised@; border: 1px solid @borderStrong@; padding: 7px 10px; }
+QStatusBar { background: @subtle@; border-top: 1px solid @divider@; }
+QStatusBar::item { border: none; }
+QStatusBar QLabel { font-size: 9pt; }
+QProgressBar { background: @raised@; border: none; border-radius: 3px; color: @text@; text-align: center; min-height: 6px; }
+QProgressBar::chunk { background: @primary@; border-radius: 3px; }
+QSlider::groove:horizontal { height: 4px; background: @border@; border-radius: 2px; }
+QSlider::handle:horizontal { background: @primary@; width: 14px; margin: -5px 0; border-radius: 7px; }
+QSlider::sub-page:horizontal { background: @primary@; }
+QDialogButtonBox { padding-top: 10px; }
+QWidget#CustomTitleBar { background: @surface@; border-bottom: 1px solid @border@; }
+QLabel#CustomTitleLabel { font-family: "Space Grotesk"; font-size: 11pt; font-weight: 600; }
+QToolButton#CustomTitleButton, QToolButton#CustomTitleCloseButton { min-height: 0; padding: 3px; border: none; background: transparent; }
+QToolButton#CustomTitleButton:hover { background: @hover@; }
+QToolButton#CustomTitleCloseButton:hover { background: @negative@; }
+
+/* Main shell. The sidebar is a navigation region, not a stack of cards. */
+QToolBar#ShellToolbar { background: @surface@; border: none; border-right: 1px solid @divider@; padding: 12px 10px; spacing: 5px; }
+QToolBar#ShellToolbar::separator { background: @divider@; width: 1px; height: 1px; margin: 12px 6px; }
+QToolBar#ShellToolbar QToolButton#ShellNavButton {
+    background: transparent; border: 1px solid transparent; border-left: 2px solid transparent;
+    border-radius: 5px; text-align: left; padding: 11px 12px; font-weight: 500;
+}
+QToolBar#ShellToolbar QToolButton#ShellNavButton:hover { background: @raised@; color: @text@; }
+QToolBar#ShellToolbar QToolButton#ShellNavButton:checked { background: @selection@; color: @primary@; border-left-color: @primary@; }
+QToolBar#ShellToolbar QToolButton#ShellNavButton:focus { border-color: @primary@; }
+QLabel#ShellBrand { font-family: "Space Grotesk"; font-size: 20pt; font-weight: 600; color: @text@; }
+QLabel#ShellBrandCaption { font-size: 8pt; color: @secondary@; }
+QLabel#ShellNetwork { color: @muted@; font-size: 9pt; padding: 0 4px; }
+QWidget#ShellWindowControls { background: transparent; }
+QToolButton#ShellWindowButton { border: none; border-radius: 3px; background: transparent; padding: 3px; }
+QToolButton#ShellWindowButton:hover { background: @hover@; }
+QToolButton#ShellCloseButton { border: none; background: transparent; padding: 3px; }
+QToolButton#ShellCloseButton:hover { background: @negative@; }
+QFrame#ShellStatusClusterCard, QFrame#ShellSyncStatusCard { background: transparent; border: none; }
+QLabel#ShellWalletSelectorLabel { color: @muted@; padding: 4px 0; }
+QComboBox#ShellWalletSelector { margin: 2px 0; }
+QWidget#ShellProxyStatusChip, QWidget#ShellNetworkStatusChip, QWidget#ShellChainStatusChip { background: transparent; }
+QLabel#ShellStatusText { color: @muted@; }
+
+/* Content uses full-width bands and section dividers. */
+QWidget#OverviewPage, QWidget#SendCoinsDialog, QWidget#ReceiveCoinsDialog,
+QWidget#TransactionsPage, QWidget#MessagePage, QWidget#GamesPage { background: @window@; }
+QFrame#OverviewBalanceCard, QFrame#OverviewTransactionsCard,
+QFrame#ReceiveRequestCard, QFrame#ReceiveHistoryCard,
+QFrame#SendCoinsCard, QFrame#MessageComposeCard, QFrame#MessageHistoryCard,
+QFrame#AddressBookCard, QFrame#SignVerifyCard { background: transparent; border: none; border-radius: 0; }
+QLabel#OverviewPrimaryBalance { font-family: "Space Grotesk"; font-size: 23pt; font-weight: 500; color: @text@; }
+QLabel#OverviewPrimaryBalance[secondaryTotal="true"] { font-size: 15pt; color: @muted@; }
+QLabel#OverviewSecondaryBalance[accent="true"] { color: @primary@; }
+QLabel#OverviewSecondaryBalance { font-family: "JetBrains Mono"; font-size: 10pt; color: @text@; }
+QLabel#OverviewBalanceCaption { color: @muted@; font-size: 10pt; }
+QFrame#OverviewDivider { background: @divider@; border: none; max-height: 1px; }
+QLabel#OverviewAlertBanner { background: @warningBg@; color: @warning@; border-left: 3px solid @warning@; padding: 10px 12px; }
+QListView#listTransactions { background: transparent; border: none; border-radius: 0; }
+QFrame#OverviewBalanceSummary { background: @surface@; border-left: 3px solid @primary@; border-radius: 0; }
+QLabel#OverviewTotalValue { font-family: "Space Grotesk"; font-size: 14pt; font-weight: 500; }
+QLabel#OverviewPQValue { color: @primary@; }
+QLabel#OverviewLegacyValue { color: @secondary@; }
+QPushButton#migrateLegacyButton { border-color: @secondaryBorder@; color: @secondary@; background: @secondaryBg@; }
+QPushButton#migrateLegacyButton:hover { background: @secondaryHover@; border-color: @secondary@; }
+QPushButton#migrateLegacyButton:disabled { background: @subtle@; border-color: @border@; color: @disabled@; }
+QTableView#transactionView { border: none; border-radius: 0; }
+QToolButton#SendEntryToolButton, QToolButton#SignVerifyIconButton { min-width: 20px; }
+QLabel#labelBalance { color: @primary@; }
+QWidget#SendCoinsEntry { background: @surface@; border: 1px solid @border@; border-radius: 6px; }
+QLabel#SendEntryTitle { font-family: "Space Grotesk"; font-size: 12pt; }
+QPushButton#DialogPrimaryButton, QPushButton#AddressBookPrimaryButton,
+QPushButton#SendPrimaryButton { background: @primary@; color: @primaryText@; border-color: @primary@; font-weight: 600; }
+QPushButton#DialogPrimaryButton:hover, QPushButton#AddressBookPrimaryButton:hover,
+QPushButton#SendPrimaryButton:hover { background: @primaryHover@; border-color: @primaryHover@; }
+QPushButton#DialogPrimaryButton:disabled, QPushButton#AddressBookPrimaryButton:disabled,
+QPushButton#SendPrimaryButton:disabled { background: @primaryDisabled@; color: @primaryDisabledText@; border-color: @primaryDisabled@; }
+QLabel#SendSectionTitle { font-family: "Space Grotesk"; font-weight: 600; font-size: 13pt; }
+QLabel#SendMutedLabel, QLabel#GamesIntroLabel, QLabel#GamesHelpLabel { color: @muted@; }
+QLabel#SendBalanceValue { font-family: "JetBrains Mono"; color: @primary@; }
+QFrame#SendCoinControlCard, QFrame#SendFeeCard, QFrame#SendFeeSelectionCard { background: transparent; border: none; border-radius: 0; }
+QFrame#SendCoinsEntryCard { background: transparent; border: none; }
+QLabel#SendWarningLabel { color: @warning@; }
+QFrame#SendMessagesEntry { background: @surface@; border: 1px solid @border@; border-radius: 6px; }
+QPushButton#GamesLauncherButton { background: @surface@; border: 1px solid @border@; border-radius: 6px; padding: 18px; }
+QPushButton#GamesLauncherButton:hover { border-color: @secondary@; background: @secondaryHover@; }
+QWidget#TransactionsFilterBar { background: @surface@; border-bottom: 1px solid @divider@; }
+QWidget#SyncOverlayBackdrop { background: rgba(8, 10, 13, 220); }
+QWidget#SyncOverlayPanel { background: @surface@; border: 1px solid @borderStrong@; border-radius: 6px; }
+QLineEdit#TransactionFilterSearch { padding-left: 10px; }
+QLabel#AddressBookIntroText, QLabel#SignVerifyIntroText { color: @muted@; }
+QFrame[frameShape="4"], QFrame[frameShape="5"] { color: @divider@; }
+
+/* Only detached dialogs receive a frame, never the embedded wallet pages. */
+QDialog[walletPopup="true"], QWidget#RPCConsole[walletPopup="true"] {
+    background: @popup@; border: 1px solid @popupBorder@;
+}
+QFrame#TrafficReceivedLegend { background: #ff4fd8; border: none; }
+QFrame#TrafficSentLegend { background: #b46cff; border: none; }
+QLabel[trafficSeries="received"] { color: #ff4fd8; }
+QLabel[trafficSeries="sent"] { color: #b46cff; }
+/* The console and graph remain dark instrument surfaces in every theme. */
+QTextEdit#messagesWidget { background: #101215; color: #d7dbe5; }

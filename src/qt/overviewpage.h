@@ -42,6 +42,9 @@ public Q_SLOTS:
     void setBalance(const interfaces::WalletBalances& balances);
 
 Q_SIGNALS:
+    void sendRequested();
+    void receiveRequested();
+    void historyRequested();
     void transactionClicked(const QModelIndex &index);
     void outOfSyncWarningClicked();
 
@@ -50,9 +53,13 @@ private:
     ClientModel *clientModel;
     WalletModel *walletModel;
     interfaces::WalletBalances m_balances;
+    bool m_migrating{false};
 
     TxViewDelegate *txdelegate;
     std::unique_ptr<TransactionFilterProxy> filter;
+
+protected:
+    void resizeEvent(QResizeEvent* event) override;
 
 private Q_SLOTS:
     void updateDisplayUnit();
@@ -60,6 +67,7 @@ private Q_SLOTS:
     void updateAlerts(const QString &warnings);
     void updateWatchOnlyLabels(bool showWatchOnly);
     void handleOutOfSyncWarningClicks();
+    void migrateLegacyBalance();
 };
 
 #endif // VERGE_QT_OVERVIEWPAGE_H

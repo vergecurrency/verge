@@ -12,6 +12,9 @@
 #include <timedata.h>
 #include <iostream>
 
+const uint32_t CTxIn::SEQUENCE_FINAL;
+const int32_t CTransaction::POS_REPLAY_PROTECTED_VERSION;
+
 std::string COutPoint::ToString() const
 {
     return strprintf("COutPoint(%s, %u)", hash.ToString().substr(0,10), n);

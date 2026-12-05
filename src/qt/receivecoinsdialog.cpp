@@ -7,6 +7,7 @@
 
 #include <qt/receivecoinsdialog.h>
 #include <qt/forms/ui_receivecoinsdialog.h>
+#include <qt/wallettheme.h>
 
 #include <qt/addressbookpage.h>
 #include <qt/addresstablemodel.h>
@@ -20,20 +21,23 @@
 
 #include <smsg/smessage.h>
 
+#include <algorithm>
+
 #include <QAction>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QCursor>
 #include <QDialogButtonBox>
 #include <QGridLayout>
-#include <QGraphicsDropShadowEffect>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
-#include <QPainter>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QScopedValueRollback>
+#include <QStandardItemModel>
 #include <QTextDocument>
 #include <QTextEdit>
 #include <QToolButton>
@@ -44,20 +48,8 @@
 #include <config/verge-config.h>
 #endif
 
-#ifdef USE_QRCODE
-#include <qrencode.h>
-#endif
-
 namespace {
-void ApplyCardShadow(QWidget* widget)
-{
-    if (!widget) return;
-    QGraphicsDropShadowEffect* effect = new QGraphicsDropShadowEffect(widget);
-    effect->setBlurRadius(28.0);
-    effect->setOffset(0, 10);
-    effect->setColor(QColor(88, 28, 140, 92));
-    widget->setGraphicsEffect(effect);
-}
+enum ReceiveAddressType { LEGACY_RECEIVE, STEALTH_RECEIVE, PQ_RECEIVE };
 
 bool ReceivingLabelExists(const AddressTableModel* model, const QString& label, const QString& exceptAddress = QString())
 {
@@ -116,52 +108,6 @@ QToolButton* CreateCopyButton(const PlatformStyle* platformStyle, const QString&
     return button;
 }
 
-QString BuildChatkeyQRCode(const QString& payload, const QString& caption, QPixmap& pixmap)
-{
-#ifdef USE_QRCODE
-    if (payload.length() > MAX_URI_LENGTH) {
-        return QObject::tr("QR payload is too long. Shorten the label and try again.");
-    }
-
-    QRcode* code = QRcode_encodeString(payload.toUtf8().constData(), 0, QR_ECLEVEL_L, QR_MODE_8, 1);
-    if (!code) {
-        return QObject::tr("Error encoding chatkey payload into QR code.");
-    }
-
-    QImage qrImage(code->width + 8, code->width + 8, QImage::Format_RGB32);
-    qrImage.fill(0xffffff);
-    unsigned char* p = code->data;
-    for (int y = 0; y < code->width; y++) {
-        for (int x = 0; x < code->width; x++) {
-            qrImage.setPixel(x + 4, y + 4, ((*p & 1) ? 0x0 : 0xffffff));
-            p++;
-        }
-    }
-    QRcode_free(code);
-
-    QImage qrAddrImage(QR_IMAGE_SIZE, QR_IMAGE_SIZE + 44, QImage::Format_RGB32);
-    qrAddrImage.fill(0xffffff);
-    QPainter painter(&qrAddrImage);
-    painter.drawImage(0, 0, qrImage.scaled(QR_IMAGE_SIZE, QR_IMAGE_SIZE));
-    QFont font = GUIUtil::fixedPitchFont();
-    QRect paddedRect = qrAddrImage.rect();
-    qreal fontSize = GUIUtil::calculateIdealFontSize(paddedRect.width() - 20, caption, font);
-    font.setPointSizeF(fontSize);
-    painter.setFont(font);
-    paddedRect.setHeight(QR_IMAGE_SIZE + 36);
-    painter.drawText(paddedRect, Qt::AlignBottom | Qt::AlignCenter, caption);
-    painter.end();
-
-    pixmap = QPixmap::fromImage(qrAddrImage);
-    return QString();
-#else
-    Q_UNUSED(payload);
-    Q_UNUSED(caption);
-    Q_UNUSED(pixmap);
-    return QObject::tr("QR code support is not available in this build.");
-#endif
-}
-
 void ShowChatkeyDialog(QWidget* parent, const PlatformStyle* platformStyle, const QString& address, const QString& chatkey, const QString& label)
 {
     const QString payload = FormatChatkeyURI(address, chatkey, label);
@@ -176,18 +122,17 @@ void ShowChatkeyDialog(QWidget* parent, const PlatformStyle* platformStyle, cons
 
     QRImageWidget* qrCode = new QRImageWidget(&dialog);
     qrCode->setObjectName("ReceiveRequestQRCode");
-    qrCode->setMinimumSize(300, 340);
+    qrCode->setMinimumSize(300, 360);
     qrCode->setAlignment(Qt::AlignCenter);
     qrCode->setWordWrap(true);
 
-    QPixmap qrPixmap;
-    const QString qrError = BuildChatkeyQRCode(payload, address, qrPixmap);
-    if (!qrError.isEmpty()) {
+    QString qrError;
+    const bool qrReady = qrCode->setChatkeyURI(payload, qrError);
+    if (!qrReady) {
         qrCode->setText(qrError);
-    } else {
-        qrCode->setPixmap(qrPixmap);
     }
     mainLayout->addWidget(qrCode);
+    mainLayout->addWidget(qrCode->createAnimationControls(&dialog));
 
     QTextEdit* details = new QTextEdit(&dialog);
     details->setObjectName("ReceiveRequestDetails");
@@ -198,6 +143,10 @@ void ShowChatkeyDialog(QWidget* parent, const PlatformStyle* platformStyle, cons
     html += QStringLiteral("<b>%1</b><br>").arg(QObject::tr("Chatkey information"));
     html += QStringLiteral("<b>%1</b>: %2<br>").arg(QObject::tr("Label"), GUIUtil::HtmlEscape(label));
     html += QStringLiteral("<b>%1</b>: %2<br>").arg(QObject::tr("Address"), GUIUtil::HtmlEscape(address));
+    smsg::PQMessagingPublicKey pqKey;
+    if (smsg::DecodePQChatKey(chatkey.toStdString(), pqKey)) {
+        html += QStringLiteral("<b>%1</b>: %2<br>").arg(QObject::tr("PQ fingerprint"), QString::fromStdString(pqKey.Fingerprint().GetHex()));
+    }
     html += QStringLiteral("<b>%1</b>: %2<br>").arg(QObject::tr("Chatkey"), GUIUtil::HtmlEscape(sharedChatkey));
     html += QStringLiteral("<b>%1</b>: <a href=\"%2\">%3</a>")
         .arg(QObject::tr("QR payload"), GUIUtil::HtmlEscape(payload), GUIUtil::HtmlEscape(payload));
@@ -227,9 +176,9 @@ void ShowChatkeyDialog(QWidget* parent, const PlatformStyle* platformStyle, cons
     });
     buttonLayout->addWidget(copyQrPayloadButton);
 
-    QPushButton* saveQrButton = new QPushButton(QObject::tr("Save Image..."), &dialog);
+    QPushButton* saveQrButton = new QPushButton(QObject::tr("Save GIF..."), &dialog);
     saveQrButton->setObjectName("ReceiveRequestActionButton");
-    saveQrButton->setEnabled(!qrPixmap.isNull());
+    saveQrButton->setEnabled(qrReady);
     QObject::connect(saveQrButton, SIGNAL(clicked()), qrCode, SLOT(saveImage()));
     buttonLayout->addWidget(saveQrButton);
 
@@ -255,6 +204,12 @@ ReceiveCoinsDialog::ReceiveCoinsDialog(const PlatformStyle *_platformStyle, QWid
     platformStyle(_platformStyle)
 {
     ui->setupUi(this);
+    ui->verticalLayout->setContentsMargins(28, 26, 28, 24);
+    ui->verticalLayout->setSpacing(20);
+    ui->verticalLayout->insertWidget(0, WalletTheme::pageTitle(tr("Receive"), this));
+    ui->verticalLayout_3->setContentsMargins(0, 0, 0, 12);
+    ui->gridLayout->setVerticalSpacing(12);
+    ui->label_5->setWordWrap(true);
     setObjectName("ReceiveCoinsDialog");
     ui->frame2->setObjectName("ReceiveRequestCard");
     ui->frame->setObjectName("ReceiveHistoryCard");
@@ -263,15 +218,16 @@ ReceiveCoinsDialog::ReceiveCoinsDialog(const PlatformStyle *_platformStyle, QWid
     ui->reqLabel->setObjectName("ReceiveTextField");
     ui->reqAmount->setObjectName("ReceiveAmountField");
     ui->reqMessage->setObjectName("ReceiveTextField");
-    ui->useStealth->setObjectName("ReceiveStealthToggle");
+    ui->addressType->addItem(tr("Post-quantum (PQ)"), PQ_RECEIVE);
+    ui->addressType->addItem(tr("Legacy"), LEGACY_RECEIVE);
+    ui->addressType->addItem(tr("Stealth"), STEALTH_RECEIVE);
+    ui->addressType->setCurrentIndex(ui->addressType->findData(LEGACY_RECEIVE));
     ui->receiveButton->setObjectName("ReceivePrimaryButton");
     ui->createChatkeyButton->setObjectName("ReceivePrimaryButton");
     ui->clearButton->setObjectName("ReceiveSecondaryButton");
     ui->showRequestButton->setObjectName("ReceiveSecondaryButton");
     ui->removeRequestButton->setObjectName("ReceiveSecondaryButton");
     ui->recentRequestsView->setObjectName("ReceiveHistoryTable");
-    ApplyCardShadow(ui->frame2);
-    ApplyCardShadow(ui->frame);
 
     if (!_platformStyle->getImagesOnButtons()) {
         ui->clearButton->setIcon(QIcon());
@@ -280,16 +236,16 @@ ReceiveCoinsDialog::ReceiveCoinsDialog(const PlatformStyle *_platformStyle, QWid
         ui->showRequestButton->setIcon(QIcon());
         ui->removeRequestButton->setIcon(QIcon());
     } else {
-        ui->clearButton->setIcon(_platformStyle->SingleColorIcon(":/icons/remove"));
-        ui->receiveButton->setIcon(_platformStyle->SingleColorIcon(":/icons/receiving_addresses"));
-        ui->createChatkeyButton->setIcon(_platformStyle->SingleColorIcon(":/icons/editcopy"));
-        ui->showRequestButton->setIcon(_platformStyle->SingleColorIcon(":/icons/edit"));
-        ui->removeRequestButton->setIcon(_platformStyle->SingleColorIcon(":/icons/remove"));
+        ui->clearButton->setIcon(WalletTheme::icon("x"));
+        ui->receiveButton->setIcon(WalletTheme::icon("plus", true));
+        ui->createChatkeyButton->setIcon(WalletTheme::icon("messages-square", true));
+        ui->showRequestButton->setIcon(WalletTheme::icon("external-link"));
+        ui->removeRequestButton->setIcon(WalletTheme::icon("trash"));
     }
 
     ui->allowMessaging->setText(tr("Add chatkey to this address"));
-    ui->receiveButton->setText(tr("Make New Receiving Address"));
-    ui->label_5->setText(tr("Use this form to make a new receiving address. All fields are <b>optional</b>."));
+    ui->receiveButton->setText(tr("Create receiving address"));
+    ui->label_5->setText(tr("New payment request"));
     ui->createChatkeyButton->hide();
 
     // context menu actions
@@ -322,18 +278,17 @@ ReceiveCoinsDialog::ReceiveCoinsDialog(const PlatformStyle *_platformStyle, QWid
     editLabelButton->setEnabled(false);
     ui->horizontalLayout_2->insertWidget(0, editLabelButton);
     connect(editLabelButton, SIGNAL(clicked()), this, SLOT(editSelectedLabel()));
-    connect(ui->useStealth, &QCheckBox::toggled, this, [this](bool checked) {
-        ui->allowMessaging->setEnabled(!checked);
-        if (checked) {
-            ui->allowMessaging->setChecked(false);
-        }
-    });
-    ui->allowMessaging->setEnabled(!ui->useStealth->isChecked());
+    connect(ui->addressType, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &ReceiveCoinsDialog::updateAddressType);
+    updatePQAvailability(interfaces::WalletBalances{});
+    WalletTheme::polish(this);
 }
 
 void ReceiveCoinsDialog::setModel(WalletModel *_model)
 {
+    if (model) disconnect(model, &WalletModel::balanceChanged, this, &ReceiveCoinsDialog::updatePQAvailability);
     this->model = _model;
+    m_pq_available = false;
 
     if(_model && _model->getOptionsModel())
     {
@@ -366,12 +321,38 @@ void ReceiveCoinsDialog::setModel(WalletModel *_model)
         // Last 2 columns are set by the columnResizingFixer, when the table geometry is ready.
         columnResizingFixer = new GUIUtil::TableViewLastColumnResizingFixer(tableView, AMOUNT_MINIMUM_COLUMN_WIDTH, DATE_COLUMN_WIDTH, this);
 
-        if (model->wallet().getDefaultAddressType() == OutputType::STEALTH) {
-            ui->useStealth->setCheckState(Qt::Checked);
-        } else {
-            ui->useStealth->setCheckState(Qt::Unchecked);
-        }
+        const int fallback = model->wallet().getDefaultAddressType() == OutputType::STEALTH
+            ? STEALTH_RECEIVE : LEGACY_RECEIVE;
+        ui->addressType->setCurrentIndex(ui->addressType->findData(fallback));
+        updatePQAvailability(model->wallet().getBalances());
+        connect(model, &WalletModel::balanceChanged, this, &ReceiveCoinsDialog::updatePQAvailability);
     }
+}
+
+void ReceiveCoinsDialog::updatePQAvailability(const interfaces::WalletBalances& balances)
+{
+    const int pq_index = ui->addressType->findData(PQ_RECEIVE);
+    auto* items = qobject_cast<QStandardItemModel*>(ui->addressType->model());
+    if (items && items->item(pq_index)) {
+        items->item(pq_index)->setEnabled(balances.pq_enabled);
+        items->item(pq_index)->setToolTip(balances.pq_enabled
+            ? tr("A new full wallet backup is required before sharing a PQ receiving address.")
+            : tr("Post-quantum receiving addresses are not active on this network."));
+    }
+    if (balances.pq_enabled && !m_pq_available) {
+        ui->addressType->setCurrentIndex(pq_index);
+    } else if (!balances.pq_enabled && ui->addressType->currentData().toInt() == PQ_RECEIVE) {
+        ui->addressType->setCurrentIndex(ui->addressType->findData(LEGACY_RECEIVE));
+    }
+    m_pq_available = balances.pq_enabled;
+    updateAddressType();
+}
+
+void ReceiveCoinsDialog::updateAddressType()
+{
+    const bool legacy = ui->addressType->currentData().toInt() == LEGACY_RECEIVE;
+    ui->allowMessaging->setEnabled(legacy);
+    if (!legacy) ui->allowMessaging->setChecked(false);
 }
 
 ReceiveCoinsDialog::~ReceiveCoinsDialog()
@@ -410,18 +391,40 @@ void ReceiveCoinsDialog::on_receiveButton_clicked()
 {
     if(!model || !model->getOptionsModel() || !model->getAddressTableModel() || !model->getRecentRequestsTableModel())
         return;
+    if (m_creating_request) return;
+    QScopedValueRollback<bool> creating(m_creating_request, true);
 
     QString address;
     QString label = ui->reqLabel->text();
-    /* Generate new receiving address */
-    OutputType address_type;
-    if (ui->useStealth->isChecked()) {
-        address_type = OutputType::STEALTH;
+    const int type = ui->addressType->currentData().toInt();
+    if (type == PQ_RECEIVE) {
+        QString error;
+        address = model->getAddressTableModel()->addPQRow(label, error);
+        if (address.isEmpty()) {
+            QMessageBox::warning(this, tr("PQ receiving address"), error);
+            return;
+        }
+        if (QMessageBox::question(this, tr("Back up new PQ receiving key"),
+            tr("This address uses a new PQ key that your old backup or HD seed cannot recover. Save a new full wallet backup before sharing it. Keep the backup secure."),
+            QMessageBox::Save | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Save) return;
+        const QString filename = GUIUtil::getSaveFileName(this, tr("Back up wallet for PQ receiving address"),
+            QStringLiteral("wallet-pq-backup.dat"), tr("Wallet Data (*.dat)"), nullptr);
+        if (filename.isEmpty()) return;
+        if (!model->wallet().backupWallet(filename.toLocal8Bit().constData())) {
+            QMessageBox::critical(this, tr("Backup failed"),
+                tr("The receiving key is saved in your wallet, but the backup failed. No payment request has been created. Choose a folder you can write to and try again."));
+            return;
+        }
     } else {
-        address_type = OutputType::LEGACY;
+        address = model->getAddressTableModel()->addRow(AddressTableModel::Receive, label, "",
+            type == STEALTH_RECEIVE ? OutputType::STEALTH : OutputType::LEGACY);
+        if (address.isEmpty()) {
+            QMessageBox::warning(this, tr("Receiving address"), tr("Could not create a receiving address. The wallet may be locked or key generation failed."));
+            return;
+        }
     }
-    address = model->getAddressTableModel()->addRow(AddressTableModel::Receive, label, "", address_type);
-    if (ui->allowMessaging->isChecked()) {
+    if (type == LEGACY_RECEIVE && ui->allowMessaging->isChecked()) {
+        if (!ReceiveRequestDialog::preparePQChatkey(this, model, address)) return;
         const int rv = smsgModule.AddLocalAddress(address.toStdString());
         if (rv != smsg::SMSG_NO_ERROR) {
             QMessageBox::warning(this, tr("Enable Messaging"),
@@ -485,6 +488,7 @@ void ReceiveCoinsDialog::on_createChatkeyButton_clicked()
         return;
     }
 
+    if (!ReceiveRequestDialog::preparePQChatkey(this, model, address)) return;
     int rv = smsgModule.AddLocalAddress(address.toStdString());
     if (rv != smsg::SMSG_NO_ERROR) {
         QMessageBox::warning(this,

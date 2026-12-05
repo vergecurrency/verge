@@ -7,11 +7,13 @@
 #define VERGE_QT_RECEIVEREQUESTDIALOG_H
 
 #include <qt/walletmodel.h>
+#include <qt/chatkeyqr.h>
 
 #include <QDialog>
 #include <QImage>
 #include <QLabel>
 #include <QPainter>
+#include <QPointer>
 
 namespace Ui {
     class ReceiveRequestDialog;
@@ -19,6 +21,8 @@ namespace Ui {
 
 QT_BEGIN_NAMESPACE
 class QMenu;
+class QTimer;
+class QToolButton;
 QT_END_NAMESPACE
 
 /* Label widget for QR code. This image can be dragged, dropped, copied and saved
@@ -31,6 +35,10 @@ class QRImageWidget : public QLabel
 public:
     explicit QRImageWidget(QWidget *parent = 0);
     QImage exportImage();
+    bool setChatkeyURI(const QString& uri, QString& error);
+    void clearAnimation();
+    bool isAnimated() const { return animation.frameCount() != 0; }
+    QWidget* createAnimationControls(QWidget* parent);
 
 public Q_SLOTS:
     void saveImage();
@@ -39,9 +47,24 @@ public Q_SLOTS:
 protected:
     virtual void mousePressEvent(QMouseEvent *event);
     virtual void contextMenuEvent(QContextMenuEvent *event);
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
 
 private:
     QMenu *contextMenu;
+    QAction* saveAction;
+    QAction* copyAction;
+    QTimer* animationTimer;
+    ChatkeyQR animation;
+    QString animationURI;
+    int frameIndex{0};
+    bool paused{false};
+    QPointer<QWidget> animationControls;
+    QPointer<QLabel> frameCounter;
+    QPointer<QToolButton> pauseButton;
+    void renderFrame();
+    void updateAnimationState();
 };
 
 class ReceiveRequestDialog : public QDialog
@@ -60,6 +83,7 @@ public:
     void setModel(WalletModel *model);
     void setInfo(const SendCoinsRecipient &info);
     void setInfo(const SendCoinsRecipient &info, RequestMode mode);
+    static bool preparePQChatkey(QWidget* parent, WalletModel* model, const QString& address);
 
 private Q_SLOTS:
     void on_btnCopyURI_clicked();

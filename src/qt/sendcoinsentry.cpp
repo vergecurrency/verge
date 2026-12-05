@@ -11,22 +11,12 @@
 #include <qt/guiutil.h>
 #include <qt/optionsmodel.h>
 #include <qt/platformstyle.h>
+#include <qt/wallettheme.h>
 
 #include <QApplication>
 #include <QClipboard>
-#include <QGraphicsDropShadowEffect>
+#include <QHBoxLayout>
 
-namespace {
-void ApplyCardShadow(QWidget* widget)
-{
-    if (!widget) return;
-    QGraphicsDropShadowEffect* effect = new QGraphicsDropShadowEffect(widget);
-    effect->setBlurRadius(24.0);
-    effect->setOffset(0, 8);
-    effect->setColor(QColor(88, 28, 140, 82));
-    widget->setGraphicsEffect(effect);
-}
-}
 
 SendCoinsEntry::SendCoinsEntry(const PlatformStyle *_platformStyle, QWidget *parent) :
     QStackedWidget(parent),
@@ -35,6 +25,23 @@ SendCoinsEntry::SendCoinsEntry(const PlatformStyle *_platformStyle, QWidget *par
     platformStyle(_platformStyle)
 {
     ui->setupUi(this);
+    ui->gridLayout->setContentsMargins(18, 18, 18, 18);
+    ui->gridLayout->setVerticalSpacing(14);
+    ui->gridLayout->removeWidget(ui->messageLabel);
+    ui->gridLayout->removeWidget(ui->messageTextLabel);
+    ui->gridLayout->addWidget(ui->messageLabel, 4, 0);
+    ui->gridLayout->addWidget(ui->messageTextLabel, 4, 1);
+    ui->line->hide();
+    ui->horizontalLayoutAmount->removeWidget(ui->checkboxSubtractFeeFromAmount);
+    ui->horizontalLayoutAmount->removeWidget(ui->useAvailableBalanceButton);
+    QHBoxLayout* amountOptions = new QHBoxLayout();
+    amountOptions->setSpacing(12);
+    amountOptions->addWidget(ui->checkboxSubtractFeeFromAmount);
+    amountOptions->addStretch();
+    amountOptions->addWidget(ui->useAvailableBalanceButton);
+    ui->gridLayout->addLayout(amountOptions, 3, 1);
+    ui->useAvailableBalanceButton->setText(tr("Use available"));
+    ui->payToLayout->setSpacing(6);
     setObjectName("SendCoinsEntry");
     ui->SendCoins->setObjectName("SendCoinsEntryCard");
     ui->payTo->setObjectName("SendEntryField");
@@ -48,13 +55,12 @@ SendCoinsEntry::SendCoinsEntry(const PlatformStyle *_platformStyle, QWidget *par
     ui->deleteButton_is->setObjectName("SendEntryDeleteButton");
     ui->deleteButton_s->setObjectName("SendEntryDeleteButton");
     ui->messageTextLabel->setObjectName("SendEntryMessage");
-    ApplyCardShadow(ui->SendCoins);
 
-    ui->addressBookButton->setIcon(platformStyle->SingleColorIcon(":/icons/address-book"));
-    ui->pasteButton->setIcon(platformStyle->SingleColorIcon(":/icons/editpaste"));
-    ui->deleteButton->setIcon(platformStyle->SingleColorIcon(":/icons/remove"));
-    ui->deleteButton_is->setIcon(platformStyle->SingleColorIcon(":/icons/remove"));
-    ui->deleteButton_s->setIcon(platformStyle->SingleColorIcon(":/icons/remove"));
+    ui->addressBookButton->setIcon(WalletTheme::icon("wallet"));
+    ui->pasteButton->setIcon(WalletTheme::icon("clipboard-paste"));
+    ui->deleteButton->setIcon(WalletTheme::icon("x"));
+    ui->deleteButton_is->setIcon(WalletTheme::icon("x"));
+    ui->deleteButton_s->setIcon(WalletTheme::icon("x"));
 
     setCurrentWidget(ui->SendCoins);
 
@@ -62,7 +68,7 @@ SendCoinsEntry::SendCoinsEntry(const PlatformStyle *_platformStyle, QWidget *par
         ui->payToLayout->setSpacing(4);
     ui->horizontalLayoutAmount->setSpacing(10);
 #if QT_VERSION >= 0x040700
-    ui->addAsLabel->setPlaceholderText(tr("Enter a label for this address to add it to your address book"));
+    ui->addAsLabel->setPlaceholderText(tr("Optional label"));
 #endif
 
     // normal verge address field
@@ -77,6 +83,7 @@ SendCoinsEntry::SendCoinsEntry(const PlatformStyle *_platformStyle, QWidget *par
     connect(ui->deleteButton_is, SIGNAL(clicked()), this, SLOT(deleteClicked()));
     connect(ui->deleteButton_s, SIGNAL(clicked()), this, SLOT(deleteClicked()));
     connect(ui->useAvailableBalanceButton, SIGNAL(clicked()), this, SLOT(useAvailableBalanceClicked()));
+    WalletTheme::polish(this);
 }
 
 SendCoinsEntry::~SendCoinsEntry()

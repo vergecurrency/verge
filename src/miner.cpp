@@ -5,6 +5,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <miner.h>
+#include <pos/pqcrypto.h>
 
 #include <amount.h>
 #include <chain.h>
@@ -19,8 +20,12 @@
 #include <policy/feerate.h>
 #include <policy/policy.h>
 #include <pow.h>
+#include <pos/block.h>
+#include <pos/crypto.h>
 #include <primitives/transaction.h>
+#include <random.h>
 #include <script/standard.h>
+#include <support/cleanse.h>
 #include <timedata.h>
 #include <util/system.h>
 #include <util/moneystr.h>
@@ -57,22 +62,30 @@ int64_t UpdateTime(CBlockHeader* pblock, const Consensus::Params& consensusParam
 
 BlockAssembler::Options::Options() {
     blockMinFeeRate = CFeeRate(DEFAULT_BLOCK_MIN_TX_FEE);
-    nBlockMaxWeight = DEFAULT_BLOCK_MAX_WEIGHT;
+    nBlockMaxWeight = 0;
 }
 
 BlockAssembler::BlockAssembler(const CChainParams& params, const Options& options) : chainparams(params)
 {
     blockMinFeeRate = options.blockMinFeeRate;
-    // Limit weight to between 4K and MAX_BLOCK_WEIGHT-4K for sanity:
-    nBlockMaxWeight = std::max<size_t>(4000, std::min<size_t>(MAX_BLOCK_WEIGHT - 4000, options.nBlockMaxWeight));
+    nBlockConfiguredMaxWeight = options.nBlockMaxWeight;
+    SetBlockLimits(false);
+}
+
+void BlockAssembler::SetBlockLimits(bool proof_of_stake)
+{
+    const size_t maximum = GetMaxBlockWeight(proof_of_stake) - 4000;
+    nBlockMaxWeight = std::max<size_t>(4000, std::min(maximum,
+        nBlockConfiguredMaxWeight == 0 ? maximum : nBlockConfiguredMaxWeight));
+    nBlockMaxSigOpsCost = GetMaxBlockSigOpsCost(proof_of_stake);
 }
 
 static BlockAssembler::Options DefaultOptions()
 {
     // Block resource limits
-    // If -blockmaxweight is not given, limit to DEFAULT_BLOCK_MAX_WEIGHT
+    // Without an override, follow the candidate's PoW/PoS consensus limit.
     BlockAssembler::Options options;
-    options.nBlockMaxWeight = gArgs.GetArg("-blockmaxweight", DEFAULT_BLOCK_MAX_WEIGHT);
+    options.nBlockMaxWeight = gArgs.GetArg("-blockmaxweight", 0);
     if (gArgs.IsArgSet("-blockmintxfee")) {
         CAmount n = 0;
         ParseMoney(gArgs.GetArg("-blockmintxfee", ""), n);
@@ -120,6 +133,7 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     CBlockIndex* pindexPrev = chainActive.Tip();
     assert(pindexPrev != nullptr);
     nHeight = pindexPrev->nHeight + 1;
+    SetBlockLimits(false);
     
     // bitcoins version of computing the version based on the deployment status (not yet needed for us)
     // pblock->nVersion = ComputeBlockVersion(pindexPrev, chainparams.GetConsensus());
@@ -219,6 +233,138 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     return std::move(pblocktemplate);
 }
 
+std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewPoSBlock(
+    const pos::StakeProof& proof, const pos::BondRecord& bond,
+    const unsigned char signing_secret[32], uint32_t block_time,
+    const uint256& expected_parent,
+    const std::function<bool(const pos::BlockAuthorization&)>& signing_guard,
+    const std::vector<pos::CheckpointVote>& votes,
+    const std::vector<pos::BlockEquivocationEvidence>& block_evidence,
+    const std::vector<pos::VoteEquivocationEvidence>& vote_evidence,
+    const pos::experimental::MLDSA44Key* pq_key)
+{
+    resetBlock();
+    pblocktemplate.reset(new CBlockTemplate());
+    pblock = &pblocktemplate->block;
+    pblock->vtx.emplace_back();
+    pblocktemplate->vTxFees.push_back(-1);
+    pblocktemplate->vTxSigOpsCost.push_back(-1);
+
+    LOCK2(cs_main, mempool.cs);
+    CBlockIndex* pindexPrev = chainActive.Tip();
+    // Proofs and votes were selected before acquiring the assembly lock.
+    if (pindexPrev == nullptr ||
+        pindexPrev->GetBlockHash() != expected_parent ||
+        block_time <= pindexPrev->nTime) {
+        return nullptr;
+    }
+    nHeight = pindexPrev->nHeight + 1;
+    const Consensus::Params& consensus = chainparams.GetConsensus();
+    if (!consensus.IsPoSActive(nHeight)) return nullptr;
+    SetBlockLimits(true);
+
+    pblock->nVersion = BLOCK_VERSION_DEFAULT | pos::BLOCK_VERSION_POS;
+    pblock->hashPrevBlock = pindexPrev->GetBlockHash();
+    pblock->nTime = block_time;
+    pblock->nBits = 0;
+    pblock->nNonce = 0;
+    nLockTimeCutoff = (STANDARD_LOCKTIME_VERIFY_FLAGS &
+                       LOCKTIME_MEDIAN_TIME_PAST)
+        ? pindexPrev->GetMedianTimePast() : pblock->GetBlockTime();
+
+    pblock->posExtension.stake_proof = proof;
+    pblock->posExtension.votes = votes;
+    pblock->posExtension.block_evidence = block_evidence;
+    pblock->posExtension.vote_evidence = vote_evidence;
+    {
+        auto& authorization = pblock->posExtension.authorization;
+        if (bond.data.version != pos::HYBRID_POS_OBJECT_VERSION ||
+            proof.version != pos::PUBLIC_STAKE_PROOF_VERSION || pq_key == nullptr ||
+            !pq_key->GetPublicKey(authorization.pq_public_key) ||
+            pos::experimental::GetMLDSA44KeyId(authorization.pq_public_key) != bond.data.pq_signing_key_id) return nullptr;
+        pblock->posExtension.version = 2;
+        authorization.version = 2;
+        authorization.pq_signature.resize(pos::MLDSA44_SIGNATURE_SIZE);
+    }
+
+    CMutableTransaction reward;
+    reward.nVersion = CTransaction::POS_REPLAY_PROTECTED_VERSION;
+    reward.nTime = block_time;
+    reward.vin.resize(1);
+    reward.vin[0].prevout.SetNull();
+    reward.vin[0].scriptSig = CScript() << nHeight << OP_0;
+    reward.vout.emplace_back(
+        nFees, GetScriptForDestination(PQKeyHash(bond.data.pq_reward_key_id)));
+    reward.vout.emplace_back(
+        0, pos::GetBlockCommitmentScript(
+               pos::GetBlockCommitment(pblock->posExtension)));
+
+    pblock->vtx[0] = MakeTransactionRef(reward);
+    // Include consensus attachments before selecting packages. Reserve the
+    // largest possible transaction-count CompactSize growth as well.
+    nBlockWeight = GetBlockWeight(*pblock) + WITNESS_SCALE_FACTOR *
+        (GetSizeOfCompactSize(MAX_POS_BLOCK_WEIGHT) - GetSizeOfCompactSize(1));
+    nBlockSigOpsCost = GetLegacySigOpCount(*pblock->vtx[0]) *
+        WITNESS_SCALE_FACTOR;
+    if (nBlockWeight >= nBlockMaxWeight) return nullptr;
+
+    int packages_selected = 0;
+    int descendants_updated = 0;
+    addPackageTxs(packages_selected, descendants_updated);
+    nLastBlockTx = nBlockTx;
+    nLastBlockWeight = nBlockWeight;
+    reward.vout[0].nValue = nFees;
+    pblock->vtx[0] = MakeTransactionRef(std::move(reward));
+    pblocktemplate->vTxFees[0] = -nFees;
+    pblocktemplate->vTxSigOpsCost[0] =
+        GetLegacySigOpCount(*pblock->vtx[0]);
+    pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
+
+    pos::BlockAuthorization& authorization =
+        pblock->posExtension.authorization;
+    authorization.network_id = consensus.nPoSNetworkId;
+    authorization.parent_block_root = pblock->hashPrevBlock;
+    authorization.candidate_header_hash =
+        pos::GetPoSHeaderSigningHash(*pblock);
+    authorization.slot = proof.slot;
+    authorization.bond_outpoint = proof.bond_outpoint;
+    authorization.stake_proof_hash =
+        pos::GetTaggedHash(pos::HashDomain::STAKE_PROOF, proof);
+    authorization.fee_reward_transaction_hash = pblock->vtx[0]->GetHash();
+    authorization.parent_randomness = proof.epoch_seed;
+    if (!signing_guard || !signing_guard(authorization)) return nullptr;
+    unsigned char auxiliary[32];
+    GetRandBytes(auxiliary, sizeof(auxiliary));
+    unsigned char signing_public_key[pos::SCHNORR_PUBLIC_KEY_SIZE];
+    pos::experimental::HybridPublicKey key;
+    pos::experimental::HybridSignature signature;
+    const bool signed_block = pos::experimental::SignHybrid(signing_secret, auxiliary, *pq_key,
+        consensus.nPoSNetworkId, pos::experimental::HybridPurpose::BLOCK,
+        pos::GetBlockSigningHash(authorization), key, signature);
+    std::copy(key.schnorr.begin(), key.schnorr.end(), signing_public_key);
+    std::copy(signature.schnorr.begin(), signature.schnorr.end(), authorization.signature);
+    authorization.pq_public_key = std::move(key.mldsa);
+    authorization.pq_signature = std::move(signature.mldsa);
+    memory_cleanse(auxiliary, sizeof(auxiliary));
+    if (!signed_block ||
+        !std::equal(signing_public_key,
+                    signing_public_key + pos::SCHNORR_PUBLIC_KEY_SIZE,
+                    proof.signing_public_key)) {
+        return nullptr;
+    }
+    pblock->hashPoSData = pos::ComputePoSDataHash(pblock->posExtension);
+    pblock->hash.SetNull();
+
+    CValidationState state;
+    if (!TestBlockValidity(state, chainparams, *pblock, pindexPrev,
+                           false, false, false)) {
+        throw std::runtime_error(strprintf(
+            "%s: TestBlockValidity failed: %s", __func__,
+            FormatStateMessage(state)));
+    }
+    return std::move(pblocktemplate);
+}
+
 void BlockAssembler::onlyUnconfirmed(CTxMemPool::setEntries& testSet)
 {
     for (CTxMemPool::setEntries::iterator iit = testSet.begin(); iit != testSet.end(); ) {
@@ -237,7 +383,7 @@ bool BlockAssembler::TestPackage(uint64_t packageSize, int64_t packageSigOpsCost
     // TODO: switch to weight-based accounting for packages instead of vsize-based accounting.
     if (nBlockWeight + WITNESS_SCALE_FACTOR * packageSize >= nBlockMaxWeight)
         return false;
-    if (nBlockSigOpsCost + packageSigOpsCost >= MAX_BLOCK_SIGOPS_COST)
+    if (nBlockSigOpsCost + packageSigOpsCost >= nBlockMaxSigOpsCost)
         return false;
 
     return true;
@@ -255,7 +401,10 @@ bool BlockAssembler::TestPackageTransactions(const CTxMemPool::setEntries& packa
             return false;
         if (!fIncludeWitness && it->GetTx().HasWitness())
             return false;
-        if(it->GetTx().nTime > GetAdjustedTime())
+        // PoS block times are fixed to canonical slots and can be behind the
+        // current adjusted time. Leave newer transactions in the mempool for
+        // a later slot instead of constructing an invalid block template.
+        if (it->GetTx().nTime > pblock->GetBlockTime())
             return false;
     }
     return true;

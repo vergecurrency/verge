@@ -12,28 +12,166 @@
 
 #include <qt/vergeunits.h>
 #include <qt/guiutil.h>
+#include <qt/numerictablewidgetitem.h>
 #include <qt/optionsmodel.h>
+#include <qt/walletmodel.h>
+#include <qt/wallettheme.h>
 
 #include <interfaces/node.h>
 #include <validation.h> // for DEFAULT_SCRIPTCHECK_THREADS and MAX_SCRIPTCHECK_THREADS
 #include <netbase.h>
 #include <txdb.h> // for -dbcache defaults
 
+#include <QCloseEvent>
+#include <QComboBox>
 #include <QDataWidgetMapper>
 #include <QDir>
+#include <QHeaderView>
+#include <QHBoxLayout>
 #include <QIntValidator>
+#include <QItemSelectionModel>
+#include <QLabel>
 #include <QLocale>
 #include <QMessageBox>
+#include <QPushButton>
+#include <QSignalBlocker>
+#include <QScrollArea>
+#include <QStyle>
+#include <QTableWidget>
 #include <QTimer>
+
+#include <algorithm>
+#include <limits>
 
 OptionsDialog::OptionsDialog(QWidget *parent, bool enableWallet) :
     QDialog(parent),
     ui(new Ui::OptionsDialog),
     model(0),
-    mapper(0)
+    walletModel(0),
+    initialStakingEnabled(false),
+    initialStakingReserve(0),
+    mapper(0),
+    stakingSummaryLabel(new QLabel(this)),
+    bondTable(new QTableWidget(this)),
+    refreshBondsButton(new QPushButton(this)),
+    unbondSelectedButton(new QPushButton(this)),
+    unbondAllButton(new QPushButton(this)),
+    stakingRefreshTimer(new QTimer(this)),
+    initialTheme(WalletTheme::currentId()),
+    themeSelector(new QComboBox(this))
 {
     ui->setupUi(this);
+    setWindowTitle(tr("Settings"));
+    ui->verticalLayout->setStretch(0, 1);
+    ui->tabWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     GUIUtil::EnableThemedDialogChrome(this);
+    themeSelector->setObjectName(QStringLiteral("ThemeSelector"));
+    themeSelector->setMinimumWidth(190);
+    for (const QString& id : WalletTheme::themeIds()) {
+        themeSelector->addItem(WalletTheme::themeLabel(id), id);
+    }
+    themeSelector->setCurrentIndex(themeSelector->findData(initialTheme));
+    QLabel* themeLabel = new QLabel(tr("&Theme:"), ui->tabDisplay);
+    themeLabel->setBuddy(themeSelector);
+    QHBoxLayout* themeRow = new QHBoxLayout();
+    themeRow->addWidget(themeLabel);
+    themeRow->addWidget(themeSelector, 1);
+    ui->verticalLayout_Display->insertLayout(0, themeRow);
+    connect(themeSelector, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+        WalletTheme::setTheme(themeSelector->itemData(index).toString());
+    });
+    connect(this, &QDialog::finished, this, [this](int result) {
+        WalletTheme::setTheme(result == QDialog::Accepted
+            ? themeSelector->currentData().toString() : initialTheme, result == QDialog::Accepted);
+    });
+    if (enableWallet) {
+        setMinimumSize(820, 640);
+        ui->verticalLayout_Wallet->setContentsMargins(14, 14, 14, 14);
+        ui->verticalLayout_Wallet->setSpacing(16);
+        ui->stakingLayout->setContentsMargins(14, 20, 14, 14);
+        ui->stakingLayout->setSpacing(12);
+        ui->stakingReserveLayout->setSpacing(12);
+        ui->verticalLayout_2->setContentsMargins(14, 20, 14, 14);
+        ui->verticalLayout_2->setSpacing(10);
+    }
+    ui->stakingGroup->setEnabled(false);
+    connect(ui->enableStaking, SIGNAL(toggled(bool)),
+            ui->stakingReserveBalance, SLOT(setEnabled(bool)));
+
+    stakingSummaryLabel->setObjectName(QStringLiteral("StakingSummaryLabel"));
+    stakingSummaryLabel->setWordWrap(true);
+    bondTable->setObjectName(QStringLiteral("StakingBondTable"));
+    bondTable->setColumnCount(5);
+    bondTable->setHorizontalHeaderLabels(
+        QStringList() << tr("Amount") << tr("Confirmations")
+                      << tr("Status") << tr("Blocks to unlock") << tr("Outpoint"));
+    bondTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    bondTable->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    bondTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    bondTable->setAlternatingRowColors(true);
+    bondTable->setMinimumHeight(180);
+    bondTable->verticalHeader()->setVisible(false);
+    bondTable->verticalHeader()->setDefaultSectionSize(42);
+    bondTable->setShowGrid(false);
+    bondTable->horizontalHeader()->setStretchLastSection(true);
+    bondTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    bondTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    bondTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    bondTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    bondTable->setSortingEnabled(true);
+    bondTable->sortByColumn(0, Qt::DescendingOrder);
+
+    refreshBondsButton->setObjectName(QStringLiteral("DialogSecondaryButton"));
+    refreshBondsButton->setText(tr("Refresh"));
+    refreshBondsButton->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
+    refreshBondsButton->setToolTip(tr("Refresh bond status from the active chain."));
+    unbondSelectedButton->setObjectName(QStringLiteral("AddressBookDangerButton"));
+    unbondSelectedButton->setText(tr("Unbond selected"));
+    unbondSelectedButton->setToolTip(
+        tr("Begin unbonding each selected complete bond."));
+    unbondAllButton->setObjectName(QStringLiteral("AddressBookDangerButton"));
+    unbondAllButton->setText(tr("Unbond all"));
+    unbondSelectedButton->setIcon(WalletTheme::icon("arrow-up-right"));
+    unbondAllButton->setIcon(WalletTheme::icon("arrow-up-right"));
+    unbondAllButton->setToolTip(
+        tr("Disable automatic staking and begin unbonding every bond."));
+
+    QHBoxLayout *bondActions = new QHBoxLayout();
+    bondActions->addWidget(refreshBondsButton);
+    bondActions->addStretch();
+    bondActions->addWidget(unbondSelectedButton);
+    bondActions->addWidget(unbondAllButton);
+    ui->stakingLayout->addWidget(stakingSummaryLabel);
+    ui->stakingLayout->addWidget(bondTable);
+    ui->stakingLayout->addLayout(bondActions);
+    ui->stakingLayout->setSizeConstraint(QLayout::SetMinimumSize);
+    if (enableWallet) {
+        QWidget* contents = new QWidget();
+        contents->setLayout(ui->tabWallet->layout());
+        contents->layout()->setSizeConstraint(QLayout::SetMinimumSize);
+        QScrollArea* scroll = new QScrollArea(ui->tabWallet);
+        scroll->setObjectName("WalletSettingsScroll");
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        scroll->setWidget(contents);
+        QVBoxLayout* page = new QVBoxLayout(ui->tabWallet);
+        page->setContentsMargins(0, 0, 0, 0);
+        page->addWidget(scroll);
+    }
+    for (int index = 0; index < ui->tabWidget->count(); ++index) {
+        QWidget* tab = ui->tabWidget->widget(index);
+        if (tab != ui->tabWallet && tab->layout()) tab->layout()->setContentsMargins(20, 20, 20, 20);
+    }
+
+    connect(refreshBondsButton, SIGNAL(clicked()), this, SLOT(refreshStakeBonds()));
+    connect(unbondSelectedButton, SIGNAL(clicked()), this, SLOT(unbondSelected()));
+    connect(unbondAllButton, SIGNAL(clicked()), this, SLOT(unbondAll()));
+    connect(bondTable, SIGNAL(itemSelectionChanged()),
+            this, SLOT(updateBondActionState()));
+    connect(stakingRefreshTimer, SIGNAL(timeout()),
+            this, SLOT(refreshStakeBonds()));
+    stakingRefreshTimer->setInterval(30000);
 
     /* Main elements init */
     ui->databaseCache->setMinimum(nMinDbCache);
@@ -45,7 +183,7 @@ OptionsDialog::OptionsDialog(QWidget *parent, bool enableWallet) :
     ui->threadsScriptVerif->setMinimum(-GetNumCores());
     ui->threadsScriptVerif->setMaximum(MAX_SCRIPTCHECK_THREADS);
     ui->pruneWarning->setVisible(false);
-    ui->pruneWarning->setStyleSheet("QLabel { color: red; }");
+    ui->pruneWarning->setProperty("error", true);
 
     ui->pruneSize->setEnabled(false);
     connect(ui->prune, SIGNAL(toggled(bool)), ui->pruneSize, SLOT(setEnabled(bool)));
@@ -85,12 +223,12 @@ OptionsDialog::OptionsDialog(QWidget *parent, bool enableWallet) :
     /* Display elements init */
     QDir translations(":translations");
 
-    ui->vergeAtStartup->setToolTip(ui->vergeAtStartup->toolTip().arg(tr(PACKAGE_NAME)));
-    ui->vergeAtStartup->setText(ui->vergeAtStartup->text().arg(tr(PACKAGE_NAME)));
+    ui->vergeAtStartup->setToolTip(ui->vergeAtStartup->toolTip().arg(WalletTheme::name()));
+    ui->vergeAtStartup->setText(ui->vergeAtStartup->text().arg(WalletTheme::name()));
 
-    ui->openVERGEConfButton->setToolTip(ui->openVERGEConfButton->toolTip().arg(tr(PACKAGE_NAME)));
+    ui->openVERGEConfButton->setToolTip(ui->openVERGEConfButton->toolTip().arg(WalletTheme::name()));
 
-    ui->lang->setToolTip(ui->lang->toolTip().arg(tr(PACKAGE_NAME)));
+    ui->lang->setToolTip(ui->lang->toolTip().arg(WalletTheme::name()));
     ui->lang->addItem(QString("(") + tr("default") + QString(")"), QVariant(""));
     for (const QString &langStr : translations.entryList())
     {
@@ -136,11 +274,286 @@ OptionsDialog::OptionsDialog(QWidget *parent, bool enableWallet) :
     connect(ui->proxyIpTor, SIGNAL(validationDidChange(QValidatedLineEdit *)), this, SLOT(updateProxyValidationState()));
     connect(ui->proxyPort, SIGNAL(textChanged(const QString&)), this, SLOT(updateProxyValidationState()));
     connect(ui->proxyPortTor, SIGNAL(textChanged(const QString&)), this, SLOT(updateProxyValidationState()));
+    WalletTheme::polish(this);
 }
 
 OptionsDialog::~OptionsDialog()
 {
     delete ui;
+}
+
+void OptionsDialog::setWalletModel(WalletModel *_walletModel)
+{
+    walletModel = _walletModel;
+    const bool available = walletModel != nullptr;
+    ui->stakingGroup->setEnabled(available);
+    if (!available) return;
+
+    interfaces::Wallet& wallet = walletModel->wallet();
+    initialStakingEnabled = wallet.isStakingEnabled();
+    initialStakingReserve = wallet.getStakingReserveBalance();
+    ui->enableStaking->setChecked(initialStakingEnabled);
+    ui->stakingReserveBalance->setValue(initialStakingReserve);
+    refreshStakeBonds();
+    stakingRefreshTimer->start();
+}
+
+void OptionsDialog::refreshStakeBonds()
+{
+    const QSignalBlocker tableSignals(bondTable);
+    const QSignalBlocker selectionSignals(bondTable->selectionModel());
+    const bool sortingEnabled = bondTable->isSortingEnabled();
+    bondTable->setSortingEnabled(false);
+    QStringList selectedOutpoints;
+    if (bondTable->selectionModel()) {
+        for (const QModelIndex& index :
+             bondTable->selectionModel()->selectedRows()) {
+            QTableWidgetItem *item = bondTable->item(index.row(), 0);
+            if (item) {
+                selectedOutpoints.push_back(
+                    item->data(Qt::UserRole).toString() +
+                    QStringLiteral(":") +
+                    QString::number(item->data(Qt::UserRole + 1).toULongLong()));
+            }
+        }
+    }
+    bondTable->setRowCount(0);
+    if (!walletModel) {
+        stakingSummaryLabel->setText(tr("No wallet loaded"));
+        bondTable->setSortingEnabled(sortingEnabled);
+        updateBondActionState();
+        return;
+    }
+
+    const std::vector<interfaces::WalletStakeBond> bonds =
+        walletModel->wallet().getStakeBonds();
+    CAmount total = 0;
+    CAmount eligible = 0;
+    CAmount unbonding = 0;
+    size_t bondCount = 0;
+    const int displayUnit = walletModel->getOptionsModel()->getDisplayUnit();
+    for (const interfaces::WalletStakeBond& bond : bonds) {
+        const int row = bondTable->rowCount();
+        bondTable->insertRow(row);
+        if (bond.unlock_height == 0) {
+            ++bondCount;
+            total += bond.amount;
+            if (bond.eligible) eligible += bond.amount;
+        } else if (bond.unbond_pending || bond.blocks_until_unlock > 0) {
+            unbonding += bond.amount;
+        }
+
+        QTableWidgetItem *amount = new NumericTableWidgetItem(
+            VERGEUnits::formatWithUnit(displayUnit, bond.amount, false,
+                                       VERGEUnits::separatorAlways), bond.amount);
+        amount->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        amount->setData(Qt::UserRole, QString::fromStdString(bond.txid.GetHex()));
+        amount->setData(Qt::UserRole + 1, static_cast<qulonglong>(bond.vout));
+        const bool canUnbond =
+            bond.unlock_height == 0 &&
+            !bond.withdrawal_locked && !bond.eligibility_locked;
+        amount->setData(Qt::UserRole + 2, canUnbond);
+        bondTable->setItem(row, 0, amount);
+
+        QTableWidgetItem *confirmations =
+            new NumericTableWidgetItem(QString::number(bond.confirmations), bond.confirmations);
+        confirmations->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        bondTable->setItem(row, 1, confirmations);
+
+        QString status;
+        if (bond.unbond_pending) {
+            status = tr("Unbond pending");
+        } else if (bond.unlock_height > 0) {
+            status = bond.blocks_until_unlock > 0 ? tr("Unbonding") : tr("Unlocked");
+        } else if (bond.withdrawal_locked || bond.eligibility_locked) {
+            status = tr("Locked");
+        } else if (bond.eligible) {
+            status = tr("Eligible");
+        } else if (bond.mature) {
+            status = tr("Awaiting snapshot");
+        } else {
+            status = tr("Maturing");
+        }
+        QTableWidgetItem *statusItem = new QTableWidgetItem(status);
+        bondTable->setItem(row, 2, statusItem);
+        QTableWidgetItem *remaining = new NumericTableWidgetItem(
+            bond.unbond_pending ? tr("Pending") : bond.unlock_height > 0
+                ? QLocale().toString(static_cast<qlonglong>(bond.blocks_until_unlock))
+                : QStringLiteral("-"),
+            !bond.unbond_pending && bond.unlock_height > 0
+                ? static_cast<qint64>(bond.blocks_until_unlock)
+                : std::numeric_limits<qint64>::max());
+        remaining->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        bondTable->setItem(row, 3, remaining);
+        const QString outpoint =
+            QString::fromStdString(bond.txid.GetHex()) + QStringLiteral(":") +
+            QString::number(bond.vout);
+        bondTable->setItem(row, 4, new QTableWidgetItem(outpoint));
+        if (!canUnbond) {
+            for (int column = 0; column < bondTable->columnCount(); ++column) {
+                QTableWidgetItem *item = bondTable->item(row, column);
+                item->setFlags(item->flags() & ~Qt::ItemIsSelectable);
+                item->setToolTip(bond.unbond_pending
+                    ? tr("Unbond transaction awaiting confirmation; the withdrawal lock has not started.")
+                    : bond.unlock_height > 0
+                        ? tr("Withdrawal unlock height: %1").arg(bond.unlock_height)
+                        : tr("This bond is currently consensus-locked."));
+            }
+        }
+    }
+
+    bondTable->setSortingEnabled(sortingEnabled);
+    for (int row = 0; row < bondTable->rowCount(); ++row) {
+        const QTableWidgetItem* amount = bondTable->item(row, 0);
+        if (amount->data(Qt::UserRole + 2).toBool() &&
+            selectedOutpoints.contains(bondTable->item(row, 4)->text())) {
+            bondTable->selectionModel()->select(
+                bondTable->model()->index(row, 0),
+                QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        }
+    }
+
+    stakingSummaryLabel->setText(
+        tr("%1 owned bonds | %2 bonded | %3 eligible | %4 unbonding")
+            .arg(bondCount)
+            .arg(VERGEUnits::formatWithUnit(
+                displayUnit, total, false, VERGEUnits::separatorAlways))
+            .arg(VERGEUnits::formatWithUnit(
+                displayUnit, eligible, false, VERGEUnits::separatorAlways))
+            .arg(VERGEUnits::formatWithUnit(
+                displayUnit, unbonding, false, VERGEUnits::separatorAlways)));
+    updateBondActionState();
+}
+
+void OptionsDialog::updateBondActionState()
+{
+    const bool available = walletModel != nullptr;
+    bool canUnbondAny = false;
+    for (int row = 0; row < bondTable->rowCount(); ++row) {
+        if (bondTable->item(row, 0)->data(Qt::UserRole + 2).toBool()) {
+            canUnbondAny = true;
+            break;
+        }
+    }
+    unbondSelectedButton->setEnabled(
+        available && !bondTable->selectionModel()->selectedRows().isEmpty());
+    unbondAllButton->setEnabled(available && canUnbondAny);
+    refreshBondsButton->setEnabled(available);
+}
+
+void OptionsDialog::unbondSelected()
+{
+    unbondRows(false);
+}
+
+void OptionsDialog::unbondAll()
+{
+    unbondRows(true);
+}
+
+void OptionsDialog::unbondRows(bool all)
+{
+    if (!walletModel) return;
+    QModelIndexList rows;
+    if (all) {
+        for (int row = 0; row < bondTable->rowCount(); ++row) {
+            if (bondTable->item(row, 0)->data(Qt::UserRole + 2).toBool()) {
+                rows.push_back(bondTable->model()->index(row, 0));
+            }
+        }
+    } else {
+        rows = bondTable->selectionModel()->selectedRows();
+    }
+    if (rows.isEmpty()) return;
+
+    struct SelectedBond {
+        uint256 txid;
+        uint32_t vout;
+    };
+    std::vector<SelectedBond> selectedBonds;
+    selectedBonds.reserve(rows.size());
+    CAmount total = 0;
+    const std::vector<interfaces::WalletStakeBond> bonds =
+        walletModel->wallet().getStakeBonds();
+    for (const QModelIndex& index : rows) {
+        const uint256 txid = uint256S(bondTable->item(index.row(), 0)
+            ->data(Qt::UserRole).toString().toStdString());
+        const QString txidText = QString::fromStdString(txid.GetHex());
+        const uint32_t vout = static_cast<uint32_t>(
+            bondTable->item(index.row(), 0)->data(Qt::UserRole + 1).toULongLong());
+        for (const interfaces::WalletStakeBond& bond : bonds) {
+            if (QString::fromStdString(bond.txid.GetHex()) == txidText &&
+                bond.vout == vout) {
+                total += bond.amount;
+                break;
+            }
+        }
+        selectedBonds.push_back(SelectedBond{txid, vout});
+    }
+    const int displayUnit = walletModel->getOptionsModel()->getDisplayUnit();
+    const QString amount = VERGEUnits::formatWithUnit(
+        displayUnit, total, false, VERGEUnits::separatorAlways);
+    const uint32_t unbondingBlocks =
+        walletModel->wallet().getStakeUnbondingBlocks();
+    QString confirmation = tr("Begin unbonding %1 complete bond(s) totaling %2? The principal "
+                              "will remain locked for %3 accepted blocks, and transaction "
+                              "fees require separate available funds.")
+        .arg(selectedBonds.size()).arg(amount)
+        .arg(QLocale().toString(static_cast<qulonglong>(unbondingBlocks)));
+    if (all) {
+        confirmation += tr(" Automatic staking will be disabled to prevent replacement bonds.");
+    }
+    const QMessageBox::StandardButton choice = QMessageBox::warning(
+        this, all ? tr("Unbond all stake") : tr("Unbond selected stake"),
+        confirmation,
+        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+    if (choice != QMessageBox::Yes) return;
+
+    WalletModel::UnlockContext unlock(walletModel->requestUnlock());
+    if (!unlock.isValid()) return;
+
+    if (all) {
+        if (!walletModel->wallet().setStakingPolicy(
+                false, walletModel->wallet().getStakingReserveBalance())) {
+            QMessageBox::critical(this, tr("Staking settings"),
+                                  tr("Automatic staking could not be disabled."));
+            return;
+        }
+        ui->enableStaking->setChecked(false);
+        initialStakingEnabled = false;
+    }
+
+    int completed = 0;
+    QStringList errors;
+    for (const SelectedBond& bond : selectedBonds) {
+        interfaces::WalletUnbond result;
+        std::string error;
+        if (walletModel->wallet().unbondStake(
+                bond.txid, bond.vout, result, error)) {
+            ++completed;
+        } else {
+            errors.push_back(QStringLiteral("%1:%2 - %3")
+                .arg(QString::fromStdString(bond.txid.GetHex()))
+                .arg(bond.vout)
+                .arg(QString::fromStdString(error)));
+        }
+    }
+    refreshStakeBonds();
+
+    if (completed > 0) {
+        QMessageBox::information(
+            this, tr("Unbonding started"),
+            tr("%1 unbond transaction(s) were submitted. The withdrawal lock "
+               "is %2 accepted blocks after each transaction confirms.")
+                .arg(completed).arg(QLocale().toString(
+                    static_cast<qulonglong>(unbondingBlocks))));
+    }
+    if (!errors.isEmpty()) {
+        QMessageBox::critical(
+            this, tr("Unbonding error"),
+            tr("Some bonds could not be unbonded:\n%1")
+                .arg(errors.join(QStringLiteral("\n"))));
+    }
 }
 
 void OptionsDialog::setModel(OptionsModel *_model)
@@ -259,9 +672,45 @@ void OptionsDialog::on_openVERGEConfButton_clicked()
 
 void OptionsDialog::on_okButton_clicked()
 {
+    if (walletModel) {
+        if (!ui->stakingReserveBalance->validate()) return;
+        const CAmount reserve = ui->stakingReserveBalance->value();
+        const bool enabled = ui->enableStaking->isChecked();
+        if (enabled && (!initialStakingEnabled ||
+                        reserve < initialStakingReserve)) {
+            const QString amount = VERGEUnits::formatWithUnit(
+                VERGEUnits::XVG, reserve, false,
+                VERGEUnits::separatorAlways);
+            const QMessageBox::StandardButton choice = QMessageBox::question(
+                this, tr("Enable automatic staking"),
+                tr("The wallet may create an on-chain bond from mature "
+                   "spendable funds above the amount kept available (%1). "
+                   "Existing bonds will not be resized. Continue?").arg(amount),
+                QMessageBox::Yes | QMessageBox::Cancel,
+                QMessageBox::Cancel);
+            if (choice != QMessageBox::Yes) return;
+        }
+        if (!walletModel->wallet().setStakingPolicy(
+                enabled, reserve)) {
+            QMessageBox::critical(this, tr("Staking settings"),
+                                  tr("The staking settings could not be saved."));
+            return;
+        }
+    }
     mapper->submit();
     accept();
     updateDefaultProxyNets();
+}
+
+void OptionsDialog::closeEvent(QCloseEvent *event)
+{
+    // The custom title-bar close button should save just like the OK button.
+    on_okButton_clicked();
+    if (result() == QDialog::Accepted) {
+        event->accept();
+    } else {
+        event->ignore();
+    }
 }
 
 void OptionsDialog::on_cancelButton_clicked()
@@ -289,7 +738,8 @@ void OptionsDialog::togglePruneWarning(bool enabled)
 
 void OptionsDialog::showRestartWarning(bool fPersistent)
 {
-    ui->statusLabel->setStyleSheet("QLabel { color: red; }");
+    ui->statusLabel->setProperty("error", true);
+    WalletTheme::polish(ui->statusLabel);
 
     if(fPersistent)
     {
@@ -324,7 +774,8 @@ void OptionsDialog::updateProxyValidationState()
     else
     {
         setOkButtonState(false);
-        ui->statusLabel->setStyleSheet("QLabel { color: red; }");
+        ui->statusLabel->setProperty("error", true);
+        WalletTheme::polish(ui->statusLabel);
         ui->statusLabel->setText(tr("The supplied proxy address is invalid."));
     }
 }
