@@ -20,6 +20,18 @@ import pq_test_runner as runner
 
 
 class PQRunnerTests(unittest.TestCase):
+    def test_workflow_yaml_syntax_and_run_commands(self):
+        import yaml
+        root = Path(__file__).resolve().parents[1] / ".github/workflows"
+        for path in sorted(root.glob("*.yml")):
+            with self.subTest(workflow=path.name):
+                workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+                self.assertIsInstance(workflow["jobs"], dict)
+                for job in workflow["jobs"].values():
+                    for step in job.get("steps", ()):
+                        if "run" in step:
+                            self.assertIsInstance(step["run"], str)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)

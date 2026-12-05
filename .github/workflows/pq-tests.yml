@@ -24,6 +24,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Install workflow validation tools
+        run: |
+          python -m pip install --only-binary=:all: PyYAML==6.0.3
       - name: Test CI result handling
         run: python -m unittest discover -s test -p pq_test_runner_tests.py -v
       - name: Cache non-Qt depends
@@ -162,7 +165,8 @@ jobs:
           name: pq-test-binaries
       - name: Install independent QR verification tools
         if: matrix.group == 'gui'
-        run: python -m pip install --only-binary=:all: -r test/qt_chatkey_qr_requirements.txt
+        run: |
+          python -m pip install --only-binary=:all: -r test/qt_chatkey_qr_requirements.txt
       - name: Verify test binary provenance
         run: |
           set -euo pipefail
