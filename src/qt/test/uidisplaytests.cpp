@@ -276,6 +276,10 @@ void UIDisplayTests::pqChatkeyEntry()
     QVERIFY(QMetaObject::invokeMethod(&share, "on_btnCopyAddress_clicked", Qt::DirectConnection));
     QCOMPARE(QApplication::clipboard()->text(), chatkey);
 
+#ifndef USE_QRCODE
+    QVERIFY2(qEnvironmentVariable("VERGE_QT_TEST_QR_OUTPUT").isEmpty(),
+             "Chatkey QR export requires QR support; configure with --with-qrencode");
+#endif
 #ifdef USE_QRCODE
     QVERIFY(QMetaObject::invokeMethod(&share, "on_btnCopyURI_clicked", Qt::DirectConnection));
     const QString chat_uri = QApplication::clipboard()->text();

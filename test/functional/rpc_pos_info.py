@@ -75,6 +75,20 @@ class PoSInfoTest(VergeTestFramework):
         self.nodes[0].setmocktime(self.timestamp)
         return self.nodes[0].generatestake()
 
+    def check_finality_protection(self):
+        node = self.nodes[0]
+        info = node.getblockchaininfo()
+        assert_equal(info["reorgprotectionmode"], "pos-finality")
+        assert_equal(info["maxreorgdepth"], None)
+        finalized = node.getposinfo()["finalized"]
+        if finalized:
+            assert_equal(info["reorgprotectedheight"], finalized["height"])
+            assert_equal(info["reorgprotectedhash"], finalized["hash"])
+        else:
+            assert_equal(info["reorgprotectedheight"], None)
+            assert_equal(info["reorgprotectedhash"], None)
+        return finalized
+
     def run_test(self):
         node = self.nodes[0]
         node.setstaking(False)
@@ -136,12 +150,7 @@ class PoSInfoTest(VergeTestFramework):
         first_pos = self.stake()
         self.check_block(first_pos)
         assert_equal(node.getposinfo()["active"], True)
-        pos_info = node.getblockchaininfo()
-        assert_equal(pos_info["reorgprotectionmode"], "pos-finality")
-        assert_equal(pos_info["maxreorgdepth"], None)
-        finalized = node.getposinfo()["finalized"]
-        assert_equal(pos_info["reorgprotectedheight"], finalized["height"])
-        assert_equal(pos_info["reorgprotectedhash"], finalized["hash"])
+        assert_equal(self.check_finality_protection(), {})
         self.check_counts(3, 2, 2)
 
         self.log.info("Mature bonds await the delayed snapshot; wall-clock health advances even without blocks")
@@ -170,6 +179,7 @@ class PoSInfoTest(VergeTestFramework):
         self.stake()
         stats = node.getposnetworkstats()
         assert_equal(stats["bonds"]["eligible"]["count"], 3)
+        assert self.check_finality_protection(), "Checkpoint should be finalized after quorum votes"
         voting = stats["voting"]
         assert_equal(voting["target"]["epoch"], 3)
         assert_equal(voting["eligible_amount"], 6000)

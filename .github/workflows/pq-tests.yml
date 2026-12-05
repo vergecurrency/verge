@@ -48,7 +48,7 @@ jobs:
             autotools-dev automake pkg-config bsdmainutils libattr1-dev \
             bison byacc cmake curl g++-multilib binutils-gold ninja-build flex \
             libevent-dev libssl-dev zlib1g-dev libseccomp-dev libcap-dev \
-            libprotobuf-dev protobuf-compiler \
+            libprotobuf-dev protobuf-compiler libqrencode-dev \
             libx11-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libfontconfig-dev libfreetype-dev libxcb-cursor-dev libxcb-icccm4-dev \
             libxcb-util-dev libxcb-image0-dev libxcb-keysyms1-dev libxcb-randr0-dev \
@@ -74,7 +74,7 @@ jobs:
           CONFIG_SITE="$DEPENDS_PREFIX/share/config.site" \
             ./configure --enable-tests --disable-bench --disable-shared \
             --disable-dependency-tracking --disable-werror --disable-ccache \
-            --with-gui=qt6 --with-qt-bindir="$QT_TOOLS" --with-qt-plugindir="$QT_PLUGIN_DIR" \
+            --with-gui=qt6 --with-qrencode --with-qt-bindir="$QT_TOOLS" --with-qt-plugindir="$QT_PLUGIN_DIR" \
             MOC="$QT_TOOLS/moc" UIC="$QT_TOOLS/uic" RCC="$QT_TOOLS/rcc"
       - name: Verify Qt test linkage and headless platform
         run: |
@@ -156,7 +156,7 @@ jobs:
           packages=(libevent-2.1-7t64 libevent-pthreads-2.1-7t64 libcap2 libseccomp2)
           if [[ "$PQ_TEST_GROUP" == gui ]]; then
             packages+=(libqt6widgets6t64 libqt6network6t64 libqt6test6t64 libqt6svg6
-              qt6-qpa-plugins libprotobuf32t64 fonts-dejavu-core)
+              qt6-qpa-plugins libprotobuf32t64 libqrencode4 fonts-dejavu-core)
           fi
           sudo apt-get "${APT_OPTIONS[@]}" update
           sudo apt-get "${APT_OPTIONS[@]}" install -y --no-install-recommends "${packages[@]}"

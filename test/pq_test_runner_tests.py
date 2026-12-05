@@ -174,6 +174,18 @@ class PQRunnerTests(unittest.TestCase):
         self.assertIn("$(QT_PIE_FLAGS)", check)
         self.assertIn('QT_QPA_PLATFORM=offscreen "$RUNNER_TEMP/pq-qt-link-check"', check)
 
+    def test_workflow_requires_chatkey_qr_support(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/pq-tests.yml").read_text()
+        install = workflow.split("- name: Install build and Qt test dependencies", 1)[1].split("- name:", 1)[0]
+        self.assertIn("libqrencode-dev", install)
+        configure = workflow.split("- name: Configure wallet-enabled PQ tests", 1)[1].split("- name:", 1)[0]
+        self.assertIn("--with-qrencode", configure)
+        runtime = workflow.split("- name: Install test runtime dependencies", 1)[1].split("- uses:", 1)[0]
+        common, gui = runtime.split('if [[ "$PQ_TEST_GROUP" == gui ]]', 1)
+        self.assertNotIn("libqrencode", common)
+        self.assertIn("libqrencode4", gui.split("fi", 1)[0])
+
     def test_workflow_uses_runtime_packages_and_limits_qt_to_gui(self):
         root = Path(__file__).resolve().parents[1]
         workflow = (root / ".github/workflows/pq-tests.yml").read_text()
