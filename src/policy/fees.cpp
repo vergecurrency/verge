@@ -1006,8 +1006,12 @@ FeeFilterRounder::FeeFilterRounder(const CFeeRate& minIncrementalFee)
 
 CAmount FeeFilterRounder::round(CAmount currentMinFee)
 {
-    std::set<double>::iterator it = feeset.lower_bound(currentMinFee);
-    if ((it != feeset.begin() && insecure_rand.rand32() % 3 != 0) || it == feeset.end()) {
+    // Never advertise a threshold that suppresses our own accepted minimum-fee transactions.
+    std::set<double>::iterator it = feeset.upper_bound(currentMinFee);
+    if (it != feeset.begin()) {
+        --it;
+    }
+    if (it != feeset.begin() && insecure_rand.rand32() % 3 != 0) {
         it--;
     }
     return static_cast<CAmount>(*it);

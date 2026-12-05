@@ -256,6 +256,13 @@ class PostQuantumTest(VergeTestFramework):
         self.stake()
         sync_blocks([producer, owner])
         assert producer.getrawtransaction(returned, True)["confirmations"] > 0
+        self.log.info("Relay and confirm a wallet-created minimum-fee PQ payment")
+        minimum_payment = owner.sendtoaddress(destination, 1)
+        sync_mempools([producer, owner])
+        assert minimum_payment in producer.getrawmempool()
+        self.stake()
+        sync_blocks([producer, owner])
+        assert producer.getrawtransaction(minimum_payment, True)["confirmations"] > 0
         eligible = next(b for b in producer.listbonds() if b["eligible"])
         withdrawal = producer.unbond(eligible["txid"], eligible["vout"])
         self.stake()

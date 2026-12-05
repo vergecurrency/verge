@@ -9,6 +9,7 @@
 #include <chainparams.h>
 #include <bech32.h>
 #include <key_io.h>
+#include <policy/fees.h>
 #include <policy/policy.h>
 #include <pos/stake.h>
 #include <pos/state.h>
@@ -405,6 +406,37 @@ BOOST_AUTO_TEST_SUITE_END()
 
 #ifdef ENABLE_WALLET
 BOOST_FIXTURE_TEST_SUITE(pos_pqspend_tests, BasicTestingSetup)
+
+BOOST_AUTO_TEST_CASE(pq_fee_filters_do_not_exceed_accepted_minimum)
+{
+    const CFeeRate minimum_rate(10 * CENT);
+    FeeFilterRounder rounder(minimum_rate);
+    for (const CAmount minimum : {CAmount{0}, CAmount{1}, CAmount{199999},
+                                  minimum_rate.GetFeePerK(), CAmount{210000},
+                                  CAmount{9999999}, CAmount{10000000}, MAX_MONEY}) {
+        for (int i = 0; i < 256; ++i) {
+            const CAmount rounded = rounder.round(minimum);
+            BOOST_CHECK_GE(rounded, 0);
+            BOOST_CHECK_LE(rounded, minimum);
+        }
+    }
+    // A wallet's minimum-fee PQ payment must pass the default advertised filter.
+    CTxMemPool pool;
+    CMutableTransaction tx;
+    tx.vin.emplace_back(COutPoint(uint256S("fee1"), 0));
+    tx.vin[0].scriptSig = CScript(std::vector<unsigned char>(3757, 0));
+    tx.vout.emplace_back(COIN, GetPQScript(uint256S("fee2")));
+    const auto unpaid = TestMemPoolEntryHelper().SigOpsCost(PQ_SIGOP_COST).FromTx(tx);
+    const CAmount fee = minimum_rate.GetFee(unpaid.GetTxSize());
+    pool.addUnchecked(tx.GetHash(), TestMemPoolEntryHelper().Fee(fee).SigOpsCost(PQ_SIGOP_COST).FromTx(tx));
+    const CAmount quoted_rate = pool.info(tx.GetHash()).feeRate.GetFeePerK();
+    const CAmount minimum_filter = minimum_rate.GetFeePerK();
+    BOOST_REQUIRE_EQUAL(quoted_rate, minimum_filter);
+    for (int i = 0; i < 256; ++i) {
+        const CAmount advertised = std::max(rounder.round(minimum_filter), minimum_filter);
+        BOOST_CHECK_LE(advertised, quoted_rate);
+    }
+}
 
 BOOST_AUTO_TEST_CASE(pq_payment_relay_uses_actual_fee_rate)
 {

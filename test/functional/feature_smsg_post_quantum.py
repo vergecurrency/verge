@@ -9,7 +9,7 @@ from pathlib import Path
 import time
 
 from test_framework.authproxy import JSONRPCException
-from test_framework.messages import NODE_NETWORK, msg_generic
+from test_framework.messages import COIN, NODE_NETWORK, msg_generic
 from test_framework.mininode import MESSAGEMAP, P2PInterface, mininode_lock
 from test_framework.test_framework import VergeTestFramework
 from test_framework.util import (
@@ -103,6 +103,20 @@ class PQMessagingTest(VergeTestFramework):
         item = next(m for m in self.messages(node) if m.get('msgid') == message['msgid'])
         assert_equal(item['post_quantum'], True)
         return item
+
+    def check_fee_filters(self):
+        for node in self.nodes:
+            peer = node.add_p2p_connection(P2PInterface())
+            try:
+                peer.wait_for_verack()
+                wait_until(lambda: 'feefilter' in peer.last_message, lock=mininode_lock)
+                with mininode_lock:
+                    advertised = peer.last_message['feefilter'].feerate
+                accepted = int(node.getmempoolinfo()['mempoolminfee'] * COIN)
+                assert 0 <= advertised <= accepted, (advertised, accepted)
+            finally:
+                peer.peer_disconnect()
+                peer.wait_for_disconnect()
 
     def stake(self):
         for _ in range(200):
@@ -227,6 +241,7 @@ class PQMessagingTest(VergeTestFramework):
         self.mine(1499 - alice.getblockcount())
         self.timestamp = max(self.timestamp, alice.getblockheader(alice.getbestblockhash())['time']) // 30 * 30
         self.stake()
+        self.check_fee_filters()
         bob.walletpassphrase('pq-messaging-passphrase', 300)
         post_fork = bob.smsgsend(b['address'], a['address'], 'PQ after activation')
         assert_equal(post_fork['result'], 'Sent.')
