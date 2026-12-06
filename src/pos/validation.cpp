@@ -266,7 +266,7 @@ const CBlockIndex* FindVoteHead(const CheckpointVote& vote,
         } else if (index->nTime > timestamp) {
             high = height - 1;
         } else {
-            return IsPoSVersion(index->nVersion) &&
+            return IsPoSHeader(index->nVersion, index->nBits) &&
                     index->GetBlockHash() == vote.head_block_root
                 ? index : nullptr;
         }

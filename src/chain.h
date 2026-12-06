@@ -466,7 +466,11 @@ public:
         READWRITE(nTime);
         READWRITE(nBits);
         READWRITE(nNonce);
-        if (pos::IsPoSVersion(nVersion)) READWRITE(hashPoSData);
+        if (pos::IsPoSHeader(nVersion, nBits)) {
+            READWRITE(hashPoSData);
+        } else if (ser_action.ForRead()) {
+            hashPoSData.SetNull();
+        }
     }
 
     uint256 GetBlockHash() const

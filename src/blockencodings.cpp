@@ -51,7 +51,7 @@ ReadStatus PartiallyDownloadedBlock::InitData(const CBlockHeaderAndShortTxIDs& c
     if (cmpctblock.header.IsNull() || (cmpctblock.shorttxids.empty() && cmpctblock.prefilledtxn.empty()))
         return READ_STATUS_INVALID;
     if (cmpctblock.shorttxids.size() + cmpctblock.prefilledtxn.size() >
-        GetMaxBlockWeight(pos::IsPoSVersion(cmpctblock.header.nVersion)) / MIN_SERIALIZABLE_TRANSACTION_WEIGHT)
+        GetMaxBlockWeight(pos::IsPoSHeader(cmpctblock.header.nVersion, cmpctblock.header.nBits)) / MIN_SERIALIZABLE_TRANSACTION_WEIGHT)
         return READ_STATUS_INVALID;
     // Compact-block indexes are 16-bit; large valid blocks use full transport.
     if (cmpctblock.BlockTxCount() > std::numeric_limits<uint16_t>::max())

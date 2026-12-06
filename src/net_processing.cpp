@@ -350,7 +350,7 @@ static bool RequestPoSPrefetch(CNode* peer, CConnman* connman,
         !(peer->nServices & NODE_POS_SYNC) || fImporting || fReindex ||
         anchor == nullptr || anchor != chainActive.Tip() ||
         !Params().GetConsensus().IsPoSActive(anchor->nHeight + 1) ||
-        (pos::IsPoSVersion(anchor->nVersion)
+        (pos::IsPoSHeader(anchor->nVersion, anchor->nBits)
             ? !(anchor->nStatus & BLOCK_VALID_POS)
             : !anchor->IsValid(BLOCK_VALID_SCRIPTS))) {
         return false;
@@ -917,7 +917,7 @@ static bool BlockRequestAllowed(const CBlockIndex* pindex, const Consensus::Para
         pindexBestHeader->GetBlockTime() - pindex->GetBlockTime() >= STALE_RELAY_AGE_LIMIT) return false;
     // PoS has no equivalent-work clock. Authenticated recent side branches
     // must remain retrievable so peers can evaluate the same candidate tree.
-    return pos::IsPoSVersion(pindexBestHeader->nVersion) ||
+    return pos::IsPoSHeader(pindexBestHeader->nVersion, pindexBestHeader->nBits) ||
         GetBlockProofEquivalentTime(*pindexBestHeader, *pindex, *pindexBestHeader,
                                     consensusParams) < STALE_RELAY_AGE_LIMIT;
 }
@@ -1171,7 +1171,7 @@ static void RecordPoSAuthorization(const CBlock& block,
                                    const CChainParams& chainparams,
                                    CConnman* connman)
 {
-    if (!pos::IsPoSVersion(block.nVersion)) return;
+    if (!pos::IsPoSHeader(block.nVersion, block.nBits)) return;
 
     pos::BlockEquivocationEvidence detected;
     pos::BlockAuthorizationPool& authorizations =
@@ -1205,7 +1205,7 @@ static void RecordPoSAuthorization(const CBlock& block,
 
 static bool IsAdditionalPoSEquivocation(const CBlock& block)
 {
-    if (!pos::IsPoSVersion(block.nVersion)) return false;
+    if (!pos::IsPoSHeader(block.nVersion, block.nBits)) return false;
     return pos::GetBlockAuthorizationPool().IsConflicted(
         block.posExtension.authorization.bond_outpoint,
         block.posExtension.authorization.slot);
@@ -1214,7 +1214,7 @@ static bool IsAdditionalPoSEquivocation(const CBlock& block)
 static bool ProcessBlockFromPeer(CNode* peer, const CChainParams& chainparams,
     const std::shared_ptr<const CBlock>& block, bool force, bool* fresh)
 {
-    if (pos::IsPoSVersion(block->nVersion)) {
+    if (pos::IsPoSHeader(block->nVersion, block->nBits)) {
         LOCK(cs_main);
         CNodeState* state = State(peer->GetId());
         if (state == nullptr) return false;
@@ -1592,7 +1592,7 @@ bool static ProcessHeadersMessage(CNode *pfrom, CConnman *connman, const std::ve
 
     const auto first_pos = std::find_if(
         headers.begin(), headers.end(), [](const CBlockHeader& header) {
-            return pos::IsPoSVersion(header.nVersion);
+            return pos::IsPoSHeader(header.nVersion, header.nBits);
         });
     if (first_pos != headers.end()) {
         if (first_pos + 1 != headers.end()) {
@@ -1644,7 +1644,7 @@ bool static ProcessHeadersMessage(CNode *pfrom, CConnman *connman, const std::ve
 
             const CBlockIndex* parent = LookupBlockIndex(header.hashPrevBlock);
             if (parent == nullptr ||
-                (pos::IsPoSVersion(parent->nVersion) &&
+                (pos::IsPoSHeader(parent->nVersion, parent->nBits) &&
                  !(parent->nStatus & BLOCK_VALID_POS))) {
                 ++nodestate->nUnconnectingHeaders;
                 if (nodestate->nUnconnectingHeaders %
@@ -1660,7 +1660,7 @@ bool static ProcessHeadersMessage(CNode *pfrom, CConnman *connman, const std::ve
             const Consensus::Params& params = chainparams.GetConsensus();
             // The terminal PoS header can arrive with a batch of PoW headers
             // before their block data. Request it again once the anchor connects.
-            if (!pos::IsPoSVersion(parent->nVersion) &&
+            if (!pos::IsPoSHeader(parent->nVersion, parent->nBits) &&
                 !(parent->nStatus & BLOCK_HAVE_DATA)) {
                 UpdateBlockAvailability(pfrom->GetId(), header.hashPrevBlock);
                 nodestate->m_deferred_pos_header = header;
@@ -1922,7 +1922,7 @@ bool static ProcessHeadersMessage(CNode *pfrom, CConnman *connman, const std::ve
                             pindexLast->GetBlockHash().ToString(), pindexLast->nHeight);
                 }
                 if (vGetData.size() > 0) {
-                    if (!pos::IsPoSVersion(pindexLast->nVersion) &&
+                    if (!pos::IsPoSHeader(pindexLast->nVersion, pindexLast->nBits) &&
                         nodestate->fSupportsDesiredCmpctVersion &&
                         vGetData.size() == 1 && mapBlocksInFlight.size() == 1 &&
                         pindexLast->pprev->IsValid(BLOCK_VALID_CHAIN)) {
@@ -2633,7 +2633,7 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
         {
             vHeaders.push_back(pindex->GetBlockHeader());
             if (--nLimit <= 0 || pindex->GetBlockHash() == hashStop ||
-                pos::IsPoSVersion(pindex->nVersion))
+                pos::IsPoSHeader(pindex->nVersion, pindex->nBits))
                 break;
         }
         // pindex can be nullptr either if we sent chainActive.Tip() OR
@@ -2682,7 +2682,7 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
                 for (; index != nullptr && blocks.size() < MAX_POS_PREFETCH_BLOCKS;
                      index = chainActive.Next(index)) {
                     if (interruptMsgProc) return true;
-                    if (!pos::IsPoSVersion(index->nVersion) ||
+                    if (!pos::IsPoSHeader(index->nVersion, index->nBits) ||
                         !(index->nStatus & BLOCK_VALID_POS) ||
                         !(index->nStatus & BLOCK_HAVE_DATA)) break;
                     if (!pfrom->fWhitelisted &&
@@ -2745,7 +2745,7 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
             for (uint64_t i = 0; i < count; ++i) {
                 auto block = std::make_shared<CBlock>();
                 vRecv >> *block;
-                if (!pos::IsPoSVersion(block->nVersion) || block->hashPrevBlock != parent)
+                if (!pos::IsPoSHeader(block->nVersion, block->nBits) || block->hashPrevBlock != parent)
                     throw std::ios_base::failure("non-contiguous PoS batch");
                 parent = block->GetHash();
                 blocks.push_back(std::move(block));
@@ -3245,7 +3245,7 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
         // A PoS header is not authenticated until the full extension and
         // committed transactions are available. Do not create a block-index
         // entry from an unauthenticated compact-block announcement.
-        if (pos::IsPoSVersion(cmpctblock.header.nVersion)) {
+        if (pos::IsPoSHeader(cmpctblock.header.nVersion, cmpctblock.header.nBits)) {
             return ProcessHeadersMessage(pfrom, connman, {cmpctblock.header},
                                          chainparams,
                                          /*punish_duplicate_invalid=*/false);
@@ -3647,7 +3647,7 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
         }
 
         if (processed && forceProcessing &&
-            pos::IsPoSVersion(pblock->nVersion)) {
+            pos::IsPoSHeader(pblock->nVersion, pblock->nBits)) {
             CBlockLocator locator;
             bool request_next = false;
             {
@@ -4453,7 +4453,7 @@ bool PeerLogicValidation::SendMessages(CNode* pto, std::atomic<bool>& interruptM
                 }
             }
             const auto first_pos = std::find_if(vHeaders.begin(), vHeaders.end(),
-                [](const CBlock& header) { return pos::IsPoSVersion(header.nVersion); });
+                [](const CBlock& header) { return pos::IsPoSHeader(header.nVersion, header.nBits); });
             if (first_pos != vHeaders.end() && first_pos + 1 != vHeaders.end()) {
                 // Receivers authenticate one terminal PoS header at a time.
                 // Queued announcements can accumulate during branch catch-up.

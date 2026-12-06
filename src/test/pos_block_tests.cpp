@@ -10,6 +10,7 @@
 #include <core_io.h>
 #include <consensus/validation.h>
 #include <consensus/merkle.h>
+#include <hash.h>
 #include <miner.h>
 #include <primitives/block.h>
 #include <netmessagemaker.h>
@@ -305,7 +306,7 @@ BOOST_AUTO_TEST_CASE(block_commitment_round_trip)
     trailing << OP_DROP;
     BOOST_CHECK(!pos::ParseBlockCommitmentScript(trailing, decoded));
 }
-BOOST_AUTO_TEST_CASE(full_block_serialization_is_version_gated)
+BOOST_AUTO_TEST_CASE(full_block_serialization_is_proof_gated)
 {
     CBlock pow_block;
     pow_block.nVersion = 2;
@@ -317,7 +318,7 @@ BOOST_AUTO_TEST_CASE(full_block_serialization_is_version_gated)
 
     CBlock pos_block;
     pos_block.nVersion = 2 | pos::BLOCK_VERSION_POS;
-    pos_block.nBits = 1;
+    pos_block.nBits = 0;
     pos_block.posExtension = MakeExtension();
     BOOST_CHECK_EQUAL(GetSerializeSize(pos_block, SER_NETWORK, 0), pow_size + 604U);
 
@@ -326,7 +327,7 @@ BOOST_AUTO_TEST_CASE(full_block_serialization_is_version_gated)
     CBlock decoded;
     stream >> decoded;
     BOOST_CHECK(stream.empty());
-    BOOST_CHECK(pos::IsPoSVersion(decoded.nVersion));
+    BOOST_CHECK(pos::IsPoSHeader(decoded.nVersion, decoded.nBits));
     BOOST_CHECK(decoded.posExtension.authorization.stake_proof_hash ==
                 pos_block.posExtension.authorization.stake_proof_hash);
     BOOST_CHECK(pos::CheckStructure(decoded.posExtension) == pos::StructureError::NONE);
@@ -338,22 +339,142 @@ BOOST_AUTO_TEST_CASE(standard_mainnet_pow_headers_keep_legacy_encoding)
     BOOST_CHECK(main->GenesisBlock().GetHash() == main->GetConsensus().hashGenesisBlock);
     for (const auto algorithm : {BLOCK_VERSION_SCRYPT, BLOCK_VERSION_X17,
              BLOCK_VERSION_LYRA2RE, BLOCK_VERSION_BLAKE, BLOCK_VERSION_GROESTL}) {
+        for (const auto marker : {0, pos::BLOCK_VERSION_POS}) {
+            CBlockHeader header = main->GenesisBlock().GetBlockHeader();
+            header.nVersion = BLOCK_VERSION_STEALTH | algorithm | marker;
+            header.hashPoSData = uint256S("1");
+            CDataStream legacy(SER_NETWORK, PROTOCOL_VERSION);
+            legacy << header.nVersion << header.hashPrevBlock << header.hashMerkleRoot
+                   << header.nTime << header.nBits << header.nNonce;
+            CDataStream actual(SER_NETWORK, PROTOCOL_VERSION);
+            actual << header;
+            BOOST_CHECK_EQUAL(actual.size(), 80U);
+            BOOST_CHECK_EQUAL_COLLECTIONS(actual.begin(), actual.end(), legacy.begin(), legacy.end());
+            BOOST_CHECK(header.GetHash() == header.GetPoWHash(ALGO_SCRYPT));
+            BOOST_CHECK(!pos::IsPoSHeader(header.nVersion, header.nBits));
+            CBlockHeader decoded;
+            actual >> decoded;
+            BOOST_CHECK(decoded.hashPoSData.IsNull());
+            BOOST_CHECK(decoded.GetHash() == header.GetHash());
+            BOOST_CHECK(actual.empty());
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(legacy_pow_blocks_and_compact_blocks_ignore_pos_marker)
+{
+    const auto main = CreateChainParams(CBaseChainParams::MAIN);
+    for (const auto algorithm : {BLOCK_VERSION_SCRYPT, BLOCK_VERSION_X17,
+             BLOCK_VERSION_LYRA2RE, BLOCK_VERSION_BLAKE, BLOCK_VERSION_GROESTL}) {
+        CBlock block = main->GenesisBlock();
+        block.nVersion = BLOCK_VERSION_STEALTH | algorithm | pos::BLOCK_VERSION_POS;
+        block.hash.SetNull();
+        block.hashPoSData = uint256S("1234");
+        block.posExtension = MakeExtension();
+        for (const int type : {SER_NETWORK, SER_DISK}) {
+            CDataStream legacy(type, CLIENT_VERSION);
+            legacy << block.nVersion << block.hashPrevBlock << block.hashMerkleRoot
+                   << block.nTime << block.nBits << block.nNonce << block.vtx << block.vchBlockSig;
+            CDataStream actual(type, CLIENT_VERSION);
+            actual << block;
+            BOOST_CHECK_EQUAL_COLLECTIONS(actual.begin(), actual.end(), legacy.begin(), legacy.end());
+            CBlock decoded;
+            decoded.posExtension = MakeExtension();
+            actual >> decoded;
+            BOOST_CHECK(actual.empty());
+            BOOST_CHECK(decoded.hashPoSData.IsNull());
+            BOOST_CHECK(decoded.posExtension.authorization.stake_proof_hash.IsNull());
+            BOOST_CHECK(decoded.GetHash() == block.GetPoWHash(ALGO_SCRYPT));
+            BOOST_CHECK(decoded.vchBlockSig == block.vchBlockSig);
+            BOOST_REQUIRE_EQUAL(decoded.vtx.size(), block.vtx.size());
+            BOOST_CHECK(decoded.vtx.front()->GetHash() == block.vtx.front()->GetHash());
+        }
+        CBlockHeaderAndShortTxIDs compact(block, false);
+        CDataStream stream(SER_NETWORK, PROTOCOL_VERSION);
+        stream << compact;
+        CBlockHeaderAndShortTxIDs decoded;
+        decoded.posExtension = MakeExtension();
+        stream >> decoded;
+        BOOST_CHECK(stream.empty());
+        BOOST_CHECK(decoded.header.hashPoSData.IsNull());
+        BOOST_CHECK(decoded.header.GetHash() == block.GetHash());
+        BOOST_CHECK(decoded.posExtension.authorization.stake_proof_hash.IsNull());
+        BOOST_CHECK_EQUAL(decoded.BlockTxCount(), block.vtx.size());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(legacy_pow_disk_indexes_ignore_pos_marker)
+{
+    const auto main = CreateChainParams(CBaseChainParams::MAIN);
+    for (const auto algorithm : {BLOCK_VERSION_SCRYPT, BLOCK_VERSION_X17,
+             BLOCK_VERSION_LYRA2RE, BLOCK_VERSION_BLAKE, BLOCK_VERSION_GROESTL}) {
         CBlockHeader header = main->GenesisBlock().GetBlockHeader();
-        header.nVersion = BLOCK_VERSION_STEALTH | algorithm;
-        header.hashPoSData = uint256S("1");
-        CDataStream legacy(SER_NETWORK, PROTOCOL_VERSION);
-        legacy << header.nVersion << header.hashPrevBlock << header.hashMerkleRoot
+        header.nVersion = BLOCK_VERSION_STEALTH | algorithm | pos::BLOCK_VERSION_POS;
+        const uint256 hash = header.GetHash();
+        CBlockIndex index(header);
+        index.phashBlock = &hash;
+        index.nHeight = 100;
+        index.nStatus = BLOCK_VALID_SCRIPTS | BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO;
+        index.nTx = 1;
+        index.nFile = 1;
+        index.nDataPos = 100;
+        index.nUndoPos = 500;
+        CDiskBlockIndex disk(&index);
+        disk.hashPoSData = uint256S("1234");
+        CDataStream actual(SER_DISK, CLIENT_VERSION);
+        actual << disk;
+
+        CDataStream legacy(SER_DISK, CLIENT_VERSION);
+        int version = CLIENT_VERSION;
+        legacy << VARINT(version, VarIntMode::NONNEGATIVE_SIGNED)
+               << VARINT(disk.nHeight, VarIntMode::NONNEGATIVE_SIGNED)
+               << VARINT(disk.nStatus) << VARINT(disk.nTx)
+               << hash << header.GetPoWHash(header.GetAlgo())
+               << VARINT(disk.nFile, VarIntMode::NONNEGATIVE_SIGNED)
+               << VARINT(disk.nDataPos) << VARINT(disk.nUndoPos)
+               << header.nVersion << header.hashPrevBlock << header.hashMerkleRoot
                << header.nTime << header.nBits << header.nNonce;
-        CDataStream actual(SER_NETWORK, PROTOCOL_VERSION);
-        actual << header;
-        BOOST_CHECK_EQUAL(actual.size(), 80U);
         BOOST_CHECK_EQUAL_COLLECTIONS(actual.begin(), actual.end(), legacy.begin(), legacy.end());
-        BOOST_CHECK(header.GetHash() == header.GetPoWHash(ALGO_SCRYPT));
-        CBlockHeader decoded;
+        CDiskBlockIndex decoded;
+        decoded.hashPoSData = uint256S("5678");
         actual >> decoded;
+        BOOST_CHECK(actual.empty());
         BOOST_CHECK(decoded.hashPoSData.IsNull());
+        BOOST_CHECK(decoded.GetBlockHash() == hash);
+        BOOST_CHECK_EQUAL(decoded.nDataPos, disk.nDataPos);
+        BOOST_CHECK_EQUAL(decoded.nUndoPos, disk.nUndoPos);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(pos_header_encoding_and_identity_remain_unchanged)
+{
+    CBlockHeader header;
+    header.nVersion = BLOCK_VERSION_DEFAULT | pos::BLOCK_VERSION_POS;
+    header.hashPrevBlock = uint256S("1234");
+    header.hashMerkleRoot = uint256S("5678");
+    header.nTime = 1800000000;
+    header.hashPoSData = uint256S("abcd");
+    CHashWriter expected(SER_GETHASH, 0);
+    expected << header.nVersion << header.hashPrevBlock << header.hashMerkleRoot
+             << header.nTime << header.nBits << header.nNonce << header.hashPoSData;
+    BOOST_CHECK(header.GetHash() == expected.GetHash());
+    for (const int type : {SER_NETWORK, SER_DISK}) {
+        CDataStream stream(type, CLIENT_VERSION);
+        stream << header;
+        BOOST_CHECK_EQUAL(stream.size(), 112U);
+        CBlockHeader decoded;
+        stream >> decoded;
+        BOOST_CHECK(stream.empty());
+        BOOST_CHECK(decoded.hashPoSData == header.hashPoSData);
         BOOST_CHECK(decoded.GetHash() == header.GetHash());
     }
+
+    CBlock malformed(header);
+    malformed.nNonce = 1;
+    BOOST_CHECK(pos::IsPoSHeader(malformed.nVersion, malformed.nBits));
+    CValidationState state;
+    BOOST_CHECK(!CheckBlock(malformed, state, Params().GetConsensus(), false, false, false));
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-pos-pow-fields");
 }
 
 BOOST_AUTO_TEST_CASE(full_block_serialization_ignores_client_version_flag_bits)
@@ -365,7 +486,7 @@ BOOST_AUTO_TEST_CASE(full_block_serialization_ignores_client_version_flag_bits)
 
     CBlock block;
     block.nVersion = 2 | pos::BLOCK_VERSION_POS;
-    block.nBits = 1;
+    block.nBits = 0;
     block.vchBlockSig = {0x30, 0x01, 0x01};
     block.posExtension = MakeExtension();
 
@@ -400,7 +521,7 @@ BOOST_AUTO_TEST_CASE(pos_header_serialization_omits_extension)
     stream >> decoded;
     BOOST_CHECK_EQUAL(ReadCompactSize(stream), 0U);
     BOOST_CHECK(stream.empty());
-    BOOST_CHECK(pos::IsPoSVersion(decoded.nVersion));
+    BOOST_CHECK(pos::IsPoSHeader(decoded.nVersion, decoded.nBits));
     BOOST_CHECK(decoded.vchBlockSig.empty());
     BOOST_CHECK(decoded.posExtension.votes.empty());
     BOOST_CHECK(decoded.posExtension.authorization.stake_proof_hash.IsNull());

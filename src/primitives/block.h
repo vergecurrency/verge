@@ -121,14 +121,14 @@ public:
         READWRITE(nTime);
         READWRITE(nBits);
         READWRITE(nNonce);
-        if (pos::IsPoSVersion(nVersion)) {
+        if (pos::IsPoSHeader(nVersion, nBits)) {
             READWRITE(hashPoSData);
         } else if (ser_action.ForRead()) {
             hashPoSData.SetNull();
         }
         if(ser_action.ForRead()){
             this->hash.SetNull();
-            this->hash = pos::IsPoSVersion(nVersion)
+            this->hash = pos::IsPoSHeader(nVersion, nBits)
                 ? GetSerializedHash() : GetPoWHash(ALGO_SCRYPT);
         }
     }
@@ -195,7 +195,7 @@ public:
     // ppcoin: block signature - signed by one of the coin base txout[N]'s owner
     std::vector<unsigned char> vchBlockSig;
 
-    // Present only when the dedicated PoS version bit is set.
+    // Present only for PoS headers (marker bit and zero difficulty).
     pos::BlockExtension posExtension;
 
     // memory only
@@ -223,7 +223,7 @@ public:
         if (!(s.GetType() & SER_GETHASH) &&
             (!header_only || !ser_action.ForRead())) {
             READWRITE(vchBlockSig);
-            if (!header_only && pos::IsPoSVersion(nVersion)) {
+            if (!header_only && pos::IsPoSHeader(nVersion, nBits)) {
                 READWRITE(posExtension);
             } else if (ser_action.ForRead()) {
                 const_cast<CBlock*>(this)->posExtension = pos::BlockExtension();

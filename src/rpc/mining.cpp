@@ -799,7 +799,7 @@ static UniValue submitblock(const JSONRPCRequest& request)
         return BIP22ValidationResult(preliminaryState);
     }
 
-    if (!pos::IsPoSVersion(block.nVersion) && !CheckBlockSignature(block)) {
+    if (!pos::IsPoSHeader(block.nVersion, block.nBits) && !CheckBlockSignature(block)) {
 #ifdef ENABLE_WALLET
         const auto wallet = GetWalletForJSONRPCRequest(request);
         if (!EnsureWalletIsAvailable(wallet.get(), request.fHelp) ||

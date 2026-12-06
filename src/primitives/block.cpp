@@ -18,9 +18,9 @@
 
 int ALGO = ALGO_SCRYPT;
 
-bool pos::IsPoSVersion(int32_t version)
+bool pos::IsPoSHeader(int32_t version, uint32_t bits)
 {
-    return (version & BLOCK_VERSION_POS) != 0;
+    return (version & BLOCK_VERSION_POS) != 0 && bits == 0;
 }
 
 uint256 CBlockHeader::GetHash() const
@@ -28,8 +28,8 @@ uint256 CBlockHeader::GetHash() const
     if(!this->hash.IsNull()){
         return this->hash;
     }
-    return pos::IsPoSVersion(nVersion) ? GetSerializedHash()
-                                       : GetPoWHash(ALGO_SCRYPT);
+    return pos::IsPoSHeader(nVersion, nBits) ? GetSerializedHash()
+                                           : GetPoWHash(ALGO_SCRYPT);
 }
 
 uint256 CBlockHeader::GetSerializedHash() const 

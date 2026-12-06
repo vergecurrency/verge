@@ -279,7 +279,7 @@ waived.
 
 ## Block Representation
 
-A dedicated version bit identifies PoS. A PoS header appends a 32-byte `hashPoSData` commitment to the canonical PoS extension encoding described below; historical PoW headers retain their original serialization. After activation, the five PoW algorithm version encodings are invalid for new blocks.
+The combination of the dedicated PoS version bit and zero `nBits` identifies a PoS header. The bit alone is insufficient: legacy PoW versions may carry that bit, but valid PoW always has nonzero difficulty. A PoS header appends a 32-byte `hashPoSData` commitment to the canonical PoS extension encoding described below; historical PoW headers retain their original 80-byte serialization and Scrypt block-ID hashing, including when that bit is set. The same discriminator is used for wire and disk decoding, hashing, block indexes, relay, and validation on every network. After activation, the five PoW algorithm version encodings are invalid for new blocks.
 
 For `hashPoSData`, serialize the extension in canonical wire order with
 authentication signatures normalized, then apply the `POS_DATA` tagged hash.
@@ -336,7 +336,7 @@ that request nor reset its 60-second withholding timeout.
 
 ### PoS Block Extension Limits
 
-PoS uses version bit `1 << 15`, which is distinct from the five PoW algorithm bits. The conditional PoS block extension follows the existing transaction vector and block-signature field and contains canonical stake-proof, checkpoint-vote, and equivocation-evidence objects.
+PoS uses version bit `1 << 15` together with zero `nBits`, which distinguishes it from valid legacy PoW even when that version bit is set. The conditional PoS block extension follows the existing transaction vector and block-signature field and contains canonical stake-proof, checkpoint-vote, and equivocation-evidence objects.
 
 | Field | Consensus limit |
 | --- | ---: |

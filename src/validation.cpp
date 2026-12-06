@@ -263,7 +263,7 @@ public:
         }
         return tip != nullptr && m_pos_service_tip == tip &&
             tip->IsValid(BLOCK_VALID_SCRIPTS) &&
-            (!pos::IsPoSVersion(tip->nVersion) || (tip->nStatus & BLOCK_VALID_POS)) &&
+            (!pos::IsPoSHeader(tip->nVersion, tip->nBits) || (tip->nStatus & BLOCK_VALID_POS)) &&
             m_pos_state.BestBlock() == tip->GetBlockHash();
     }
     bool LoadPoSState(CBlockTreeDB& blocktree, const CBlockIndex* tip,
@@ -1268,7 +1268,7 @@ bool ReadBlockFromDisk(CBlock& block, const FlatFilePos& pos, const Consensus::P
 
     // Check the proof fields. Contextual activation checks are performed by
     // block validation, while disk reads still reject malformed headers.
-    const bool valid_proof = pos::IsPoSVersion(block.nVersion)
+    const bool valid_proof = pos::IsPoSHeader(block.nVersion, block.nBits)
         ? block.nBits == 0 && block.nNonce == 0
         : CheckProofOfWork(block.GetPoWHash(block.GetAlgo()), block.nBits,
                            consensusParams);
@@ -2103,7 +2103,7 @@ bool CChainState::ConnectBlock(const CBlock& block, CValidationState& state, CBl
         return false;
     }
     const bool is_pos = consensus.IsPoSActive(pindex->nHeight);
-    if (is_pos != pos::IsPoSVersion(block.nVersion)) {
+    if (is_pos != pos::IsPoSHeader(block.nVersion, block.nBits)) {
         return state.DoS(100, false, REJECT_INVALID,
                          is_pos ? "bad-pow-after-pos" : "bad-pos-before-activation");
     }
@@ -3021,7 +3021,7 @@ bool CChainState::ValidatePoSBranch(CBlockIndex* target,
 {
     AssertLockHeld(cs_main);
     if (target == nullptr) return false;
-    if (!pos::IsPoSVersion(target->nVersion)) {
+    if (!pos::IsPoSHeader(target->nVersion, target->nBits)) {
         return true;
     }
 
@@ -3133,7 +3133,7 @@ void CChainState::PublishPoSBranchValidation(CBlockIndex* target)
     AssertLockHeld(cs_main);
     // Called only by admission/reconsideration after full branch validation.
     for (CBlockIndex* index = target; index != nullptr; index = index->pprev) {
-        const bool is_pos = pos::IsPoSVersion(index->nVersion);
+        const bool is_pos = pos::IsPoSHeader(index->nVersion, index->nBits);
         if (index->IsValid(BLOCK_VALID_SCRIPTS) &&
             (!is_pos || (index->nStatus & BLOCK_VALID_POS))) break;
         assert(!(index->nStatus & BLOCK_FAILED_MASK));
@@ -3165,7 +3165,7 @@ CBlockIndex* CChainState::FindMostWorkChain() {
         const int activation_height = Params().GetConsensus().nPoSActivationHeight;
         const bool pos_candidate = std::any_of(
             setBlockIndexCandidates.begin(), setBlockIndexCandidates.end(),
-            [](const CBlockIndex* index) { return pos::IsPoSVersion(index->nVersion); });
+            [](const CBlockIndex* index) { return pos::IsPoSHeader(index->nVersion, index->nBits); });
         if (Params().GetConsensus().IsPoSActive(chainActive.Height() + 1) || pos_candidate) {
             const pos::Checkpoint& finalized = m_pos_state.Finalized();
             CBlockIndex* finalized_index = finalized.root.IsNull()
@@ -3185,7 +3185,7 @@ CBlockIndex* CChainState::FindMostWorkChain() {
                 }
                 std::shared_ptr<const pos::ForkChoiceSummary> candidate_summary;
                 CValidationState candidate_validation;
-                const bool is_pos = pos::IsPoSVersion(candidate->nVersion);
+                const bool is_pos = pos::IsPoSHeader(candidate->nVersion, candidate->nBits);
                 if (is_pos && !ValidatePoSBranch(candidate, candidate_validation,
                                                 Params(), &candidate_summary)) {
                     continue;
@@ -3522,7 +3522,7 @@ bool CChainState::ActivateBestChain(CValidationState &state, const CChainParams&
                 blocks_connected = true;
 
                 if (fInvalidFound ||
-                    (!pos::IsPoSVersion(pindexMostWork->nVersion) &&
+                    (!pos::IsPoSHeader(pindexMostWork->nVersion, pindexMostWork->nBits) &&
                      chainparams.GetConsensus().IsPoSActive(chainActive.Height() + 1))) {
                     // Wipe cache, we may need another branch now.
                     // Reindex can first select the PoW anchor; continue into
@@ -3625,7 +3625,7 @@ bool CChainState::PreciousBlock(CValidationState& state, const CChainParams& par
             nBlockReverseSequenceId--;
         }
         if (pindex->IsValid(BLOCK_VALID_TRANSACTIONS) && pindex->nChainTx &&
-            (!pos::IsPoSVersion(pindex->nVersion) ||
+            (!pos::IsPoSHeader(pindex->nVersion, pindex->nBits) ||
              (pindex->nStatus & BLOCK_VALID_POS))) {
             setBlockIndexCandidates.insert(pindex);
             PruneBlockIndexCandidates();
@@ -3702,9 +3702,9 @@ bool CChainState::InvalidateBlock(CValidationState& state, const CChainParams& c
     while (it != mapBlockIndex.end()) {
         if (it->second->IsValid(BLOCK_VALID_TRANSACTIONS) &&
             it->second->nChainTx &&
-            (!pos::IsPoSVersion(it->second->nVersion) ||
+            (!pos::IsPoSHeader(it->second->nVersion, it->second->nBits) ||
              (it->second->nStatus & BLOCK_VALID_POS)) &&
-            (pos::IsPoSVersion(it->second->nVersion) ||
+            (pos::IsPoSHeader(it->second->nVersion, it->second->nBits) ||
              !setBlockIndexCandidates.value_comp()(it->second, chainActive.Tip()))) {
             setBlockIndexCandidates.insert(it->second);
         }
@@ -3739,9 +3739,9 @@ bool CChainState::ResetBlockFailureFlags(CBlockIndex *pindex) {
             setDirtyBlockIndex.insert(it->second);
             if (it->second->IsValid(BLOCK_VALID_TRANSACTIONS) &&
                 it->second->nChainTx &&
-                (!pos::IsPoSVersion(it->second->nVersion) ||
+                (!pos::IsPoSHeader(it->second->nVersion, it->second->nBits) ||
                  (it->second->nStatus & BLOCK_VALID_POS)) &&
-                (pos::IsPoSVersion(it->second->nVersion) ||
+                (pos::IsPoSHeader(it->second->nVersion, it->second->nBits) ||
                  setBlockIndexCandidates.value_comp()(chainActive.Tip(), it->second))) {
                 setBlockIndexCandidates.insert(it->second);
             }
@@ -3750,7 +3750,7 @@ bool CChainState::ResetBlockFailureFlags(CBlockIndex *pindex) {
                 pindexBestInvalid = nullptr;
             }
             m_failed_blocks.erase(it->second);
-            if (pos::IsPoSVersion(it->second->nVersion) &&
+            if (pos::IsPoSHeader(it->second->nVersion, it->second->nBits) &&
                 (it->second->nStatus & BLOCK_HAVE_DATA)) {
                 pos_rechecks.push_back(it->second);
             }
@@ -3825,7 +3825,7 @@ CBlockIndex* CChainState::AddToBlockIndex(const CBlockHeader& block)
     pindexNew->nTimeMax = (pindexNew->pprev ? std::max(pindexNew->pprev->nTimeMax, pindexNew->nTime) : pindexNew->nTime);
     pindexNew->nChainWork = (pindexNew->pprev ? pindexNew->pprev->nChainWork : 0) + GetBlockProof(*pindexNew);
     pindexNew->RaiseValidity(BLOCK_VALID_TREE);
-    if (!pos::IsPoSVersion(block.nVersion) &&
+    if (!pos::IsPoSHeader(block.nVersion, block.nBits) &&
         (pindexBestHeader == nullptr ||
          CBlockIndexWorkComparator()(pindexBestHeader, pindexNew)))
         pindexBestHeader = pindexNew;
@@ -3864,9 +3864,9 @@ void CChainState::ReceivedBlockTransactions(const CBlock& block, CBlockIndex* pi
                 LOCK(cs_nBlockSequenceId);
                 pindex->nSequenceId = nBlockSequenceId++;
             }
-            const bool pos_ready = !pos::IsPoSVersion(pindex->nVersion) ||
+            const bool pos_ready = !pos::IsPoSHeader(pindex->nVersion, pindex->nBits) ||
                 (pindex->nStatus & BLOCK_VALID_POS);
-            if (pos_ready && (pos::IsPoSVersion(pindex->nVersion) ||
+            if (pos_ready && (pos::IsPoSHeader(pindex->nVersion, pindex->nBits) ||
                 chainActive.Tip() == nullptr ||
                 !setBlockIndexCandidates.value_comp()(pindex, chainActive.Tip()))) {
                 setBlockIndexCandidates.insert(pindex);
@@ -3963,7 +3963,7 @@ static bool FindUndoPos(CValidationState &state, int nFile, FlatFilePos &pos, ui
 
 static bool CheckBlockHeader(const CBlockHeader& block, CValidationState& state, const Consensus::Params& consensusParams, bool fCheckPOW = true)
 {
-    if (pos::IsPoSVersion(block.nVersion)) {
+    if (pos::IsPoSHeader(block.nVersion, block.nBits)) {
         if (block.nBits != 0 || block.nNonce != 0) {
             return state.DoS(100, false, REJECT_INVALID, "bad-pos-pow-fields", false,
                              "PoS block has nonzero proof-of-work fields");
@@ -4024,13 +4024,13 @@ bool CheckBlock(const CBlock& block, CValidationState& state, const Consensus::P
 
     // A different extension under the same header is a bad payload, not an
     // invalid block ID. Check before AcceptBlockHeader can index that ID.
-    if (pos::IsPoSVersion(block.nVersion) &&
+    if (pos::IsPoSHeader(block.nVersion, block.nBits) &&
         block.hashPoSData != pos::ComputePoSDataHash(block.posExtension)) {
         return state.DoS(100, false, REJECT_INVALID, "bad-pos-data-hash", true,
                          "PoS extension does not match its header commitment");
     }
 
-    if (pos::IsPoSVersion(block.nVersion) &&
+    if (pos::IsPoSHeader(block.nVersion, block.nBits) &&
         block.posExtension.version != pos::HYBRID_POS_OBJECT_VERSION) {
         return state.DoS(100, false, REJECT_INVALID, "bad-pos-authentication-scheme");
     }
@@ -4039,7 +4039,7 @@ bool CheckBlock(const CBlock& block, CValidationState& state, const Consensus::P
     // candidate ID. Reject a damaged signature before any permanent-invalidity
     // checks, so it cannot poison another payload carrying the valid signature.
     bool signature_valid = true;
-    if (pos::IsPoSVersion(block.nVersion)) {
+    if (pos::IsPoSHeader(block.nVersion, block.nBits)) {
         const auto& authorization = block.posExtension.authorization;
         const auto* classical_key = block.posExtension.stake_proof.signing_public_key;
         pos::experimental::HybridPublicKey key;
@@ -4057,13 +4057,13 @@ bool CheckBlock(const CBlock& block, CValidationState& state, const Consensus::P
         return state.DoS(100, false, REJECT_INVALID, "bad-pos-signature", true,
                          "Invalid PoS block authorization signature");
     }
-    if (pos::IsPoSVersion(block.nVersion) && !block.vchBlockSig.empty()) {
+    if (pos::IsPoSHeader(block.nVersion, block.nBits) && !block.vchBlockSig.empty()) {
         return state.DoS(100, false, REJECT_INVALID, "bad-pos-legacy-signature", true,
                          "PoS block contains a legacy block signature");
     }
 
     // Size limits
-    const bool proof_of_stake = pos::IsPoSVersion(block.nVersion);
+    const bool proof_of_stake = pos::IsPoSHeader(block.nVersion, block.nBits);
     const unsigned int max_block_weight = GetMaxBlockWeight(proof_of_stake);
     if (block.vtx.empty() || block.vtx.size() > max_block_weight / WITNESS_SCALE_FACTOR || ::GetSerializeSize(block, SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS) * WITNESS_SCALE_FACTOR > max_block_weight)
         return state.DoS(100, false, REJECT_INVALID, "bad-blk-length", false, "size limits failed");
@@ -4100,7 +4100,7 @@ bool CheckBlock(const CBlock& block, CValidationState& state, const Consensus::P
     if (nSigOps * WITNESS_SCALE_FACTOR > GetMaxBlockSigOpsCost(proof_of_stake))
         return state.DoS(100, false, REJECT_INVALID, "bad-blk-sigops", false, "out-of-bounds SigOpCount");
 
-    if (pos::IsPoSVersion(block.nVersion)) {
+    if (pos::IsPoSHeader(block.nVersion, block.nBits)) {
         if (pos::CheckStructure(block.posExtension) != pos::StructureError::NONE) {
             return state.DoS(100, false, REJECT_INVALID, "bad-pos-extension", true,
                              "PoS block extension failed structural validation");
@@ -4200,7 +4200,7 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, CValidationSta
 
     const Consensus::Params& consensusParams = params.GetConsensus();
     const bool pos_active = consensusParams.IsPoSActive(nHeight);
-    const bool is_pos = pos::IsPoSVersion(block.nVersion);
+    const bool is_pos = pos::IsPoSHeader(block.nVersion, block.nBits);
     if (pos_active != is_pos) {
         return state.DoS(100, false, REJECT_INVALID,
                          pos_active ? "bad-pow-after-pos" : "bad-pos-before-activation",
@@ -4472,8 +4472,8 @@ bool CChainState::AcceptBlockHeader(const CBlockHeader& block, CValidationState&
         pindexPrev = (*mi).second;
         if (pindexPrev->nStatus & BLOCK_FAILED_MASK)
             return state.DoS(100, error("%s: prev block invalid", __func__), REJECT_INVALID, "bad-prevblk");
-        if (pos::IsPoSVersion(block.nVersion) &&
-            pos::IsPoSVersion(pindexPrev->nVersion) &&
+        if (pos::IsPoSHeader(block.nVersion, block.nBits) &&
+            pos::IsPoSHeader(pindexPrev->nVersion, pindexPrev->nBits) &&
             !(pindexPrev->nStatus & BLOCK_VALID_POS)) {
             return state.Invalid(false, REJECT_INVALID,
                                  "pos-parent-not-validated",
@@ -4565,7 +4565,7 @@ bool CChainState::AcceptBlock(const std::shared_ptr<const CBlock>& pblock, CVali
     CBlockIndex *&pindex = ppindex ? *ppindex : pindexDummy;
 
     bool pos_prevalidated = false;
-    if (pos::IsPoSVersion(block.nVersion)) {
+    if (pos::IsPoSHeader(block.nVersion, block.nBits)) {
         // PoS headers do not prove scarce work. Authenticate the complete
         // candidate in a disposable branch view before allocating index/disk
         // entries. A temporary index supplies ancestry without publishing it.
@@ -4614,7 +4614,7 @@ bool CChainState::AcceptBlock(const std::shared_ptr<const CBlock>& pblock, CVali
     // TODO: deal better with return value and error conditions for duplicate
     // and unrequested blocks.
     if (fAlreadyHave) {
-        if (pos::IsPoSVersion(block.nVersion) &&
+        if (pos::IsPoSHeader(block.nVersion, block.nBits) &&
             !(pindex->nStatus & BLOCK_VALID_POS)) {
             if (!CheckBlock(block, state, chainparams.GetConsensus()) ||
                 !ContextualCheckBlock(block, state,
@@ -4673,7 +4673,7 @@ bool CChainState::AcceptBlock(const std::shared_ptr<const CBlock>& pblock, CVali
             return false;
         }
         ReceivedBlockTransactions(block, pindex, blockPos, chainparams.GetConsensus());
-        if (pos::IsPoSVersion(block.nVersion)) {
+        if (pos::IsPoSHeader(block.nVersion, block.nBits)) {
             if (!pos_prevalidated && !ValidatePoSBranch(pindex, state, chainparams)) {
                 if (state.IsInvalid() && !state.CorruptionPossible()) {
                     InvalidBlockFound(pindex, state);
@@ -4718,7 +4718,7 @@ bool ProcessNewBlock(const CChainParams& chainparams, const std::shared_ptr<cons
 
         const CBlockIndex* known = LookupBlockIndex(pblock->GetHash());
         const bool new_pos_download = source_peer >= 0 &&
-            pos::IsPoSVersion(pblock->nVersion) &&
+            pos::IsPoSHeader(pblock->nVersion, pblock->nBits) &&
             (known == nullptr || !(known->nStatus & BLOCK_VALID_POS));
         if (ret) {
             // Store to disk
@@ -5060,7 +5060,7 @@ bool CChainState::LoadBlockIndex(const CChainParams& chainparams, const Consensu
         }
         if (pindex->IsValid(BLOCK_VALID_TRANSACTIONS) &&
             (pindex->nChainTx || pindex->pprev == nullptr) &&
-            (!pos::IsPoSVersion(pindex->nVersion) ||
+            (!pos::IsPoSHeader(pindex->nVersion, pindex->nBits) ||
              (pindex->nStatus & BLOCK_VALID_POS)))
             setBlockIndexCandidates.insert(pindex);
         if (pindex->nStatus & BLOCK_FAILED_MASK && (!pindexBestInvalid || pindex->nChainWork > pindexBestInvalid->nChainWork))
@@ -5068,7 +5068,7 @@ bool CChainState::LoadBlockIndex(const CChainParams& chainparams, const Consensu
         if (pindex->pprev)
             pindex->BuildSkip();
         if (pindex->IsValid(BLOCK_VALID_TREE) &&
-            (!pos::IsPoSVersion(pindex->nVersion) ||
+            (!pos::IsPoSHeader(pindex->nVersion, pindex->nBits) ||
              (pindex->nStatus & BLOCK_VALID_POS)) &&
             (pindexBestHeader == nullptr ||
              CBlockIndexWorkComparator()(pindexBestHeader, pindex)))
@@ -5304,7 +5304,7 @@ bool CChainState::LoadPoSState(CBlockTreeDB& blocktree,
     authorization_pool.Clear();
     std::vector<const CBlockIndex*> recent_pos_blocks;
     for (const CBlockIndex* index = tip;
-         index != nullptr && pos::IsPoSVersion(index->nVersion) &&
+         index != nullptr && pos::IsPoSHeader(index->nVersion, index->nBits) &&
          recent_pos_blocks.size() <
              pos::MAX_BLOCK_AUTHORIZATION_POOL_ENTRIES;
          index = index->pprev) {
@@ -5656,7 +5656,7 @@ bool CChainState::RewindBlockIndex(const CChainParams& params, int nStartHeight)
             }
         } else if (pindexIter->IsValid(BLOCK_VALID_TRANSACTIONS) &&
                    pindexIter->nChainTx &&
-                   (!pos::IsPoSVersion(pindexIter->nVersion) ||
+                   (!pos::IsPoSHeader(pindexIter->nVersion, pindexIter->nBits) ||
                     (pindexIter->nStatus & BLOCK_VALID_POS))) {
             setBlockIndexCandidates.insert(pindexIter);
         }
@@ -5874,7 +5874,7 @@ bool LoadExternalBlockFile(const CChainParams& chainparams, FILE* fileIn, FlatFi
                 nRewind = blkdat.GetPos();
 
                 uint256 hash = block.GetHash();
-                if (pos::IsPoSVersion(block.nVersion)) {
+                if (pos::IsPoSHeader(block.nVersion, block.nBits)) {
                     // Establish the imported parent state before validating the
                     // next PoS extension, rather than replaying all PoW per block.
                     CValidationState state;
@@ -6049,7 +6049,7 @@ void CChainState::CheckBlockIndex(const Consensus::Params& consensusParams)
         }
         const bool pos_candidate_selection =
             consensusParams.IsPoSActive(chainActive.Height() + 1);
-        const bool pos_index = pos::IsPoSVersion(pindex->nVersion);
+        const bool pos_index = pos::IsPoSHeader(pindex->nVersion, pindex->nBits);
         if (pos_index && !(pindex->nStatus & BLOCK_VALID_POS)) {
             assert(setBlockIndexCandidates.count(pindex) == 0);
         } else if (pos_candidate_selection || pos_index) {

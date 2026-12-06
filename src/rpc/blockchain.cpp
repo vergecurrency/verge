@@ -175,7 +175,7 @@ static UniValue PoSBlockToJSON(const CBlock& block, const CBlockIndex* index)
 
 static void AddBlockStatistics(const CBlock& block, UniValue& result, int height)
 {
-    const bool is_pos = pos::IsPoSVersion(block.nVersion);
+    const bool is_pos = pos::IsPoSHeader(block.nVersion, block.nBits);
     const Consensus::Params& params = Params().GetConsensus();
     uint64_t transaction_bytes = 0;
     PoSAmountStats bonds, unbonds, pq_payments;
@@ -320,7 +320,7 @@ double GetDifficulty(const CBlockIndex* blockindex)
     {
         return 1.0;
     }
-    if (pos::IsPoSVersion(blockindex->nVersion) ||
+    if (pos::IsPoSHeader(blockindex->nVersion, blockindex->nBits) ||
         (blockindex->nBits & 0x00ffffff) == 0) {
         return 0.0;
     }
@@ -363,7 +363,7 @@ UniValue blockheaderToJSON(const CBlockIndex* tip, const CBlockIndex* blockindex
     result.pushKV("height", blockindex->nHeight);
     result.pushKV("version", blockindex->nVersion);
     result.pushKV("versionHex", strprintf("%08x", blockindex->nVersion));
-    result.pushKV("proof", pos::IsPoSVersion(blockindex->nVersion) ? "pos" : "pow");
+    result.pushKV("proof", pos::IsPoSHeader(blockindex->nVersion, blockindex->nBits) ? "pos" : "pow");
     result.pushKV("merkleroot", blockindex->hashMerkleRoot.GetHex());
     result.pushKV("time", (int64_t)blockindex->nTime);
     result.pushKV("mediantime", (int64_t)blockindex->GetMedianTimePast());
@@ -395,7 +395,7 @@ UniValue blockToJSON(const CBlock& block, const CBlockIndex* tip, const CBlockIn
     result.pushKV("height", blockindex->nHeight);
     result.pushKV("version", block.nVersion);
     result.pushKV("versionHex", strprintf("%08x", block.nVersion));
-    result.pushKV("proof", pos::IsPoSVersion(block.nVersion) ? "pos" : "pow");
+    result.pushKV("proof", pos::IsPoSHeader(block.nVersion, block.nBits) ? "pos" : "pow");
     result.pushKV("merkleroot", block.hashMerkleRoot.GetHex());
     UniValue txs(UniValue::VARR);
     for(const auto& tx : block.vtx)
@@ -419,7 +419,7 @@ UniValue blockToJSON(const CBlock& block, const CBlockIndex* tip, const CBlockIn
     result.pushKV("nTx", (uint64_t)blockindex->nTx);
     result.pushKV("signature", HexStr(block.vchBlockSig.begin(), block.vchBlockSig.end()));
     AddBlockStatistics(block, result, blockindex->nHeight);
-    if (pos::IsPoSVersion(block.nVersion)) {
+    if (pos::IsPoSHeader(block.nVersion, block.nBits)) {
         result.pushKV("pos", PoSBlockToJSON(block, blockindex));
     }
 
@@ -1741,7 +1741,7 @@ static UniValue getposinfo(const JSONRPCRequest& request)
                 static_cast<uint64_t>(slot.slot_in_epoch) + 1;
             uint64_t epoch_blocks = 0;
             for (const CBlockIndex* index = tip;
-                 index != nullptr && pos::IsPoSVersion(index->nVersion);
+                 index != nullptr && pos::IsPoSHeader(index->nVersion, index->nBits);
                  index = index->pprev) {
                 pos::SlotInfo index_slot;
                 if (!pos::GetSlotInfo(final_pow->nTime, index->nTime, params,
@@ -2145,7 +2145,7 @@ static UniValue BuildPoSNetworkStats(const CBlockIndex* tip, const pos::State& s
     production.pushKV("available", has_slot);
     if (has_slot) {
         uint64_t epoch_blocks = 0;
-        for (const CBlockIndex* index = tip; index != nullptr && pos::IsPoSVersion(index->nVersion);
+        for (const CBlockIndex* index = tip; index != nullptr && pos::IsPoSHeader(index->nVersion, index->nBits);
              index = index->pprev) {
             pos::SlotInfo slot;
             if (!pos::GetSlotInfo(final_pow->nTime, index->nTime, params, slot) ||

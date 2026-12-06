@@ -415,7 +415,7 @@ bool CBlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& consensusParams, 
                 pindexNew->nStatus        = diskindex.nStatus;
                 pindexNew->nTx            = diskindex.nTx;
 
-                const bool is_pos = pos::IsPoSVersion(pindexNew->nVersion);
+                const bool is_pos = pos::IsPoSHeader(pindexNew->nVersion, pindexNew->nBits);
                 if (is_pos) {
                     if (!consensusParams.IsPoSActive(pindexNew->nHeight) ||
                         pindexNew->nBits != 0 || pindexNew->nNonce != 0) {

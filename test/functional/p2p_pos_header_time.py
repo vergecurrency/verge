@@ -155,7 +155,7 @@ class PoSHeaderTimeTest(VergeTestFramework):
         third = producer.generatestake()
         third_header = producer.getblockheader(third, False)
         malformed = bytearray.fromhex(third_header)
-        struct.pack_into("<I", malformed, 72, 1)  # Nonzero nBits.
+        struct.pack_into("<I", malformed, 76, 1)  # Nonzero PoS nonce.
         peer.send_and_ping(PoSHeaderMessage(malformed.hex()))
         assert_equal(observer.getpeerinfo()[0]["banscore"], 20)
 

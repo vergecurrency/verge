@@ -28,8 +28,10 @@ BOOST_AUTO_TEST_CASE(fixed_sizes_and_versions)
     BOOST_CHECK_EQUAL(GetSerializeSize(vote_evidence, SER_NETWORK, 0), 459U);
     BOOST_CHECK(pos::HasSupportedVersion(proof));
     BOOST_CHECK(pos::HasSupportedVersion(vote));
-    BOOST_CHECK(pos::IsPoSVersion(pos::BLOCK_VERSION_POS));
-    BOOST_CHECK(!pos::IsPoSVersion(0));
+    BOOST_CHECK(pos::IsPoSHeader(pos::BLOCK_VERSION_POS, 0));
+    BOOST_CHECK(!pos::IsPoSHeader(pos::BLOCK_VERSION_POS, 0x207fffff));
+    BOOST_CHECK(!pos::IsPoSHeader(0, 0));
+    BOOST_CHECK(!pos::IsPoSHeader(0, 0x207fffff));
 
     proof.version = pos::PUBLIC_STAKE_PROOF_VERSION;
     BOOST_CHECK(pos::HasSupportedVersion(proof));

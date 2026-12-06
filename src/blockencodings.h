@@ -164,7 +164,7 @@ public:
         READWRITE(header);
         READWRITE(nonce);
         READWRITE(vchBlockSig);
-        if (pos::IsPoSVersion(header.nVersion)) {
+        if (pos::IsPoSHeader(header.nVersion, header.nBits)) {
             READWRITE(posExtension);
         } else if (ser_action.ForRead()) {
             posExtension = pos::BlockExtension();

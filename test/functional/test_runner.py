@@ -85,6 +85,7 @@ BASE_SCRIPTS = [
     'feature_pos_public_eligibility.py',
     'feature_pos_post_quantum.py',
     'feature_pos_transition.py',
+    'feature_pos_pow_compatibility.py',
     'feature_pos_fork_tree.py',
     'feature_pos_crash_recovery.py',
     'feature_pos_storage.py',

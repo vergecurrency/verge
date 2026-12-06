@@ -253,7 +253,8 @@ void ClearAuthenticationSignature(CheckpointVote& vote);
 bool HasSupportedVersion(const StakeProof& proof);
 bool HasSupportedVersion(const CheckpointVote& vote);
 bool HasSupportedVersion(const BlockAuthorization& authorization);
-bool IsPoSVersion(int32_t version);
+// Legacy PoW may set the marker bit, but valid PoW difficulty is never zero.
+bool IsPoSHeader(int32_t version, uint32_t bits);
 StructureError CheckStructure(const StakeProof& proof);
 StructureError CheckStructure(const CheckpointVote& vote);
 StructureError CheckStructure(const BlockAuthorization& authorization);
