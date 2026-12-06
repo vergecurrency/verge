@@ -19,6 +19,7 @@ class PoSInfoTest(VergeTestFramework):
         self.extra_args = [["-without-tor", "-posactivationheight=1500"]]
 
     def check_counts(self, bonds, rewards, withdrawals):
+        self.check_pq_contract()
         info = self.nodes[0].getposinfo()
         assert_equal(info["tracked_bonds"], bonds)
         assert_equal(info["unique_reward_keys"], rewards)
@@ -37,6 +38,61 @@ class PoSInfoTest(VergeTestFramework):
         assert_equal(stats["bonds"]["unbonding_totals_available"], False)
         assert "peers" not in stats
         return stats
+
+    def check_pq_contract(self):
+        node = self.nodes[0]
+        info = node.getpqinfo()
+        height = node.getblockcount()
+        assert_equal(info["schema_version"], 1)
+        assert_equal(info["network"], "regtest")
+        assert_equal(info["network_id"], 3)
+        assert_equal(info["genesis_hash"], node.getblockhash(0))
+        assert_equal(info["atomic_units_per_coin"], 1000000)
+        assert_equal(info["activation"], {"bond_rules_height": 1, "pq_spending_height": 1, "pos_height": 1500})
+        chain = info["chain"]
+        assert_equal(chain["height"], height)
+        assert_equal(chain["best_block_hash"], node.getbestblockhash())
+        assert_equal(chain["pos_active"], height >= 1500)
+        assert_equal(chain["next_block_height"], height + 1)
+        assert_equal(chain["next_block_proof"], "pos" if height + 1 >= 1500 else "pow")
+        assert_equal(chain["pq_spending_active"], True)
+        assert isinstance(chain["initial_block_download"], bool)
+        assert isinstance(chain["current_for_services"], bool)
+        addresses = info["addresses"]
+        assert_equal(addresses["hrp"], "vergeqxreg")
+        assert_equal(addresses["accepted_hrps"], ["vergeqxreg", "xvgrpq"])
+        assert_equal(addresses["encoding"], "bech32m")
+        assert_equal(addresses["has_witness_version"], False)
+        assert_equal(addresses["single_key_payload_bytes"], 32)
+        assert_equal(addresses["multisig_payload_bytes"], 33)
+        assert_equal(addresses["multisig_payload_version"], 1)
+        assert_equal(info["headers"], {
+            "pow_bytes": 80, "pos_bytes": 112, "pos_version_bit": 1 << 15,
+            "pos_discriminator_nbits": 0, "pos_required_nonce": 0,
+            "pow_block_id_hash": "scrypt-1024-1-1-256", "pos_block_id_hash": "sha256d"})
+        assert_equal(info["transactions"], {
+            "timestamp": True, "segwit": False, "pos_version": 0x05475658,
+            "pos_replay_marker": 0x47565800, "pos_sighash_flag": 0x40})
+        signing = info["signing"]
+        assert_equal(signing["algorithm"], "ML-DSA-44")
+        assert_equal(signing["backend_available"], True)
+        assert_equal(signing["key_seed_bytes"], 32)
+        assert_equal(signing["public_key_bytes"], 1312)
+        assert_equal(signing["signature_bytes"], 2420)
+        assert_equal(signing["key_id_domain"], "Verge/PQKey/MLDSA44/v1")
+        assert_equal(signing["transaction_context"], "Verge/Transaction/MLDSA44/v1")
+        assert_equal(signing["pos_replay_domain"], "VergePoS/TxSignature/v1")
+        limits = info["limits"]
+        assert_equal(limits["next_block_max_bytes"], 8000000 if height + 1 >= 1500 else 1000000)
+        assert_equal(limits["next_block_max_weight"], limits["next_block_max_bytes"] * 4)
+        assert_equal(limits["pre_pos_script_sig_max_bytes"], 10000)
+        assert_equal(limits["pq_multisig_script_sig_max_bytes"], 20000)
+        assert_equal(limits["pq_signature_sigop_cost"], 200)
+        # No wallet-specific state or private material is part of this contract.
+        assert_equal(set(info), {"schema_version", "network", "network_id", "genesis_hash",
+                               "atomic_units_per_coin", "chain", "activation", "addresses",
+                               "headers", "transactions", "signing", "limits"})
+        return info
 
     def check_block(self, block_hash):
         node = self.nodes[0]
@@ -145,6 +201,7 @@ class PoSInfoTest(VergeTestFramework):
             node.generatetoaddress(min(100, 1499 - node.getblockcount()), mining)
         stats = node.getposnetworkstats()
         assert_equal(stats["rules"]["next_block_max_bytes"], 8000000)
+        self.check_pq_contract()  # Last PoW tip describes the first PQPoS candidate.
         assert_equal(stats["bonds"]["eligible"]["count"], 2)
         self.timestamp = node.getblockheader(node.getbestblockhash())["time"] // 30 * 30
         first_pos = self.stake()
@@ -152,6 +209,11 @@ class PoSInfoTest(VergeTestFramework):
         assert_equal(node.getposinfo()["active"], True)
         assert_equal(self.check_finality_protection(), {})
         self.check_counts(3, 2, 2)
+        self.log.info("PQ capability context follows rollback across the proof transition")
+        node.invalidateblock(first_pos)
+        assert_equal(self.check_pq_contract()["chain"]["pos_active"], False)
+        node.reconsiderblock(first_pos)
+        assert_equal(self.check_pq_contract()["chain"]["pos_active"], True)
 
         self.log.info("Mature bonds await the delayed snapshot; wall-clock health advances even without blocks")
         self.stake()
@@ -233,6 +295,8 @@ class PoSInfoTest(VergeTestFramework):
         self.check_counts(0, 0, 0)
         self.check_block(tip)
         assert_raises_rpc_error(-1, "getposnetworkstats", node.getposnetworkstats, True)
+        assert "no wallet" in node.help("getpqinfo")
+        assert_raises_rpc_error(-1, "getpqinfo", node.getpqinfo, True)
 
 
 if __name__ == "__main__":

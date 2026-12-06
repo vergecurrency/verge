@@ -24,12 +24,14 @@
 #include <policy/policy.h>
 #include <pos/consensus.h>
 #include <pos/primitives.h>
+#include <pos/pqcrypto.h>
 #include <pos/state.h>
 #include <pos/validation.h>
 #include <pos/votepool.h>
 #include <primitives/transaction.h>
 #include <rpc/server.h>
 #include <script/pq.h>
+#include <script/interpreter.h>
 #include <streams.h>
 #include <sync.h>
 #include <timedata.h>
@@ -1600,6 +1602,124 @@ UniValue getblockchaininfo(const JSONRPCRequest& request)
     return obj;
 }
 
+static UniValue getpqinfo(const JSONRPCRequest& request)
+{
+    if (request.fHelp || !request.params.empty()) {
+        throw std::runtime_error(
+            "getpqinfo\n"
+            "Returns schema-versioned public PQ/PQPoS network capabilities and the active chain context.\n"
+            "Available before and after activation; no wallet, txindex or posutxoindex is required.\n"
+            "Static network, activation, addresses, headers, transactions and signing objects describe\n"
+            "the configured protocol, not whether an operation is currently permitted. Consult chain\n"
+            "for tip identity, synchronization and next-block activation status.\n"
+            "This does not export keys or specify the Core wallet's key derivation. Clients must pin\n"
+            "their expected network/genesis and supported rules; server metadata is not a trust root.\n"
+            "\nResult objects: schema_version, network, network_id, genesis_hash, atomic_units_per_coin,\n"
+            "chain, activation, addresses, headers, transactions, signing, limits.\n"
+            "Amounts and sizes are integer atomic units and bytes, respectively.\n"
+            "\nExamples:\n"
+            + HelpExampleCli("getpqinfo", "")
+            + HelpExampleRpc("getpqinfo", ""));
+    }
+
+    const bool backend_available = pos::experimental::MLDSA44Available();
+    LOCK(cs_main);
+    const CBlockIndex* tip = chainActive.Tip();
+    if (tip == nullptr) {
+        throw JSONRPCError(RPC_CLIENT_IN_INITIAL_DOWNLOAD, "Active chain is not initialized");
+    }
+    const CChainParams& chainparams = Params();
+    const Consensus::Params& params = chainparams.GetConsensus();
+    const int next_height = tip->nHeight + 1;
+    const bool next_pos = params.IsPoSActive(next_height);
+
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("schema_version", 1);
+    result.pushKV("network", chainparams.NetworkIDString());
+    result.pushKV("network_id", static_cast<uint64_t>(params.nPoSNetworkId));
+    result.pushKV("genesis_hash", chainparams.GenesisBlock().GetHash().GetHex());
+    result.pushKV("atomic_units_per_coin", static_cast<int64_t>(COIN));
+
+    UniValue chain(UniValue::VOBJ);
+    chain.pushKV("height", tip->nHeight);
+    chain.pushKV("best_block_hash", tip->GetBlockHash().GetHex());
+    chain.pushKV("initial_block_download", IsInitialBlockDownload());
+    chain.pushKV("current_for_services", IsChainCurrentForServices());
+    chain.pushKV("pos_active", params.IsPoSActive(tip->nHeight));
+    chain.pushKV("next_block_height", next_height);
+    chain.pushKV("next_block_proof", next_pos ? "pos" : "pow");
+    chain.pushKV("pq_spending_active", params.ArePQRulesActive(next_height));
+    result.pushKV("chain", chain);
+
+    UniValue activation(UniValue::VOBJ);
+    activation.pushKV("bond_rules_height", params.nPoSBondRulesHeight);
+    activation.pushKV("pq_spending_height", params.nPoSBondRulesHeight);
+    activation.pushKV("pos_height", params.nPoSActivationHeight);
+    result.pushKV("activation", activation);
+
+    UniValue addresses(UniValue::VOBJ), accepted_hrps(UniValue::VARR);
+    addresses.pushKV("encoding", "bech32m");
+    addresses.pushKV("hrp", chainparams.Bech32PQHRP());
+    accepted_hrps.push_back(chainparams.Bech32PQHRP());
+    const std::string& network = chainparams.NetworkIDString();
+    if (network == CBaseChainParams::MAIN) accepted_hrps.push_back("xvgpq");
+    else if (network == CBaseChainParams::TESTNET) accepted_hrps.push_back("xvgtpq");
+    else if (network == CBaseChainParams::REGTEST) accepted_hrps.push_back("xvgrpq");
+    addresses.pushKV("accepted_hrps", accepted_hrps);
+    addresses.pushKV("has_witness_version", false);
+    addresses.pushKV("key_id_bytes", 32);
+    addresses.pushKV("single_key_payload_bytes", 32);
+    addresses.pushKV("single_key_script_type", "pq_keyhash");
+    addresses.pushKV("multisig_payload_version", 1);
+    addresses.pushKV("multisig_payload_bytes", 33);
+    addresses.pushKV("multisig_script_type", "pq_multisig");
+    result.pushKV("addresses", addresses);
+
+    UniValue headers(UniValue::VOBJ);
+    headers.pushKV("pow_bytes", 80);
+    headers.pushKV("pos_bytes", 112);
+    headers.pushKV("pos_version_bit", static_cast<uint64_t>(pos::BLOCK_VERSION_POS));
+    headers.pushKV("pos_discriminator_nbits", 0);
+    headers.pushKV("pos_required_nonce", 0);
+    headers.pushKV("pow_block_id_hash", "scrypt-1024-1-1-256");
+    headers.pushKV("pos_block_id_hash", "sha256d");
+    result.pushKV("headers", headers);
+
+    UniValue transactions(UniValue::VOBJ);
+    transactions.pushKV("timestamp", true);
+    transactions.pushKV("segwit", false);
+    transactions.pushKV("pos_version", TRANSACTION_VERSION_POS_REPLAY_PROTECTED);
+    transactions.pushKV("pos_replay_marker", static_cast<uint64_t>(TRANSACTION_POS_REPLAY_MARKER));
+    transactions.pushKV("pos_sighash_flag", SIGHASH_POS_FORKID);
+    result.pushKV("transactions", transactions);
+
+    UniValue signing(UniValue::VOBJ);
+    signing.pushKV("algorithm", "ML-DSA-44");
+    signing.pushKV("backend_available", backend_available);
+    signing.pushKV("key_seed_bytes", static_cast<uint64_t>(pos::experimental::MLDSA44_SEED_SIZE));
+    signing.pushKV("public_key_bytes", static_cast<uint64_t>(PQ_PUBLIC_KEY_BYTES));
+    signing.pushKV("signature_bytes", static_cast<uint64_t>(PQ_SIGNATURE_BYTES));
+    signing.pushKV("key_id_hash", "sha256d");
+    signing.pushKV("key_id_domain", "Verge/PQKey/MLDSA44/v1");
+    const auto& context = pos::experimental::PQTransactionContext();
+    signing.pushKV("transaction_context", std::string(context.begin(), context.end()));
+    signing.pushKV("pos_replay_domain", "VergePoS/TxSignature/v1");
+    signing.pushKV("producer_authentication", "schnorr-mldsa44-v2");
+    signing.pushKV("eligibility_scheme", "public-stake-weighted-v1");
+    result.pushKV("signing", signing);
+
+    UniValue limits(UniValue::VOBJ);
+    limits.pushKV("next_block_max_weight", static_cast<uint64_t>(GetMaxBlockWeight(next_pos)));
+    limits.pushKV("next_block_max_bytes", static_cast<uint64_t>(GetMaxBlockWeight(next_pos) / WITNESS_SCALE_FACTOR));
+    limits.pushKV("standard_transaction_max_bytes", static_cast<uint64_t>(MAX_STANDARD_TX_WEIGHT / WITNESS_SCALE_FACTOR));
+    limits.pushKV("pre_pos_script_sig_max_bytes", static_cast<uint64_t>(MAX_SCRIPT_SIZE));
+    limits.pushKV("pq_multisig_script_sig_max_bytes", static_cast<uint64_t>(PQ_MULTISIG_MAX_SCRIPTSIG_BYTES));
+    limits.pushKV("pq_multisig_max_keys", static_cast<uint64_t>(PQ_MULTISIG_MAX_KEYS));
+    limits.pushKV("pq_signature_sigop_cost", static_cast<uint64_t>(PQ_SIGOP_COST));
+    result.pushKV("limits", limits);
+    return result;
+}
+
 static UniValue getposinfo(const JSONRPCRequest& request)
 {
     if (request.fHelp || !request.params.empty()) {
@@ -3138,6 +3258,7 @@ static const CRPCCommand commands[] =
 { //  category              name                      actor (function)         argNames
   //  --------------------- ------------------------  -----------------------  ----------
     { "blockchain",         "getblockchaininfo",      &getblockchaininfo,      {} },
+    { "blockchain",         "getpqinfo",              &getpqinfo,              {} },
     { "blockchain",         "getposinfo",             &getposinfo,             {} },
     { "blockchain",         "getposnetworkstats",     &getposnetworkstats,     {} },
     { "blockchain",         "getposbonds",            &getposbonds,            {"count", "cursor"} },

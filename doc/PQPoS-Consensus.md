@@ -1510,6 +1510,27 @@ only bonds controlled by the selected wallet, including maturity, eligibility,
 lockout, owner destinations, and latest-vote state. `listunbondings` reports
 wallet-controlled unbond outputs and their remaining consensus lock duration.
 These reporting RPCs do not alter consensus or wallet policy.
+`getpqinfo` provides a lightweight public capability contract (`schema_version=1`)
+without walking bonds, snapshots or the UTXO set. It works before and after
+activation, without a loaded wallet, `txindex` or `posutxoindex`. Network ID,
+genesis, atomic units per coin, preparation/PQPoS heights, accepted PQ HRPs,
+native address payloads, PoW/PQPoS header encodings, transaction replay markers,
+ML-DSA-44 sizes and signature domains are reported separately from active-chain
+context. `chain.pq_spending_active` and `chain.next_block_proof` refer to the
+next candidate height, while `chain.pos_active` refers to the selected tip.
+The tip hash/height and synchronization flags let indexers detect stale cached
+observations and reorganizations; block-linked fields must not be interpreted
+as permanent network parameters.
+
+ElectrumX and other clients may cache the static capability objects and serve
+them without forwarding one RPC per browser or wallet request. Clients must
+pin the expected network/genesis and supported rules, reject incompatible
+schemas, and never let server-supplied metadata select an unreviewed algorithm,
+key derivation or signing domain. The response describes protocol support,
+not a guarantee of transaction acceptance, a fee estimate, a proof of finality
+or the Core wallet's seed derivation. `key_seed_bytes` is an algorithm size;
+no mnemonic, seed, private key, wallet identifier or peer address is returned.
+
 `getblockchaininfo`, `getposinfo`, and `getstakinginfo` expose the service
 readiness state directly; the wallet report also distinguishes missing peers
 from chain synchronization.

@@ -26,6 +26,7 @@ Use `verge-cli help <command>` for the exact JSON result schema exposed by the r
 | Command | Usage | Example |
 | --- | --- | --- |
 | `getblockchaininfo` | `getblockchaininfo` | `verge-cli getblockchaininfo` |
+| `getpqinfo` | `getpqinfo` | `verge-cli getpqinfo` |
 | `getchaintxstats` | `getchaintxstats ( nblocks "blockhash" )` | `verge-cli getchaintxstats 2016` |
 | `getblockstats` | `getblockstats "hash_or_height" ( ["stats",...] )` | `verge-cli getblockstats 100000` |
 | `getbestblockhash` | `getbestblockhash` | `verge-cli getbestblockhash` |
@@ -50,6 +51,45 @@ Use `verge-cli help <command>` for the exact JSON result schema exposed by the r
 | `verifytxoutproof` | `verifytxoutproof "proof"` | `verge-cli verifytxoutproof <proof>` |
 
 `getblockchaininfo` also returns `reorgprotectionmode`, `maxreorgdepth`, `reorgprotectedheight`, and `reorgprotectedhash`. Under `pow-depth`, the local automatic PoW rollback limit is 6; `preciousblock` and `reconsiderblock` do not override it. Under `pos-finality`, `maxreorgdepth` is null and the protected height/hash identify the finalized checkpoint, or are null if unavailable. The fixed PoW limit does not override PoS fork choice or finality; see [reorganization protection](README.md#reorganization-protection). Verify the intended chain before deliberate recovery actions.
+
+### Public PQ Capabilities
+
+`getpqinfo` is a read-only, wallet-independent protocol contract for ElectrumX,
+mobile wallets, explorers and other clients. It accepts no parameters and works
+before and after PQ/PQPoS activation. No wallet, `txindex`, `posutxoindex`,
+database migration or reindex is required. It does not scan bonds or UTXOs.
+
+| Object Or Field | Contents |
+| --- | --- |
+| `schema_version` | Capability schema version; currently `1`. |
+| `network`, `network_id`, `genesis_hash` | Selected chain name, numeric signature-domain network ID and genesis identity. |
+| `atomic_units_per_coin` | Integer denomination: `1000000` atomic units per XVG. |
+| `chain` | Selected tip height/hash, IBD/service readiness, whether the tip is PoS, and next-candidate height, proof type and PQ-spending status. |
+| `activation` | Configured `bond_rules_height`, `pq_spending_height` and `pos_height`. Regtest overrides are reflected. |
+| `addresses` | Native Bech32m HRP and accepted network-scoped aliases, key-ID/payload sizes, single-key and multisig script types, and multisig payload version. These are not witness programs. |
+| `headers` | 80-byte PoW and 112-byte PQPoS sizes, PoS version bit/zero-`nBits` discriminator, required PoS nonce and block-ID hash algorithms. |
+| `transactions` | Timestamp/non-witness encoding, post-PoS transaction version, replay marker and required signature-hash flag. |
+| `signing` | ML-DSA-44 backend availability, key-seed/public-key/signature sizes, key-ID domain/hash, transaction context, replay domain, hybrid producer authentication and eligibility scheme. |
+| `limits` | Next-candidate block byte/weight limits, standard transaction byte limit, pre-PoS scriptSig limit, native PQ multisig proof/key limits and PQ signature sigop cost. |
+
+`chain.pos_active` describes the selected tip. `chain.pq_spending_active` and
+`chain.next_block_proof` describe the next candidate height, so the last PoW
+tip already reports `next_block_proof: "pos"`. Reorganizations can change
+these observations. Synchronization/readiness flags remain separate from
+configured protocol capabilities.
+
+Collectors may cache static protocol objects, but must refresh `chain` and
+the next-block limits as the selected tip changes. Pin the expected
+network/genesis and supported signing rules; metadata supplied by a server is
+not a trust root or permission to negotiate an unreviewed algorithm. The
+response is not a fee estimate, transaction-acceptance guarantee, finality
+proof or specification of the Core wallet's key derivation. `key_seed_bytes`
+is an algorithm size, not exported key material. No mnemonic, private key,
+wallet identifier or peer address is included.
+
+Example for testnet: `verge-cli -testnet getpqinfo`. Keep the daemon RPC
+authenticated/private; public-facing services should expose only a restricted,
+cached read-only API.
 
 ## Network
 
