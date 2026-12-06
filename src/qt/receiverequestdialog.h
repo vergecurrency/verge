@@ -83,6 +83,7 @@ public:
     void setModel(WalletModel *model);
     void setInfo(const SendCoinsRecipient &info);
     void setInfo(const SendCoinsRecipient &info, RequestMode mode);
+    /** Persist and enable messaging credentials, then require a successful backup before sharing. */
     static bool preparePQChatkey(QWidget* parent, WalletModel* model, const QString& address);
 
 private Q_SLOTS:

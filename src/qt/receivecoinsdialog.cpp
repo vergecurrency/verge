@@ -425,13 +425,6 @@ void ReceiveCoinsDialog::on_receiveButton_clicked()
     }
     if (type == LEGACY_RECEIVE && ui->allowMessaging->isChecked()) {
         if (!ReceiveRequestDialog::preparePQChatkey(this, model, address)) return;
-        const int rv = smsgModule.AddLocalAddress(address.toStdString());
-        if (rv != smsg::SMSG_NO_ERROR) {
-            QMessageBox::warning(this, tr("Enable Messaging"),
-                tr("The address was created, but secure messaging could not be enabled for it: %1")
-                    .arg(QString::fromLatin1(smsg::GetString(rv))),
-                QMessageBox::Ok, QMessageBox::Ok);
-        }
     }
     SendCoinsRecipient info(address, label,
         ui->reqAmount->value(), ui->reqMessage->text());
@@ -489,20 +482,10 @@ void ReceiveCoinsDialog::on_createChatkeyButton_clicked()
     }
 
     if (!ReceiveRequestDialog::preparePQChatkey(this, model, address)) return;
-    int rv = smsgModule.AddLocalAddress(address.toStdString());
-    if (rv != smsg::SMSG_NO_ERROR) {
-        QMessageBox::warning(this,
-            tr("Create Chatkey"),
-            tr("The address was created, but secure messaging could not be enabled for it: %1")
-                .arg(QString::fromLatin1(smsg::GetString(rv))),
-            QMessageBox::Ok,
-            QMessageBox::Ok);
-        return;
-    }
 
     std::string publicKey;
     std::string addressString = address.toStdString();
-    rv = smsgModule.GetLocalPublicKey(addressString, publicKey);
+    const int rv = smsgModule.GetLocalPublicKey(addressString, publicKey);
     if (rv != smsg::SMSG_NO_ERROR) {
         QMessageBox::warning(this,
             tr("Create Chatkey"),

@@ -21,6 +21,8 @@ private Q_SLOTS:
     void pqReceiveFlow();
     void pqMigrationAddresses();
     void pqChatkeyEntry();
+    void pqChatkeyCreation_data();
+    void pqChatkeyCreation();
     void chatkeyQRTransport();
     void walletShellLayout();
     void trafficGraphColors();

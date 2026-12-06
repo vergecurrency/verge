@@ -406,16 +406,6 @@ void AddressBookPage::on_newAddress_clicked()
         }
 
         if (!ReceiveRequestDialog::preparePQChatkey(this, walletModel, address)) return;
-        const int rv = smsgModule.AddLocalAddress(address.toStdString());
-        if (rv != smsg::SMSG_NO_ERROR) {
-            QMessageBox::warning(this,
-                tr("Make New Chatkey"),
-                tr("The address was created, but secure messaging could not be enabled for it: %1")
-                    .arg(QString::fromLatin1(smsg::GetString(rv))),
-                QMessageBox::Ok,
-                QMessageBox::Ok);
-            return;
-        }
 
         newAddressToSelect = address;
         if (proxyModel) {

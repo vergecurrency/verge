@@ -28,6 +28,7 @@
 #include <qt/vergeunits.h>
 #include <qt/walletmodel.h>
 #include <qt/addresstablemodel.h>
+#include <qt/addressbookpage.h>
 #include <qt/receivecoinsdialog.h>
 #include <qt/receiverequestdialog.h>
 #include <qt/recentrequeststablemodel.h>
@@ -77,6 +78,7 @@
 #include <QPlainTextEdit>
 #include <QClipboard>
 #include <QLineEdit>
+#include <QInputDialog>
 #include <QListView>
 #include <QSignalSpy>
 #include <QToolBar>
@@ -404,6 +406,151 @@ void UIDisplayTests::pqChatkeyEntry()
     if (!screenshots.isEmpty()) QVERIFY(entry.grab().save(screenshots + "/pq-chatkey-entry.png"));
     entry.clear();
     QVERIFY(entry.isClear());
+}
+
+void UIDisplayTests::pqChatkeyCreation_data()
+{
+    QTest::addColumn<int>("entrypoint");
+    QTest::newRow("chat-address-book") << 0;
+    QTest::newRow("receive-chatkey-button") << 1;
+    QTest::newRow("legacy-receive-messaging") << 2;
+}
+
+void UIDisplayTests::pqChatkeyCreation()
+{
+    QFETCH(int, entrypoint);
+    if (!smsg::PQMessagingAvailable()) QSKIP("PQ messaging backend is unavailable");
+    const std::string network = Params().NetworkIDString();
+    BasicTestingSetup setup(CBaseChainParams::MAIN);
+    CBlockIndex genesis;
+    struct Restore {
+        std::string network;
+        CBlockIndex* tip;
+        std::shared_ptr<CWallet> wallet;
+        std::vector<smsg::SecMsgAddress> addresses;
+        smsg::SecMsgOptions options;
+        bool native_dialogs;
+        ~Restore()
+        {
+            smsgModule.pwallet = wallet;
+            smsgModule.addresses = std::move(addresses);
+            smsgModule.options = options;
+            chainActive.SetTip(tip);
+            SelectParams(network);
+            QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, native_dialogs);
+        }
+    } restore{network, chainActive.Tip(), smsgModule.pwallet, smsgModule.addresses,
+              smsgModule.options, QApplication::testAttribute(Qt::AA_DontUseNativeDialogs)};
+    genesis.nHeight = 0;
+    chainActive.SetTip(&genesis);
+    QVERIFY(!Params().GetConsensus().ArePQRulesActive(1));
+    smsgModule.addresses.clear();
+    smsgModule.options.fNewAddressRecv = true;
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    const fs::path directory = fs::path(temporary.path().toStdString()) / "wallet";
+    fs::create_directories(directory);
+    auto wallet = std::make_shared<CWallet>("mainnet-chatkey-creation-test", WalletDatabase::Create(directory));
+    WalletDatabaseCleanup cleanup{wallet};
+    bool first_run = false;
+    QVERIFY(wallet->LoadWallet(first_run) == DBErrors::LOAD_OK);
+    QVERIFY(wallet->SetMaxVersion(FEATURE_LATEST));
+    {
+        LOCK(wallet->cs_wallet);
+        WalletBatch batch(wallet->GetDBHandle());
+        QVERIFY(wallet->GenerateNewKey(batch).IsValid());
+    }
+    const SecureString passphrase{"mainnet-chatkey-creation-test"};
+    QVERIFY(wallet->EncryptWallet(passphrase));
+    smsgModule.pwallet = wallet;
+    auto node = interfaces::MakeNode();
+    OptionsModel options(*node);
+    std::unique_ptr<const PlatformStyle> style(PlatformStyle::instantiate("other"));
+    WalletModel model(interfaces::MakeWallet(wallet), *node, style.get(), &options);
+    QObject::connect(&model, &WalletModel::requireUnlock, [&]() { QVERIFY(wallet->Unlock(passphrase)); });
+    AddressBookPage book(style.get(), AddressBookPage::ForEditing, AddressBookPage::ChatAddressesTab);
+    book.setWalletModel(&model);
+    ReceiveCoinsDialog receive(style.get());
+    receive.setModel(&model);
+    const QString backup = temporary.path() + "/messaging-backup.dat";
+    bool unexpected = false;
+    bool shared = false;
+    int backup_prompts = 0;
+    int ticks = 0;
+    QTimer dialogs;
+    dialogs.setInterval(10);
+    QObject::connect(&dialogs, &QTimer::timeout, [&]() {
+        QWidget* modal = QApplication::activeModalWidget();
+        if (++ticks > 1000) {
+            unexpected = true;
+            if (auto* dialog = qobject_cast<QDialog*>(modal)) dialog->reject();
+        } else if (auto* input = qobject_cast<QInputDialog*>(modal)) {
+            input->setTextValue(QStringLiteral("Mainnet PQ chatkey"));
+            input->accept();
+        } else if (auto* question = qobject_cast<QMessageBox*>(modal)) {
+            if (question->windowTitle() == "Back up PQ messaging keys" && question->button(QMessageBox::Save)) {
+                ++backup_prompts;
+                question->button(QMessageBox::Save)->click();
+            } else {
+                unexpected = true;
+                qWarning() << "Unexpected chatkey creation dialog:" << question->text();
+                question->accept();
+            }
+        } else if (auto* file = qobject_cast<QFileDialog*>(modal)) {
+            if (QWidget* focused = file->focusWidget()) focused->clearFocus();
+            file->selectFile(backup);
+            static_cast<QDialog*>(file)->accept();
+        } else if (auto* dialog = qobject_cast<QDialog*>(modal)) {
+            if (dialog->windowTitle() == "Created chatkey") {
+                auto* details = dialog->findChild<QTextEdit*>("ReceiveRequestDetails");
+                shared = details && details->toPlainText().contains("QXchat1");
+                dialog->accept();
+            }
+        }
+    });
+    dialogs.start();
+    if (entrypoint == 0) {
+        QVERIFY(QMetaObject::invokeMethod(&book, "on_newAddress_clicked", Qt::DirectConnection));
+    } else if (entrypoint == 1) {
+        QVERIFY(QMetaObject::invokeMethod(&receive, "on_createChatkeyButton_clicked", Qt::DirectConnection));
+    } else {
+        auto* types = receive.findChild<QComboBox*>("addressType");
+        auto* messaging = receive.findChild<QCheckBox*>("allowMessaging");
+        QVERIFY(types && messaging);
+        types->setCurrentIndex(types->findText("Legacy"));
+        QVERIFY(messaging->isEnabled());
+        messaging->setChecked(true);
+        QVERIFY(QMetaObject::invokeMethod(&receive, "on_receiveButton_clicked", Qt::DirectConnection));
+        QCOMPARE(model.getRecentRequestsTableModel()->rowCount({}), 1);
+    }
+    dialogs.stop();
+    QVERIFY(!unexpected);
+    QCOMPARE(backup_prompts, 1);
+    QVERIFY(QFileInfo::exists(backup));
+    QVERIFY(wallet->IsLocked());
+    // A full backup may prefill internal PQ keys; coin-address activation stays disabled.
+    QVERIFY(!model.wallet().getBalances().pq_enabled);
+    QCOMPARE(smsgModule.addresses.size(), size_t{1});
+    const auto& local = smsgModule.addresses.front();
+    QVERIFY(local.fReceiveEnabled);
+    smsg::PQMessagingPublicKey key;
+    QVERIFY(wallet->GetSmsgPQPublicKey(local.address, key));
+    QCOMPARE(key.network, uint32_t{1});
+    const std::string address = CBitcoinAddress(local.address).ToString();
+    std::string chatkey;
+    QCOMPARE(smsgModule.GetLocalPublicKey(address, chatkey, true), smsg::SMSG_NO_ERROR);
+    QVERIFY(chatkey.compare(0, 7, "QXchat1") == 0);
+    QCOMPARE(smsgModule.addresses.size(), size_t{1});
+    if (entrypoint == 0) {
+        const auto requests = book.findChildren<ReceiveRequestDialog*>();
+        QCOMPARE(requests.size(), 1);
+        auto* details = requests[0]->findChild<QTextEdit*>("ReceiveRequestDetails");
+        QVERIFY(details && details->toPlainText().contains("QXchat1"));
+        requests[0]->close();
+    } else if (entrypoint == 1) {
+        QVERIFY(shared);
+    }
 }
 
 void UIDisplayTests::saveFileDefaultDirectory()
