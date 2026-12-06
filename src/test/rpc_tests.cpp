@@ -368,4 +368,24 @@ BOOST_AUTO_TEST_CASE(rpc_convert_values_getbondinfo)
     BOOST_CHECK_EQUAL(result[1].get_int(), 2);
 }
 
+BOOST_AUTO_TEST_CASE(rpc_convert_values_unbond)
+{
+    const std::string txid(64, '1');
+    for (const std::string vout : {"0", "1", "17"}) {
+        UniValue positional = RPCConvertValues("unbond", {txid, vout});
+        BOOST_REQUIRE_EQUAL(positional.size(), 2U);
+        BOOST_CHECK_EQUAL(positional[0].get_str(), txid);
+        BOOST_REQUIRE(positional[1].isNum());
+        BOOST_CHECK_EQUAL(positional[1].get_int(), std::stoi(vout));
+
+        UniValue named = RPCConvertNamedValues("unbond", {"vout=" + vout, "txid=" + txid});
+        BOOST_REQUIRE_EQUAL(named.size(), 2U);
+        BOOST_CHECK_EQUAL(named["txid"].get_str(), txid);
+        BOOST_REQUIRE(named["vout"].isNum());
+        BOOST_CHECK_EQUAL(named["vout"].get_int(), std::stoi(vout));
+    }
+    BOOST_CHECK_THROW(RPCConvertValues("unbond", {txid, "not-a-number"}), std::runtime_error);
+    BOOST_CHECK_THROW(RPCConvertNamedValues("unbond", {"txid=" + txid, "vout=not-a-number"}), std::runtime_error);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
