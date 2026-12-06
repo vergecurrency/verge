@@ -36,6 +36,7 @@ class BaseSignatureCreator {
 public:
     virtual ~BaseSignatureCreator() {}
     virtual const BaseSignatureChecker& Checker() const =0;
+    virtual unsigned int RequiredScriptFlags() const { return SCRIPT_VERIFY_NONE; }
 
     /** Create a singular (non-script) signature. */
     virtual bool CreateSig(const SigningProvider& provider, std::vector<unsigned char>& vchSig, const CKeyID& keyid, const CScript& scriptCode, SigVersion sigversion) const =0;
@@ -59,6 +60,10 @@ public:
                                        int nHashTypeIn = SIGHASH_ALL,
                                        const ReplayProtectionContext& replay_context = ReplayProtectionContext());
     const BaseSignatureChecker& Checker() const override { return checker; }
+    unsigned int RequiredScriptFlags() const override
+    {
+        return replay_context.IsEnabled() ? SCRIPT_VERIFY_POS_REPLAY_PROTECTION : SCRIPT_VERIFY_NONE;
+    }
     bool CreateSig(const SigningProvider& provider, std::vector<unsigned char>& vchSig, const CKeyID& keyid, const CScript& scriptCode, SigVersion sigversion) const override;
     bool CreatePQSig(const SigningProvider& provider, std::vector<unsigned char>& signature,
         const uint256& id, const CScript& script) const override;

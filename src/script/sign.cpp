@@ -189,6 +189,7 @@ static CScript PushAll(const std::vector<valtype>& values)
 
 bool ProduceSignature(const SigningProvider& provider, const BaseSignatureCreator& creator, const CScript& fromPubKey, SignatureData& sigdata)
 {
+    const unsigned int flags = STANDARD_SCRIPT_VERIFY_FLAGS | creator.RequiredScriptFlags();
     uint256 pq_id;
     if (ExtractPQMultisigId(fromPubKey, pq_id)) {
         PQMultisigPolicy policy;
@@ -232,7 +233,7 @@ bool ProduceSignature(const SigningProvider& provider, const BaseSignatureCreato
         sigdata.scriptSig = GetPQMultisigScriptSig(policy, result);
         sigdata.scriptWitness.stack.clear();
         return result.size() == policy.required && VerifyScript(sigdata.scriptSig, fromPubKey,
-            &sigdata.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_PQ, creator.Checker());
+            &sigdata.scriptWitness, flags | SCRIPT_VERIFY_PQ, creator.Checker());
     }
     if (ExtractPQKeyId(fromPubKey, pq_id)) {
         std::vector<unsigned char> signature, public_key;
@@ -241,7 +242,7 @@ bool ProduceSignature(const SigningProvider& provider, const BaseSignatureCreato
         sigdata.scriptSig = GetPQScriptSig(signature, public_key);
         sigdata.scriptWitness.stack.clear();
         return VerifyScript(sigdata.scriptSig, fromPubKey, &sigdata.scriptWitness,
-            STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_PQ, creator.Checker());
+            flags | SCRIPT_VERIFY_PQ, creator.Checker());
     }
     std::vector<valtype> result;
     txnouttype whichType;
@@ -285,7 +286,7 @@ bool ProduceSignature(const SigningProvider& provider, const BaseSignatureCreato
     sigdata.scriptSig = PushAll(result);
 
     // Test solution
-    return solved && VerifyScript(sigdata.scriptSig, fromPubKey, &sigdata.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, creator.Checker());
+    return solved && VerifyScript(sigdata.scriptSig, fromPubKey, &sigdata.scriptWitness, flags, creator.Checker());
 }
 
 SignatureData DataFromTransaction(const CMutableTransaction& tx, unsigned int nIn)

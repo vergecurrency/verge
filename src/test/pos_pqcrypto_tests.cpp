@@ -687,8 +687,9 @@ BOOST_AUTO_TEST_CASE(pq_multisig_threshold_signing_merging_and_replay)
         const int hash_type = SIGHASH_ALL | (activation ? SIGHASH_POS_FORKID : 0);
         const unsigned int flags = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_PQ |
             (activation ? SCRIPT_VERIFY_POS_REPLAY_PROTECTION : 0);
-        for (const unsigned int threshold : {1U, 2U, 5U}) {
+        for (const unsigned int threshold : {1U, 2U, 3U, 4U, 5U}) {
             policy.required = threshold;
+            const bool spend_allowed = activation || GetPQMultisigMaximumScriptSigSize(policy) <= MAX_SCRIPT_SIZE;
             const auto encoded = EncodePQMultisigPolicy(policy);
             const CScript script = GetPQMultisigScript(GetPQMultisigPolicyId(policy));
             CMutableTransaction tx;
@@ -706,7 +707,8 @@ BOOST_AUTO_TEST_CASE(pq_multisig_threshold_signing_merging_and_replay)
                     &tx, 0, 2 * COIN, hash_type, context), script, partial), threshold == 1);
                 const auto checker = MutableTransactionSignatureChecker(&tx, 0, 2 * COIN, context);
                 merged = CombineSignatures(script, checker, merged, partial);
-                BOOST_CHECK_EQUAL(VerifyScript(merged.scriptSig, script, nullptr, flags, checker), i + 1 >= threshold);
+                BOOST_CHECK_EQUAL(VerifyScript(merged.scriptSig, script, nullptr, flags, checker),
+                                  i + 1 >= threshold && spend_allowed);
                 const auto repeated = CombineSignatures(script, checker, merged, partial);
                 PQMultisigPolicy parsed;
                 std::vector<PQMultisigSignature> signatures;
@@ -728,7 +730,28 @@ BOOST_AUTO_TEST_CASE(pq_multisig_threshold_signing_merging_and_replay)
                 return VerifyScript(proof, script, witness, flags,
                     MutableTransactionSignatureChecker(&tx, 0, 2 * COIN, context));
             };
-            BOOST_CHECK(verifies(merged.scriptSig));
+            ScriptError size_error = SCRIPT_ERR_OK;
+            BOOST_CHECK_EQUAL(VerifyScript(merged.scriptSig, script, nullptr, flags,
+                MutableTransactionSignatureChecker(&tx, 0, 2 * COIN, context), &size_error), spend_allowed);
+            BOOST_CHECK(size_error == (spend_allowed ? SCRIPT_ERR_OK : SCRIPT_ERR_SCRIPT_SIZE));
+
+            // v26 evaluates these scripts as ordinary push operations and NOP4.
+            const unsigned int legacy_flags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG |
+                SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_NULLDUMMY;
+            ScriptError legacy_error = SCRIPT_ERR_OK;
+            BOOST_CHECK_EQUAL(VerifyScript(merged.scriptSig, script, nullptr, legacy_flags,
+                BaseSignatureChecker(), &legacy_error), merged.scriptSig.size() <= MAX_SCRIPT_SIZE);
+            if (!spend_allowed) BOOST_CHECK(legacy_error == SCRIPT_ERR_SCRIPT_SIZE);
+
+            CBasicKeyStore complete_signer;
+            BOOST_REQUIRE(complete_signer.AddPQMultisigPolicy(encoded));
+            for (size_t i = 0; i < keys.size(); ++i) {
+                BOOST_REQUIRE(complete_signer.AddPQKey(keys[i], public_keys[i]));
+            }
+            SignatureData complete;
+            BOOST_CHECK_EQUAL(ProduceSignature(complete_signer, MutableTransactionSignatureCreator(
+                &tx, 0, 2 * COIN, hash_type, context), script, complete), spend_allowed);
+            BOOST_CHECK_EQUAL(complete.scriptSig.size(), merged.scriptSig.size());
             const CScript different_policy = GetPQMultisigScript(uint256S("abcd"));
             BOOST_CHECK(!VerifyScript(merged.scriptSig, different_policy, nullptr, flags,
                 MutableTransactionSignatureChecker(&tx, 0, 2 * COIN, context)));
@@ -790,9 +813,30 @@ BOOST_AUTO_TEST_CASE(pq_multisig_threshold_signing_merging_and_replay)
             vergeconsensus_error error;
             BOOST_CHECK_EQUAL(vergeconsensus_verify_script_with_context(script.data(), script.size(), 2 * COIN,
                 reinterpret_cast<const unsigned char*>(serialized.data()), serialized.size(), 0,
-                SCRIPT_VERIFY_PQ | (activation ? SCRIPT_VERIFY_POS_REPLAY_PROTECTION : 0), 3, activation, &error), 1);
+                SCRIPT_VERIFY_PQ | (activation ? SCRIPT_VERIFY_POS_REPLAY_PROTECTION : 0), 3, activation, &error), spend_allowed);
             BOOST_CHECK(error == vergeconsensus_ERR_OK);
         }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(pq_pow_script_size_boundary_does_not_expand_legacy_scripts)
+{
+    CScript proof;
+    while (proof.size() + 523 <= MAX_SCRIPT_SIZE) {
+        proof << std::vector<unsigned char>(520, 1);
+    }
+    proof << std::vector<unsigned char>(MAX_SCRIPT_SIZE - proof.size() - 1, 1);
+    BOOST_REQUIRE_EQUAL(proof.size(), MAX_SCRIPT_SIZE);
+    const CScript output = CScript() << OP_TRUE;
+    for (const unsigned int flags : {unsigned(SCRIPT_VERIFY_NONE),
+             unsigned(SCRIPT_VERIFY_PQ),
+             unsigned(SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_POS_REPLAY_PROTECTION)}) {
+        ScriptError error = SCRIPT_ERR_OK;
+        BOOST_CHECK(VerifyScript(proof, output, nullptr, flags, BaseSignatureChecker(), &error));
+        CScript oversized = proof;
+        oversized << OP_0;
+        BOOST_CHECK(!VerifyScript(oversized, output, nullptr, flags, BaseSignatureChecker(), &error));
+        BOOST_CHECK(error == SCRIPT_ERR_SCRIPT_SIZE);
     }
 }
 

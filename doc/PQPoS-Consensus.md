@@ -737,7 +737,19 @@ The parser is bounded to 20,000 bytes and five signers. A 5-of-5 proof is
 18,955 bytes; all count at base weight. Each policy input conservatively costs
 1,000 sigop units regardless of threshold. Normal weight, dust, transaction
 and block limits continue to apply; wallet fee estimates reserve the exact
-maximum proof size for the known threshold.
+maximum proof size for the known threshold and apply the same sigop-based
+virtual-size floor as mempool admission.
+
+While the chain still uses PoW, each input's scriptSig retains the legacy
+10,000-byte consensus limit, including native PQ proofs. This keeps valid
+upgraded-pool blocks within the script-size rules enforced by v26 nodes.
+Single-key and one- or two-signature PQ spends fit that limit. Policies needing
+three to five signatures may be created and funded during the preparation
+window, but their coins cannot be spent until PoS activation. Only then may
+native PQ multisig use the larger bounded proof format. Ordinary legacy
+scripts retain their 10,000-byte limit after activation as well.
+The wallet keeps large-quorum outputs visible and solvable but excludes them
+from automatic spendable coin selection until the activation boundary.
 
 `createpqmultisig nrequired ["pqaddress",...]` works without a wallet and
 returns the address, canonical policy hex, funding script, threshold and

@@ -9,7 +9,10 @@ import hashlib
 import struct
 
 from feature_pos_transition import PoSTransitionTest
-from test_framework.util import assert_equal, connect_nodes_bi, sync_blocks, wait_until
+from test_framework.util import (
+    assert_equal, assert_raises_rpc_error, connect_nodes_bi, sync_blocks,
+    sync_mempools, wait_until,
+)
 
 
 POS_MARKER = 1 << 15
@@ -49,6 +52,46 @@ class PoSPoWCompatibilityTest(PoSTransitionTest):
         assert_equal(node.getblocktemplate({"mode": "proposal", "data": candidate.hex()}),
                      "bad-pow-after-pos")
 
+    def exercise_pow_multisig(self, producer, mining):
+        keys = [producer.getnewpqaddress("PoW compatibility cosigner") for _ in range(5)]
+        policies = {threshold: producer.addpqmultisigaddress(threshold, keys)
+                    for threshold in range(1, 6)}
+        destination = producer.getnewpqaddress("PoW compatibility recipient")
+        producer.backupwallet(self.options.tmpdir + "/pq-pow-compatibility.dat")
+        funding = {threshold: producer.sendtoaddress(policy["address"], 100)
+                   for threshold, policy in policies.items()}
+        self.mine_blocks(producer, 1, mining)
+        pending = []
+        accepted = []
+        for threshold, policy in policies.items():
+            output = next(item for item in producer.getrawtransaction(funding[threshold], True)["vout"]
+                          if policy["address"] in item["scriptPubKey"].get("addresses", []))
+            source = {"txid": funding[threshold], "vout": output["n"]}
+            coins = producer.listunspent(1, 9999999, [policy["address"]])
+            assert_equal(len(coins), 1)
+            assert_equal(coins[0]["spendable"], threshold <= 2)
+            assert_equal(coins[0]["solvable"], True)
+            raw = producer.createrawtransaction([source], {destination: 90})
+            funded = producer.fundrawtransaction(raw)
+            signed = producer.signrawtransactionwithwallet(funded["hex"])
+            decoded = producer.decoderawtransaction(signed["hex"])
+            proof_size = len(bytes.fromhex(decoded["vin"][0]["scriptSig"]["hex"]))
+            assert_equal(signed["complete"], threshold <= 2)
+            if threshold <= 2:
+                assert proof_size <= 10000
+                accepted.append(producer.sendrawtransaction(signed["hex"]))
+            else:
+                assert 10000 < proof_size <= 20000
+                assert any("Script is too big" in item["error"] for item in signed["errors"])
+                assert_raises_rpc_error(-26, "Script is too big", producer.sendrawtransaction, signed["hex"])
+                assert decoded["txid"] not in producer.getrawmempool()
+                pending.append((source, destination))
+        template_ids = {item["txid"] for item in producer.getblocktemplate()["transactions"]}
+        assert set(accepted).issubset(template_ids)
+        self.mine_blocks(producer, 1, mining)
+        assert all(producer.getrawtransaction(txid, True)["confirmations"] > 0 for txid in accepted)
+        return pending
+
     def run_test(self):
         producer, observer = self.nodes
         for i, node in enumerate(self.nodes):
@@ -71,6 +114,8 @@ class PoSPoWCompatibilityTest(PoSTransitionTest):
 
         producer.setalgo("scrypt")
         self.mine_blocks(producer, 721 - producer.getblockcount(), mining)
+        self.log.info("PoW mines ordinary PQ multisig but rejects proofs over the v26 script limit")
+        pending_multisig = self.exercise_pow_multisig(producer, mining)
         producer.createbond(2000)
         self.mine_blocks(producer, self.activation_height - 1 - producer.getblockcount(), mining)
         last_pow = producer.getbestblockhash()
@@ -110,6 +155,25 @@ class PoSPoWCompatibilityTest(PoSTransitionTest):
         connect_nodes_bi(self.nodes, 0, 1)
         self.stake(producer)
         sync_blocks(self.nodes)
+
+        self.log.info("PoS enables three- through five-signature PQ multisig without changing the funded addresses")
+        large_payments = []
+        for source, destination in pending_multisig:
+            raw = producer.createrawtransaction([source], {destination: 90})
+            funded = producer.fundrawtransaction(raw)
+            signed = producer.signrawtransactionwithwallet(funded["hex"])
+            assert_equal(signed["complete"], True)
+            decoded = producer.decoderawtransaction(signed["hex"])
+            assert_equal(decoded["version"], 0x05475658)
+            assert 10000 < len(bytes.fromhex(decoded["vin"][0]["scriptSig"]["hex"])) <= 20000
+            large_payments.append(producer.sendrawtransaction(signed["hex"]))
+        sync_mempools(self.nodes)
+        block_hash = self.stake(producer)
+        sync_blocks(self.nodes)
+        assert set(large_payments).issubset(set(observer.getblock(block_hash)["tx"]))
+        self.restart_node(1, self.args("-reindex-chainstate"))
+        wait_until(lambda: observer.getbestblockhash() == block_hash, timeout=120)
+        assert_equal(observer.verifychain(4, 12), True)
 
 
 if __name__ == "__main__":

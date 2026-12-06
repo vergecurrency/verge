@@ -12,6 +12,7 @@
 #include <chain.h>
 #include <wallet/coincontrol.h>
 #include <consensus/consensus.h>
+#include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <fs.h>
 #include <key.h>
@@ -2228,7 +2229,15 @@ int64_t CalculateMaximumSignedTxSize(const CTransaction &tx, const CWallet *wall
         // implies that we can sign for every input.
         return -1;
     }
-    return GetVirtualTransactionSize(txNew);
+    CCoinsView view;
+    CCoinsViewCache inputs(&view);
+    for (size_t i = 0; i < txouts.size(); ++i) {
+        inputs.AddCoin(txNew.vin[i].prevout, Coin(CTxOut(txouts[i]), 0, false, 0), true);
+    }
+    const CTransaction signed_tx(std::move(txNew));
+    const int64_t sigop_cost = GetTransactionSigOpCost(signed_tx, inputs,
+        STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_PQ);
+    return GetVirtualTransactionSize(signed_tx, sigop_cost);
 }
 
 int CalculateMaximumSignedInputSize(const CTxOut& txout, const CWallet* wallet)
@@ -3004,6 +3013,7 @@ void CWallet::AvailableCoins(std::vector<COutput> &vCoins, bool fOnlySafe, const
 
     vCoins.clear();
     CAmount nTotal = 0;
+    const bool pos_active = Params().GetConsensus().IsPoSActive(chainActive.Height() + 1);
 
     for (const auto& entry : mapWallet)
     {
@@ -3096,6 +3106,16 @@ void CWallet::AvailableCoins(std::vector<COutput> &vCoins, bool fOnlySafe, const
 
             bool solvable = IsSolvable(*this, pcoin->tx->vout[i].scriptPubKey);
             bool spendable = ((mine & ISMINE_SPENDABLE) != ISMINE_NO) || (((mine & ISMINE_WATCH_ONLY) != ISMINE_NO) && (coinControl && coinControl->fAllowWatchOnly && solvable));
+            if (spendable && !pos_active) {
+                uint256 policy_id;
+                std::vector<unsigned char> encoded;
+                PQMultisigPolicy policy;
+                if (ExtractPQMultisigId(pcoin->tx->vout[i].scriptPubKey, policy_id) &&
+                    GetPQMultisigPolicy(policy_id, encoded) && DecodePQMultisigPolicy(encoded, policy) &&
+                    GetPQMultisigMaximumScriptSigSize(policy) > MAX_SCRIPT_SIZE) {
+                    spendable = false;
+                }
+            }
 
             vCoins.push_back(COutput(pcoin, i, nDepth, spendable, solvable, safeTx));
 

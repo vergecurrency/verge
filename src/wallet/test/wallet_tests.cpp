@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <consensus/validation.h>
+#include <consensus/tx_verify.h>
 #include <arith_uint256.h>
 #include <bech32.h>
 #include <chainparams.h>
@@ -1138,9 +1139,57 @@ BOOST_FIXTURE_TEST_CASE(pq_multisig_owned_balance_and_wallet_spending, ListCoins
     BOOST_CHECK_EQUAL(tx->vin[0].scriptSig.size(), GetPQMultisigMaximumScriptSigSize(policy));
     BOOST_CHECK(VerifyScript(tx->vin[0].scriptSig, script, nullptr, STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_PQ,
         TransactionSignatureChecker(tx.get(), 0, 100 * COIN, ReplayProtectionContext(3, 0))));
+    CCoinsView view;
+    CCoinsViewCache inputs(&view);
+    inputs.AddCoin(tx->vin[0].prevout, Coin(CTxOut(100 * COIN, script), 1, false, 0), false);
+    const int64_t admission_size = GetVirtualTransactionSize(*tx, GetTransactionSigOpCost(*tx, inputs,
+        STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_PQ));
+    BOOST_CHECK_EQUAL(CalculateMaximumSignedTxSize(*tx, wallet.get()), admission_size);
+    BOOST_CHECK(fee >= minRelayTxFee.GetFee(admission_size));
     CAmount output_value = 0;
     for (const auto& output : tx->vout) output_value += output.nValue;
     BOOST_CHECK_EQUAL(output_value + fee, 100 * COIN);
+}
+
+BOOST_FIXTURE_TEST_CASE(pq_multisig_large_inputs_wait_for_pos_activation, ListCoinsTestingSetup)
+{
+    if (!pos::experimental::MLDSA44Available()) return;
+    LOCK2(cs_main, wallet->cs_wallet);
+    PQMultisigPolicy policy;
+    policy.required = 3;
+    for (size_t i = 0; i < 3; ++i) {
+        uint256 id;
+        BOOST_REQUIRE(wallet->GeneratePQKey(id));
+        policy.keys.push_back(id);
+    }
+    std::sort(policy.keys.begin(), policy.keys.end());
+    BOOST_REQUIRE(wallet->AddPQMultisigPolicy(EncodePQMultisigPolicy(policy)));
+    const CScript script = GetPQMultisigScript(GetPQMultisigPolicyId(policy));
+    CMutableTransaction funding;
+    funding.vin.emplace_back(COutPoint(uint256S("babb"), 0));
+    funding.vout.emplace_back(100 * COIN, script);
+    CWalletTx wtx(wallet.get(), MakeTransactionRef(funding));
+    wtx.SetMerkleBranch(chainActive.Tip(), 1);
+    BOOST_REQUIRE(wallet->AddToWallet(wtx));
+    BOOST_CHECK_EQUAL(IsMine(*wallet, script), ISMINE_SPENDABLE);
+
+    auto& params = const_cast<Consensus::Params&>(Params().GetConsensus());
+    struct RestoreActivation {
+        Consensus::Params& params;
+        int height;
+        ~RestoreActivation() { params.nPoSActivationHeight = height; }
+    } restore{params, params.nPoSActivationHeight};
+    for (const bool active : {false, true, false}) {
+        params.nPoSActivationHeight = chainActive.Height() + (active ? 1 : 2);
+        std::vector<COutput> coins;
+        wallet->AvailableCoins(coins);
+        const auto output = std::find_if(coins.begin(), coins.end(), [&](const COutput& coin) {
+            return coin.tx->GetHash() == wtx.GetHash() && coin.i == 0;
+        });
+        BOOST_REQUIRE(output != coins.end());
+        BOOST_CHECK(output->fSolvable);
+        BOOST_CHECK_EQUAL(output->fSpendable, active);
+    }
 }
 
 BOOST_FIXTURE_TEST_CASE(pq_balance_pending_and_migration_activation, ListCoinsTestingSetup)
