@@ -1472,9 +1472,7 @@ bool AppInitMain()
     
     if (gArgs.IsArgSet("-without-tor")){
         SetLimited(NET_TOR);
-        LogPrintf("[DEPRECATED] flag -without-tor will be removed with the upcoming release\n");
-        LogPrintf("[DEPRECATED] Please use -dynamic-network instead\n");
-        LogPrintf("[DEPRECATED] Tor disabled, Socks Proxy not initialized.\n");
+        LogPrintf("Embedded Tor disabled by -without-tor; external proxies may still be configured.\n");
     }
 
     assert(!g_connman);

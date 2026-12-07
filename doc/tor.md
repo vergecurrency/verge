@@ -34,7 +34,7 @@ spellings are accepted. In `VERGE.conf`, omit dashes and use `option=value`.
 | --- | --- | --- |
 | Default onion networking | Omit both mode flags | Embedded Tor runs; automatic peer selection is restricted to onions. |
 | Dynamic networking | `dynamic-network=1` | Embedded Tor runs for onions; IPv4/IPv6 peers and clearnet seeds are also enabled, normally using direct connections. |
-| Direct networking | `without-tor=1` | Embedded Tor is not started; onions are disabled unless an external proxy is configured. This option currently emits a deprecation warning. |
+| Direct networking | `without-tor=1` | Embedded Tor is not started; onions are disabled unless an external proxy is configured. |
 
 **Dynamic networking is not onion-only privacy.** Direct peers can see your
 IP address. An explicit `proxy` can change how clearnet peers are reached.
