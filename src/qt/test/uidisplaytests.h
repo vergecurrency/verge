@@ -18,6 +18,8 @@ private Q_SLOTS:
     void numericBondSorting();
     void pqOverviewBalances();
     void spendableBalanceUpdates();
+    void coinControlInputs_data();
+    void coinControlInputs();
     void pqReceiveFlow();
     void pqMigrationAddresses();
     void pqChatkeyEntry();

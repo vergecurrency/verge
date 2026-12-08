@@ -12,6 +12,7 @@
 #include <qt/networkstyle.h>
 #include <qt/vergegui.h>
 #include <qt/sendcoinsdialog.h>
+#include <qt/coincontroldialog.h>
 #include <qt/optionsdialog.h>
 #include <qt/transactiontablemodel.h>
 #include <qt/wallettheme.h>
@@ -55,6 +56,7 @@
 #include <streams.h>
 #include <test/setup_common.h>
 #include <wallet/wallet.h>
+#include <wallet/coincontrol.h>
 
 #include <QHeaderView>
 #include <QImage>
@@ -86,6 +88,7 @@
 #include <QTabWidget>
 #include <QSettings>
 #include <QFrame>
+#include <QRadioButton>
 #include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -1073,6 +1076,112 @@ void UIDisplayTests::spendableBalanceUpdates() try
     model.pollBalanceChanged();
     QCOMPARE(updates, 3);
     QCOMPARE(last.spendable_balance, 1000 * COIN);
+}
+catch (const std::exception& error)
+{
+    QFAIL(error.what());
+}
+
+void UIDisplayTests::coinControlInputs_data()
+{
+    QTest::addColumn<bool>("funded");
+    QTest::addColumn<bool>("tree_mode");
+    QTest::newRow("empty-list") << false << false;
+    QTest::newRow("empty-tree") << false << true;
+    QTest::newRow("legacy-and-pq-list") << true << false;
+    QTest::newRow("legacy-and-pq-tree") << true << true;
+}
+
+void UIDisplayTests::coinControlInputs() try
+{
+    QFETCH(bool, funded);
+    QFETCH(bool, tree_mode);
+    if (funded && !pos::experimental::MLDSA44Available()) QSKIP("ML-DSA-44 is unavailable");
+    TestChain100Setup setup;
+    auto wallet = std::make_shared<CWallet>("coin-control-ui-test", WalletDatabase::CreateMock());
+    bool first_run = false;
+    QVERIFY(wallet->LoadWallet(first_run) == DBErrors::LOAD_OK);
+    if (funded) {
+        uint256 pq_id;
+        QVERIFY(wallet->GeneratePQKey(pq_id));
+        LOCK2(cs_main, wallet->cs_wallet);
+        QVERIFY(wallet->AddKeyPubKey(setup.coinbaseKey, setup.coinbaseKey.GetPubKey()));
+        CMutableTransaction funding;
+        funding.vin.emplace_back(COutPoint(uint256S("feed02"), 0));
+        funding.vout.emplace_back(1000 * COIN, GetScriptForDestination(setup.coinbaseKey.GetPubKey().GetID()));
+        funding.vout.emplace_back(2000 * COIN, GetPQScript(pq_id));
+        CWalletTx wtx(wallet.get(), MakeTransactionRef(funding));
+        wtx.SetMerkleBranch(chainActive.Tip(), 1);
+        QVERIFY(wallet->AddToWallet(wtx));
+        wallet->BlockConnected(std::make_shared<CBlock>(), chainActive.Tip(), {});
+    }
+    auto node = interfaces::MakeNode();
+    OptionsModel options(*node);
+    std::unique_ptr<const PlatformStyle> style(PlatformStyle::instantiate("other"));
+    WalletModel model(interfaces::MakeWallet(wallet), *node, style.get(), &options);
+    for (QTimer* timer : model.findChildren<QTimer*>()) timer->stop();
+    struct RestoreCoinControl {
+        CCoinControl control{*CoinControlDialog::coinControl()};
+        QList<CAmount> amounts{CoinControlDialog::payAmounts};
+        bool subtract_fee{CoinControlDialog::fSubtractFeeFromAmount};
+        ~RestoreCoinControl()
+        {
+            *CoinControlDialog::coinControl() = control;
+            CoinControlDialog::payAmounts = amounts;
+            CoinControlDialog::fSubtractFeeFromAmount = subtract_fee;
+        }
+    } restore;
+    CoinControlDialog::coinControl()->SetNull();
+    CoinControlDialog::payAmounts.clear();
+    CoinControlDialog::fSubtractFeeFromAmount = false;
+    CoinControlDialog dialog(style.get());
+    // These names are shared with the Send page's statistics updater.
+    for (const char* name : {"labelCoinControlQuantity", "labelCoinControlAmount",
+             "labelCoinControlFee", "labelCoinControlAfterFee", "labelCoinControlBytes",
+             "labelCoinControlLowOutput", "labelCoinControlChange",
+             "labelCoinControlQuantityText", "labelCoinControlAmountText",
+             "labelCoinControlFeeText", "labelCoinControlAfterFeeText", "labelCoinControlBytesText",
+             "labelCoinControlLowOutputText", "labelCoinControlChangeText"}) {
+        QVERIFY2(dialog.findChild<QLabel*>(name), name);
+    }
+    dialog.setModel(&model);
+    QRadioButton* mode = nullptr;
+    const QString mode_text = tree_mode ? CoinControlDialog::tr("Tree mode") : CoinControlDialog::tr("List mode");
+    for (auto* button : dialog.findChildren<QRadioButton*>()) {
+        if (button->text() == mode_text) mode = button;
+    }
+    QVERIFY(mode);
+    mode->click();
+    auto* quantity = dialog.findChild<QLabel*>("labelCoinControlQuantity");
+    auto* amount = dialog.findChild<QLabel*>("labelCoinControlAmount");
+    auto* change = dialog.findChild<QLabel*>("labelCoinControlChange");
+    QCOMPARE(quantity->text(), QString("0"));
+    QCOMPARE(amount->text(), VERGEUnits::formatWithUnit(options.getDisplayUnit(), 0));
+    QVERIFY(!change->isEnabled());
+    QVERIFY(QMetaObject::invokeMethod(&dialog, "buttonSelectAllClicked", Qt::DirectConnection));
+    QCOMPARE(quantity->text(), QString(funded ? "2" : "0"));
+    QCOMPARE(amount->text(), VERGEUnits::formatWithUnit(options.getDisplayUnit(), funded ? 3000 * COIN : 0));
+    CoinControlDialog::payAmounts.append(100 * COIN);
+    CoinControlDialog::updateLabels(&model, &dialog);
+    QVERIFY(change->isEnabled());
+    QVERIFY(QMetaObject::invokeMethod(&dialog, "buttonSelectAllClicked", Qt::DirectConnection));
+    QCOMPARE(quantity->text(), QString("0"));
+    CoinControlDialog::payAmounts.clear();
+    dialog.show();
+    QCoreApplication::processEvents();
+    dialog.close();
+
+    SendCoinsDialog send(style.get());
+    send.setModel(&model);
+    bool opened = false;
+    QTimer::singleShot(0, [&opened]() {
+        if (auto* inputs = qobject_cast<CoinControlDialog*>(QApplication::activeModalWidget())) {
+            opened = true;
+            inputs->accept();
+        }
+    });
+    QVERIFY(QMetaObject::invokeMethod(&send, "coinControlButtonClicked", Qt::DirectConnection));
+    QVERIFY(opened);
 }
 catch (const std::exception& error)
 {

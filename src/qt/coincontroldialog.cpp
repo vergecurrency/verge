@@ -73,20 +73,7 @@ CoinControlDialog::CoinControlDialog(const PlatformStyle *_platformStyle, QWidge
     ui->radioTreeMode->setObjectName("CoinControlModeToggle");
     ui->radioListMode->setObjectName("CoinControlModeToggle");
     ui->labelLocked->setObjectName("CoinControlLockedLabel");
-    ui->labelCoinControlQuantityText->setObjectName("CoinControlStatLabel");
-    ui->labelCoinControlBytesText->setObjectName("CoinControlStatLabel");
-    ui->labelCoinControlAmountText->setObjectName("CoinControlStatLabel");
-    ui->labelCoinControlLowOutputText->setObjectName("CoinControlStatLabel");
-    ui->labelCoinControlFeeText->setObjectName("CoinControlStatLabel");
-    ui->labelCoinControlAfterFeeText->setObjectName("CoinControlStatLabel");
-    ui->labelCoinControlChangeText->setObjectName("CoinControlStatLabel");
-    ui->labelCoinControlQuantity->setObjectName("CoinControlStatValue");
-    ui->labelCoinControlBytes->setObjectName("CoinControlStatValue");
-    ui->labelCoinControlAmount->setObjectName("CoinControlStatValue");
-    ui->labelCoinControlLowOutput->setObjectName("CoinControlStatValue");
-    ui->labelCoinControlFee->setObjectName("CoinControlStatValue");
-    ui->labelCoinControlAfterFee->setObjectName("CoinControlStatValue");
-    ui->labelCoinControlChange->setObjectName("CoinControlStatValue");
+    // Keep the statistics' form names: updateLabels() shares them with Send.
     if (QPushButton* ok_button = ui->buttonBox->button(QDialogButtonBox::Ok)) {
         ok_button->setObjectName("DialogPrimaryButton");
     }
