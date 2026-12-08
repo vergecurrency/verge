@@ -5,6 +5,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <wallet/wallet.h>
+#include <wallet/mnemonic.h>
 #include <script/pq.h>
 #include <pos/pqcrypto.h>
 
@@ -383,6 +384,151 @@ bool CWallet::GeneratePQKey(uint256& id)
         !AddPQKey(key, public_key)) return false;
     id = pos::experimental::GetMLDSA44KeyId(public_key);
     return !id.IsNull();
+}
+
+bool CWallet::ImportMnemonicKeys(const std::vector<wallet_mnemonic::DerivedKey>& keys,
+                                 std::vector<bool>& existing, std::string& error)
+{
+    existing.clear();
+    error.clear();
+    struct Entry {
+        CTxDestination destination;
+        std::vector<unsigned char> ciphertext;
+        bool existing{false};
+        bool address_updated{false};
+        bool address_new{false};
+        std::string label;
+    };
+    std::vector<Entry> entries;
+    bool removed_watchonly = false;
+    {
+        LOCK2(cs_wallet, cs_KeyStore);
+        if (IsLocked() || keys.empty() || keys.size() > 4 * wallet_mnemonic::MAX_RANGE) {
+            error = "Unlock the wallet and supply a bounded, nonempty key batch";
+            return false;
+        }
+        std::set<CTxDestination> destinations;
+        int version = std::max(nWalletVersion, int(FEATURE_COMPRPUBKEY));
+        for (const auto& key : keys) {
+            Entry entry;
+            std::vector<unsigned char> public_key;
+            CKeyingMaterial secret;
+            uint256 iv;
+            if (key.IsPQ()) {
+                pos::experimental::MLDSA44Key signing_key;
+                if (key.legacy_key.IsValid() || !signing_key.SetSeed(key.pq_seed.data(), key.pq_seed.size()) ||
+                    !signing_key.GetPublicKey(public_key) || public_key != key.public_key) {
+                    error = "Invalid derived PQ key";
+                    return false;
+                }
+                iv = pos::experimental::GetMLDSA44KeyId(public_key);
+                entry.existing = HavePQKey(iv);
+                if (entry.existing && (!GetPQPubKey(iv, public_key) || public_key != key.public_key)) {
+                    error = "Existing PQ key does not match imported key";
+                    return false;
+                }
+                secret = key.pq_seed;
+                version = std::max(version, int(FEATURE_PQ_KEYS));
+            } else {
+                if (!key.legacy_key.IsValid()) {
+                    error = "Invalid derived legacy key";
+                    return false;
+                }
+                const CPubKey pubkey = key.legacy_key.GetPubKey();
+                if (!pubkey.IsCompressed() || key.public_key != std::vector<unsigned char>(pubkey.begin(), pubkey.end())) {
+                    error = "Derived legacy public key mismatch";
+                    return false;
+                }
+                entry.existing = HaveKey(pubkey.GetID());
+                secret.assign(key.legacy_key.begin(), key.legacy_key.end());
+                iv = pubkey.GetHash();
+            }
+            entry.destination = key.Destination();
+            if (!IsValidDestination(entry.destination) || !destinations.insert(entry.destination).second) {
+                error = "Invalid or duplicate derived destination";
+                return false;
+            }
+            if (!entry.existing && IsCrypted() && !EncryptSecret(vMasterKey, secret, iv, entry.ciphertext)) {
+                error = "Unable to encrypt derived key";
+                return false;
+            }
+            const auto address = mapAddressBook.find(entry.destination);
+            entry.address_new = address == mapAddressBook.end();
+            entry.address_updated = entry.address_new || address->second.purpose != "receive";
+            entry.label = entry.address_new ? std::string(key.IsPQ() ? "PQ " : "Legacy ") + key.path : address->second.name;
+            entries.push_back(std::move(entry));
+        }
+        WalletBatch batch(*database);
+        if (!batch.TxnBegin()) {
+            error = "Unable to begin mnemonic key import";
+            return false;
+        }
+        bool ok = batch.WriteMinVersion(version);
+        std::set<CScript> watch_scripts;
+        for (size_t i = 0; i < keys.size() && ok; ++i) {
+            const auto& key = keys[i];
+            const auto& entry = entries[i];
+            const CScript script = GetScriptForDestination(entry.destination);
+            if (HaveWatchOnly(script)) watch_scripts.insert(script);
+            if (!entry.existing) {
+                if (key.IsPQ()) {
+                    ok = IsCrypted() ? batch.WriteCryptedPQKey(key.public_key, entry.ciphertext, false)
+                                     : batch.WritePQKey(key.public_key, key.pq_seed);
+                } else {
+                    const CPubKey pubkey = key.legacy_key.GetPubKey();
+                    const CScript raw_script = GetScriptForRawPubKey(pubkey);
+                    if (HaveWatchOnly(raw_script)) watch_scripts.insert(raw_script);
+                    ok = IsCrypted() ? batch.WriteCryptedKey(pubkey, entry.ciphertext, CKeyMetadata(1))
+                                     : batch.WriteKey(pubkey, key.legacy_key.GetPrivKey(), CKeyMetadata(1));
+                }
+            }
+            if (ok && entry.address_updated) {
+                const std::string address = EncodeDestination(entry.destination);
+                ok = batch.WritePurpose(address, "receive") && batch.WriteName(address, entry.label);
+            }
+        }
+        for (const auto& script : watch_scripts) ok = ok && batch.EraseWatchOnly(script);
+        if (!ok || !batch.TxnCommit(true)) {
+            batch.TxnAbort();
+            error = "Mnemonic key import could not be durably saved; no keys were imported";
+            return false;
+        }
+        LoadMinVersion(version);
+        for (size_t i = 0; i < keys.size(); ++i) {
+            const auto& key = keys[i];
+            const auto& entry = entries[i];
+            if (!entry.existing) {
+                bool loaded;
+                if (key.IsPQ()) {
+                    pos::experimental::MLDSA44Key signing_key;
+                    loaded = IsCrypted() ? CCryptoKeyStore::AddCryptedPQKey(key.public_key, entry.ciphertext)
+                        : signing_key.SetSeed(key.pq_seed.data(), key.pq_seed.size()) &&
+                          CBasicKeyStore::AddPQKey(signing_key, key.public_key);
+                } else {
+                    const CPubKey pubkey = key.legacy_key.GetPubKey();
+                    mapKeyMetadata[pubkey.GetID()] = CKeyMetadata(1);
+                    loaded = IsCrypted() ? CCryptoKeyStore::AddCryptedKey(pubkey, entry.ciphertext)
+                                        : CBasicKeyStore::AddKeyPubKey(key.legacy_key, pubkey);
+                }
+                if (!loaded) throw std::runtime_error("Imported keys were saved but could not be loaded; restart the wallet");
+            }
+            if (entry.address_updated) {
+                mapAddressBook[entry.destination].name = entry.label;
+                mapAddressBook[entry.destination].purpose = "receive";
+            }
+            existing.push_back(entry.existing);
+        }
+        for (const auto& script : watch_scripts) CCryptoKeyStore::RemoveWatchOnly(script);
+        removed_watchonly = !watch_scripts.empty() && !HaveWatchOnly();
+        UpdateTimeFirstKey(1);
+        MarkDirty();
+    }
+    for (const auto& entry : entries) {
+        if (entry.address_updated) NotifyAddressBookChanged(this, entry.destination, entry.label, true,
+            "receive", entry.address_new ? CT_NEW : CT_UPDATED);
+    }
+    if (removed_watchonly) NotifyWatchonlyChanged(false);
+    return true;
 }
 
 bool CWallet::TopUpPQKeyPool(size_t target)

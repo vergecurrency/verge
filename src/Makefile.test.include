@@ -43,7 +43,8 @@ test_test_verge_pq_SOURCES = $(VERGE_TEST_SUITE) \
   test/pow_tests.cpp \
   test/smsg_tests.cpp \
   test/smsg_pq_tests.cpp \
-  wallet/test/wallet_tests.cpp
+  wallet/test/wallet_tests.cpp \
+  wallet/test/mnemonic_tests.cpp
 nodist_test_test_verge_pq_SOURCES = $(GENERATED_TEST_FILES)
 test_test_verge_pq_CPPFLAGS = $(test_test_verge_CPPFLAGS)
 test_test_verge_pq_CXXFLAGS = $(test_test_verge_CXXFLAGS)
@@ -153,6 +154,7 @@ if ENABLE_WALLET
 VERGE_TESTS += \
   wallet/test/accounting_tests.cpp \
   wallet/test/wallet_tests.cpp \
+  wallet/test/mnemonic_tests.cpp \
   wallet/test/wallet_crypto_tests.cpp \
   wallet/test/coinselector_tests.cpp
 

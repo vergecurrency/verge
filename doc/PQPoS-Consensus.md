@@ -819,7 +819,18 @@ if released funds should not be bonded again. A withdrawal is spendable only
 when its confirmation-relative lock has expired, not merely when its original
 transaction has confirmations.
 
-PQ receive, change and bond keys are independent of the classical HD seed.
+Automatically generated PQ receive, change and bond keys are independent of the
+classical HD seed. The opt-in `createmnemonic` and `importmnemonic` RPCs also
+support deterministic recovery of explicitly selected address ranges:
+new phrases have 24 English BIP39 words; restoration accepts 18 or 24 words,
+with no additional seed passphrase, matching vergexvr's 18-word wallets. PQ
+keys use the network-bound `verge-pq-hd-v1` profile, and legacy keys use BIP44
+coin type 77 on mainnet or 1 on test networks. Both key families are imported
+into the same wallet without replacing its existing keys or changing normal
+generation. The phrase/master seed is not retained, and only the requested
+account/branches/range are recovered. This is wallet functionality, not a new
+consensus or transaction format. See [mnemonic recovery](../RPC.md#mnemonic-recovery).
+Complete wallet backups remain necessary for other keys and metadata.
 Qt's Overview page separates owned **Legacy total** and **PQ total** balances;
 these are a breakdown of the existing total, not additional funds. Each includes
 its available, pending, immature and bonded/unbonding outputs, excluding
@@ -843,7 +854,7 @@ requests are rejected before activation. Classical HD keys are generated only
 when needed for compatibility, hybrid staking or messaging, or when explicitly
 requested with `keypoolrefill`. Startup and unlock never backfill a large legacy
 keypool for these wallets. Ordinary transaction change already defaults to PQ
-when its rules are active. PQ keys are independent of the classical HD seed:
+when its rules are active. Automatically generated PQ keys are independent of the classical HD seed:
 use a current complete wallet backup, not a legacy seed-only backup.
 
 `dumpwallet` refuses text export when the wallet contains PQ coin keys,

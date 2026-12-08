@@ -45,6 +45,7 @@
 #include <wallet/rpcwallet.h>
 #include <wallet/staker.h>
 #include <wallet/wallet.h>
+#include <wallet/mnemonic.h>
 #include <wallet/walletdb.h>
 #include <wallet/walletutil.h>
 
@@ -4893,6 +4894,137 @@ extern UniValue removeprunedfunds(const JSONRPCRequest& request);
 extern UniValue importmulti(const JSONRPCRequest& request);
 extern UniValue rescanblockchain(const JSONRPCRequest& request);
 
+static UniValue createmnemonic(const JSONRPCRequest& request)
+{
+    if (request.fHelp || !request.params.empty()) throw std::runtime_error(
+        "createmnemonic\n"
+        "Generates a new 24-word English BIP39 recovery phrase. Does not change the wallet or move funds.\n"
+        "Keep the result secret and back it up offline. Use importmnemonic to import an explicit address range.\n"
+        "Only keys derived from this phrase are recoverable with it; existing random keys are not converted.\n");
+    SecureString mnemonic;
+    if (!wallet_mnemonic::CreateMnemonic(mnemonic)) throw JSONRPCError(RPC_WALLET_ERROR, "Unable to generate recovery phrase");
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("mnemonic", std::string(mnemonic.begin(), mnemonic.end()));
+    result.pushKV("word_count", 24);
+    result.pushKV("pq_profile", wallet_mnemonic::PQ_PROFILE);
+    result.pushKV("warning", "Keep this phrase secret. Import explicit ranges with importmnemonic; normal wallet key generation is unchanged.");
+    return result;
+}
+
+static UniValue importmnemonic(const JSONRPCRequest& request)
+{
+    const auto wallet = GetWalletForJSONRPCRequest(request);
+    if (!EnsureWalletIsAvailable(wallet.get(), request.fHelp)) return NullUniValue;
+    if (request.fHelp || request.params.empty() || request.params.size() > 2) throw std::runtime_error(
+        "importmnemonic \"mnemonic\" ( options )\n"
+        "Imports a bounded address range from an 18- or 24-word English BIP39 phrase into this wallet.\n"
+        "No funds are moved, existing keys/labels are retained, and no master seed or phrase is stored.\n"
+        "PQ uses Android's verge-pq-hd-v1; legacy uses m/44'/77'/account'/branch/index on mainnet\n"
+        "and coin type 1 on test networks. Branch 0 receives; branch 1 is change.\n"
+        "Options: {\"account\":0,\"range\":[0,19],\"branch\":\"both\",\"type\":\"both\",\"rescan\":true}\n"
+        "account and range endpoints must be 0..2147483647; at most 1000 indices per call.\n"
+        "branch: both, receive, change. type: both, legacy, pq. Defaults import both families/branches.\n"
+        "Uses an empty BIP39 passphrase, matching vergexvr's 18-word wallets.\n"
+        "The wallet unlock password only protects wallet.dat; it is not part of seed derivation.\n"
+        "rescan defaults true; it can take minutes or hours. Pruned nodes require rescan=false.\n"
+        "Only the selected range/account is recovered, not an automatic gap-limit scan. Repeat for more ranges.\n"
+        "Existing random PQ/legacy/SMSG keys and automatic change/staking keys still need full wallet backups.\n"
+        "Use local, authenticated RPC and verge-cli -stdin to avoid putting the phrase in shell history.\n");
+    RPCTypeCheck(request.params, {UniValue::VSTR, UniValue::VOBJ}, true);
+    if (!request.params[0].isStr()) throw JSONRPCError(RPC_TYPE_ERROR, "Mnemonic must be a string");
+    wallet_mnemonic::ImportOptions options;
+    bool rescan = true;
+    const UniValue& object = request.params[1];
+    const auto index = [](const UniValue& value, const char* name) {
+        int64_t number;
+        if (!value.isNum() || !ParseInt64(value.getValStr(), &number) || number < 0 || number > wallet_mnemonic::MAX_INDEX) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, std::string(name) + " must be an integer from 0 to 2147483647");
+        }
+        return static_cast<uint32_t>(number);
+    };
+    if (!object.isNull()) {
+        const std::set<std::string> allowed{"account", "range", "branch", "type", "rescan"};
+        for (const auto& name : object.getKeys()) {
+            if (allowed.count(name) == 0) throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown mnemonic import option: " + name);
+        }
+        if (object.exists("account")) options.account = index(object["account"], "account");
+        if (object.exists("range")) {
+            const UniValue& range = object["range"];
+            if (!range.isArray() || range.size() != 2) throw JSONRPCError(RPC_INVALID_PARAMETER, "range must be [first,last]");
+            options.first = index(range[0], "range start");
+            options.last = index(range[1], "range end");
+        }
+        if (object.exists("branch")) {
+            if (!object["branch"].isStr()) throw JSONRPCError(RPC_INVALID_PARAMETER, "branch must be both, receive or change");
+            const auto branch = object["branch"].get_str();
+            if (branch == "receive") options.branch = 0;
+            else if (branch == "change") options.branch = 1;
+            else if (branch != "both") throw JSONRPCError(RPC_INVALID_PARAMETER, "branch must be both, receive or change");
+        }
+        if (object.exists("type")) {
+            if (!object["type"].isStr()) throw JSONRPCError(RPC_INVALID_PARAMETER, "type must be both, legacy or pq");
+            const auto type = object["type"].get_str();
+            if (type != "both" && type != "legacy" && type != "pq") throw JSONRPCError(RPC_INVALID_PARAMETER, "type must be both, legacy or pq");
+            options.legacy = type != "pq";
+            options.pq = type != "legacy";
+        }
+        if (object.exists("rescan")) {
+            if (!object["rescan"].isBool()) throw JSONRPCError(RPC_INVALID_PARAMETER, "rescan must be a boolean");
+            rescan = object["rescan"].get_bool();
+        }
+    }
+    if (options.first > options.last || options.last - options.first >= wallet_mnemonic::MAX_RANGE) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "range must be ordered and contain at most 1000 indices");
+    }
+    WalletRescanReserver reserver(wallet.get());
+    {
+        LOCK2(cs_main, wallet->cs_wallet);
+        EnsureWalletIsUnlocked(wallet.get());
+        if (options.pq && !Params().GetConsensus().ArePQRulesActive(chainActive.Height() + 1)) {
+            throw JSONRPCError(RPC_MISC_ERROR, "Post-quantum addresses are not active; select type=legacy to import only legacy keys");
+        }
+        if (rescan && fPruneMode) throw JSONRPCError(RPC_WALLET_ERROR, "Rescan is disabled in pruned mode; use rescan=false");
+        if (rescan && !reserver.reserve()) throw JSONRPCError(RPC_WALLET_ERROR, "Wallet is already rescanning");
+    }
+    const auto& phrase = request.params[0].get_str();
+    const SecureString mnemonic(phrase.begin(), phrase.end());
+    std::vector<wallet_mnemonic::DerivedKey> keys;
+    std::string error;
+    if (!wallet_mnemonic::DeriveKeys(mnemonic, Params(), options, keys, error)) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, error.empty() ? "Unable to derive mnemonic keys" : error);
+    }
+    std::vector<bool> existing;
+    if (!wallet->ImportMnemonicKeys(keys, existing, error)) throw JSONRPCError(RPC_WALLET_ERROR, error);
+    UniValue result(UniValue::VOBJ), addresses(UniValue::VARR);
+    int imported = 0;
+    for (size_t i = 0; i < keys.size(); ++i) {
+        const auto& key = keys[i];
+        UniValue address(UniValue::VOBJ);
+        address.pushKV("address", EncodeDestination(key.Destination()));
+        address.pushKV("type", key.IsPQ() ? "pq" : "legacy");
+        address.pushKV("branch", static_cast<int>(key.branch));
+        address.pushKV("index", static_cast<int64_t>(key.index));
+        address.pushKV("path", key.path);
+        address.pushKV("already_owned", existing[i]);
+        if (!existing[i]) ++imported;
+        addresses.push_back(address);
+    }
+    if (rescan) {
+        const int64_t scanned_time = wallet->RescanFromTime(TIMESTAMP_MIN, reserver, true);
+        if (wallet->IsAbortingRescan()) throw JSONRPCError(RPC_MISC_ERROR, "Keys imported, but rescan was aborted; rescan again before relying on balances");
+        if (scanned_time > TIMESTAMP_MIN) throw JSONRPCError(RPC_WALLET_ERROR, "Keys imported, but rescan was incomplete; some transactions may be missing");
+    }
+    result.pushKV("pq_profile", wallet_mnemonic::PQ_PROFILE);
+    result.pushKV("network", Params().NetworkIDString());
+    result.pushKV("account", static_cast<int64_t>(options.account));
+    result.pushKV("imported", imported);
+    result.pushKV("already_owned", static_cast<int>(keys.size()) - imported);
+    result.pushKV("rescan_completed", rescan);
+    result.pushKV("addresses", addresses);
+    result.pushKV("warning", "Only this range is imported. Normal address/change/staking generation is unchanged. Keep the phrase and derivation ranges, and back up wallet.dat for other keys and metadata.");
+    return result;
+}
+
 static UniValue getnewpqaddress(const JSONRPCRequest& request)
 {
     const auto wallet = GetWalletForJSONRPCRequest(request);
@@ -5444,6 +5576,8 @@ static const CRPCCommand commands[] =
     { "wallet",             "getbalance",                       &getbalance,                    {"account|dummy","minconf","include_watchonly"} },
     { "wallet",             "getnewaddress",                    &getnewaddress,                 {"label|account","address_type"} },
     { "wallet",             "getnewpqaddress",                  &getnewpqaddress,               {"label"} },
+    { "wallet",             "createmnemonic",                   &createmnemonic,                {} },
+    { "wallet",             "importmnemonic",                   &importmnemonic,                {"mnemonic","options"} },
     { "wallet",             "addpqmultisigaddress",              &addpqmultisigaddress,           {"nrequired","addresses","label"} },
     { "wallet",             "getnewstealthaddress",             &getnewstealthaddress,          {"label"} },
     { "wallet",             "getrawchangeaddress",              &getrawchangeaddress,           {"address_type"} },

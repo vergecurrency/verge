@@ -165,6 +165,7 @@ fork.
 | `addmultisigaddress` | `addmultisigaddress nrequired ["key",...] ( "label" "address_type" )` | `verge-cli addmultisigaddress 2 '["<pubkey1>","<pubkey2>"]' "vault"` |
 | `backupwallet` | `backupwallet "destination"` | `verge-cli backupwallet wallet-backup.dat` |
 | `bumpfee` | `bumpfee "txid" ( options )` | `verge-cli bumpfee <txid>` |
+| `createmnemonic` | `createmnemonic` | `verge-cli createmnemonic` |
 | `createwallet` | `createwallet "wallet_name"` | `verge-cli createwallet testwallet` |
 | `dumpprivkey` | `dumpprivkey "address"` | `verge-cli dumpprivkey <address>` |
 | `dumpwallet` | `dumpwallet "filename"` | `verge-cli dumpwallet wallet-dump.txt` |
@@ -180,6 +181,7 @@ fork.
 | `getunconfirmedbalance` | `getunconfirmedbalance` | `verge-cli getunconfirmedbalance` |
 | `getwalletinfo` | `getwalletinfo` | `verge-cli getwalletinfo` |
 | `importmulti` | `importmulti requests ( options )` | `verge-cli importmulti '[{"scriptPubKey":{"address":"<address>"},"timestamp":"now"}]'` |
+| `importmnemonic` | `importmnemonic "mnemonic" ( options )` | `verge-cli -stdin importmnemonic` |
 | `importprivkey` | `importprivkey "privkey" ( "label" rescan )` | `verge-cli importprivkey <privkey> "imported" false` |
 | `importwallet` | `importwallet "filename"` | `verge-cli importwallet wallet-dump.txt` |
 | `importaddress` | `importaddress "address" ( "label" rescan p2sh )` | `verge-cli importaddress <address> "watch" false` |
@@ -211,6 +213,60 @@ fork.
 | `submitblock` | `submitblock "hexdata" ( "dummy" )` | `verge-cli submitblock <blockhex>` |
 | `generatetoaddress` | `generatetoaddress nblocks "address" ( maxtries )` | `verge-cli generatetoaddress 1 <address>` |
 | `generate` | `generate nblocks ( maxtries )` | `verge-cli generate 1` |
+
+### Mnemonic Recovery
+
+`createmnemonic` generates a new **24-word English BIP39** phrase (256 bits of
+entropy). Its result contains `mnemonic`, `word_count`, `pq_profile` and a
+backup warning. It does not modify the wallet, import keys or move funds.
+Keep the returned phrase private and back it up offline.
+
+`importmnemonic` restores an explicit address range from an **18- or 24-word
+English BIP39** phrase into the selected wallet, alongside its existing keys.
+This supports vergexvr's 18-word recovery phrases (192 bits of entropy). No
+additional seed passphrase is used or requested. The wallet's encryption/unlock
+password is separate and does not change derived addresses. Other word counts,
+non-English word lists and invalid checksums are rejected.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `account` | `0` | Account index, from `0` to `2147483647`. |
+| `range` | `[0,19]` | Inclusive child indices; at most 1000 indices per call. |
+| `branch` | `"both"` | `"receive"` (0), `"change"` (1), or `"both"`. |
+| `type` | `"both"` | `"legacy"`, `"pq"`, or `"both"`. |
+| `rescan` | `true` | Scan locally stored blocks for imported keys; unavailable in pruned mode. |
+
+PQ derivation uses `verge-pq-hd-v1`, including its network/genesis binding.
+Legacy derivation uses `m/44'/77'/account'/branch/index` on mainnet and coin type
+`1` on testnet/regtest. Existing labels are preserved; new labels include the key
+family and derivation path. Repeating an import does not replace existing keys.
+PQ imports require PQ rules to be active for the next block; before that,
+`{"type":"legacy"}` can restore only the legacy keys.
+
+The result reports `pq_profile`, `network`, `account`, `imported`,
+`already_owned`, `rescan_completed`, a backup warning, and `addresses` containing
+`address`, `type`, numeric `branch`, `index`, `path` and `already_owned`.
+Private keys and seeds are not returned. Keys are durably saved in the existing
+wallet format and encrypted when the wallet is encrypted. Unlock it first.
+If a rescan fails after keys were imported, the error explicitly says so;
+finish a rescan before relying on the balance. No chain reindex is needed.
+
+Use local authenticated RPC. To avoid placing the phrase in command-line
+arguments or shell history, run `verge-cli -stdin importmnemonic`, provide the
+phrase on one line and an optional JSON options object on the next, then end
+input. For example, the options line can be
+`{"account":0,"range":[0,99],"branch":"both","type":"both","rescan":true}`.
+Qt's debug console accepts the same RPCs and redacts `importmnemonic` arguments
+from its command history. Do not share its secret output, screenshots or logs.
+
+This is bounded recovery, **not a replacement for Core wallet backups**.
+The phrase/master seed is not retained, and there is no automatic account or
+gap-limit discovery. Record the network, account and ranges and repeat imports
+for additional used indices. Normal address generation, automatic change,
+staking and messaging still use the wallet's existing mechanisms; their random
+keys cannot be recovered from this phrase. `getnewpqaddress` is not changed to
+derive from an imported phrase. Back up the complete `wallet.dat` for those keys,
+policies, contacts and metadata, including any customer/address mappings.
 
 ## Proof Of Stake
 

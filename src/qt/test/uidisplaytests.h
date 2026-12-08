@@ -13,6 +13,7 @@ class UIDisplayTests : public QObject
 
 private Q_SLOTS:
     void saveFileDefaultDirectory();
+    void mnemonicHistoryFilter();
     void confirmationBadges();
     void badgeRendering();
     void numericBondSorting();

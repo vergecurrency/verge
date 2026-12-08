@@ -77,6 +77,7 @@ class CTxMemPool;
 class CBlockPolicyEstimator;
 class CWalletTx;
 namespace pos { struct UnbondData; }
+namespace wallet_mnemonic { struct DerivedKey; }
 struct FeeCalculation;
 enum class FeeEstimateMode;
 
@@ -954,6 +955,8 @@ public:
     bool LoadCryptedPQKey(const std::vector<unsigned char>& public_key,
                           const std::vector<unsigned char>& ciphertext);
     bool GeneratePQKey(uint256& id);
+    bool ImportMnemonicKeys(const std::vector<wallet_mnemonic::DerivedKey>& keys,
+                            std::vector<bool>& existing, std::string& error);
     bool TopUpPQKeyPool(size_t target = 1000);
     bool ReservePQKey(uint256& id);
     void KeepPQKey(const uint256& id);

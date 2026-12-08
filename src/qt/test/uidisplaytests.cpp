@@ -133,6 +133,25 @@ double Contrast(const QColor& first, const QColor& second)
 }
 }
 
+void UIDisplayTests::mnemonicHistoryFilter()
+{
+    const std::string commands[] = {
+        "importmnemonic \"public test phrase\" '{\"range\":[0,1]}'",
+        "IMPORTMNEMONIC(\"public test phrase\")",
+        "help(importmnemonic(\"public test phrase\"))",
+    };
+    const std::string expected[] = {
+        "importmnemonic(\xe2\x80\xa6)", "IMPORTMNEMONIC(\xe2\x80\xa6)",
+        "help(importmnemonic(\xe2\x80\xa6))",
+    };
+    for (size_t i = 0; i < 3; ++i) {
+        std::string result, filtered;
+        QVERIFY(RPCConsole::RPCParseCommandLine(nullptr, result, commands[i], false, &filtered));
+        QCOMPARE(filtered, expected[i]);
+        QVERIFY(filtered.find("public test phrase") == std::string::npos);
+    }
+}
+
 void UIDisplayTests::chatkeyQRTransport()
 {
     // Published BC-UR vectors, not just our own encoder/decoder round trip.

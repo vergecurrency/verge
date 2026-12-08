@@ -20,6 +20,12 @@ import pq_test_runner as runner
 
 
 class PQRunnerTests(unittest.TestCase):
+    def test_wallet_group_keeps_mnemonic_recovery_coverage(self):
+        group = runner.GROUPS["wallet"]
+        self.assertIn("wallet_tests", group["units"])
+        self.assertIn("mnemonic_tests", group["units"])
+        self.assertIn(("wallet_importmnemonic.py",), group["functional"])
+
     def test_consensus_group_keeps_version_pow_and_activation_coverage(self):
         group = runner.GROUPS["consensus"]
         for suite in ("clientversion_tests", "pow_tests", "pos_consensus_tests"):

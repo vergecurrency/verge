@@ -40,8 +40,9 @@ GROUPS = {
                        ("feature_pos_block_limits.py",), ("feature_pos_worker.py",)],
     },
     "wallet": {
-        "name": "Wallet", "units": ["wallet_tests"],
+        "name": "Wallet", "units": ["wallet_tests", "mnemonic_tests"],
         "functional": [("wallet_pq_first.py",), ("wallet_pq_backup.py",),
+                       ("wallet_importmnemonic.py",),
                        ("wallet_pos_bond_batching.py",), ("wallet_pos_unbond.py",)],
     },
     "messaging": {
