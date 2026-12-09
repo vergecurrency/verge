@@ -5062,7 +5062,7 @@ bool CChainState::LoadBlockIndex(const CChainParams& chainparams, const Consensu
             (pindex->nChainTx || pindex->pprev == nullptr) &&
             (!pos::IsPoSHeader(pindex->nVersion, pindex->nBits) ||
              (pindex->nStatus & BLOCK_VALID_POS)))
-            setBlockIndexCandidates.insert(pindex);
+            setBlockIndexCandidates.insert(setBlockIndexCandidates.end(), pindex);
         if (pindex->nStatus & BLOCK_FAILED_MASK && (!pindexBestInvalid || pindex->nChainWork > pindexBestInvalid->nChainWork))
             pindexBestInvalid = pindex;
         if (pindex->pprev)
