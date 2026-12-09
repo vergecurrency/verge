@@ -92,6 +92,7 @@ QString FormatBoostVersion()
 const QStringList historyFilter = QStringList()
     << "importprivkey"
     << "importmnemonic"
+    << "setpqhdseed"
     << "importmulti"
     << "sethdseed"
     << "signmessagewithprivkey"

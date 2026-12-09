@@ -44,7 +44,7 @@ The reference implementation of the Verge blockchain, building the next chapter 
 | [**Payments**](test/functional/feature_pos_post_quantum.py) | PQ transfers, legacy migration, multi-wallet 2-of-3 signing, and withdrawals across activation | [![Payments result][pq-ci-payments]][pq-ci-runs] |
 | [**Eligibility**](src/test/pos_public_eligibility_tests.cpp) | Fixed selection vectors, stake weighting, split-bond behavior, invalid snapshots, and mandatory PQ rules | [![Eligibility result][pq-ci-eligibility]][pq-ci-runs] |
 | [**Consensus**](src/test/pos_validation_tests.cpp) | Hybrid blocks/votes, finality, equivocation evidence, bond rules, template sizing, and the PoW-to-PQ-PoS boundary | [![Consensus result][pq-ci-consensus]][pq-ci-runs] |
-| [**Wallets**](test/functional/wallet_pq_backup.py) | PQ-first initialization, encrypted keys, durable backups, bonding batches, and unbonding | [![Wallet result][pq-ci-wallet]][pq-ci-runs] |
+| [**Wallets**](test/functional/wallet_pq_backup.py) | PQ-first initialization, encrypted keys, bonding, unbonding, and [recovery of eight funded PQ addresses from a backup or phrase](test/functional/wallet_importmnemonic.py) | [![Wallet result][pq-ci-wallet]][pq-ci-runs] |
 | [**Messaging**](test/functional/feature_smsg_post_quantum.py) | ML-KEM-768 hybrid encryption, authenticated chatkeys, tamper rejection, backup/reload, and paid relay authorization | [![Messaging result][pq-ci-messaging]][pq-ci-runs] |
 | [**Qt wallet**](src/qt/test/uidisplaytests.cpp) | PQ balances, receiving, migration address history, complete chatkey entry, backup paths, and transaction/bond displays | [![Qt wallet result][pq-ci-gui]][pq-ci-runs] |
 | [**Recovery**](test/functional/feature_pos_crash_recovery.py) | Incremental stake storage, process-kill recovery, restart, reindex, and state consistency | [![Recovery result][pq-ci-recovery]][pq-ci-runs] |
@@ -113,6 +113,12 @@ These are native PQ destinations, not SegWit addresses. Both single-key destinat
 
 **In Verge-Qt:** select the PQ option on the **Receive** tab. Where PQ rules are active, a newly created wallet defaults to PQ receiving and change. Existing wallets retain their legacy keys and transaction history.
 
+### One Phrase For PQ Receiving And Change
+
+New wallets store a **24-word recovery phrase** in `wallet.dat`. New single-key PQ receiving addresses, change addresses, and the destination used by **Move legacy balance to PQ** derive from that wallet's active PQ seed. Upgrading an existing wallet does not change its legacy balances or convert older independent PQ keys.
+
+On a trusted local console, `getwalletinfo` shows nonsecret PQ seed status. `getpqhdseed` reveals the secret phrase after unlock if the wallet is encrypted. To restore automatic derivation, use `setpqhdseed` with the original **18- or 24-word** phrase and account on the same network. This supports vergexvr's 18-word phrases without an extra seed passphrase. See [recovery instructions and rescan limits](RPC.md#mnemonic-recovery).
+
 ### Move Legacy Balance To PQ
 
 The **Move legacy balance to PQ** action creates an on-chain transaction to a wallet-owned PQ destination. The destination appears in the address book and migration request history, so ownership and the transaction can be inspected afterward.
@@ -120,7 +126,7 @@ The **Move legacy balance to PQ** action creates an on-chain transaction to a wa
 Migration requires spendable coins, the applicable transaction fees, an unlocked wallet when encrypted, and an active PQ network. It does not rewrite historical transactions or instantly convert locked, immature, or bonded balances.
 
 > [!WARNING]
-> **Back up newly generated PQ keys.** PQ spending and messaging keys are independently generated; an older wallet backup or an HD seed alone does not recover keys created afterward. Keep complete `wallet.dat` backups in a writable, secure location, and never run duplicate copies of active staking credentials simultaneously.
+> **Back up after the PQ seed exists.** A complete `wallet.dat` backup containing that seed can recover later addresses derived from it; a backup taken before seed creation cannot. The phrase is not a full wallet backup: legacy and independent PQ keys, messaging identities, staking records, and address labels are separate. Keep full backups and never run duplicate copies of active staking credentials simultaneously.
 
 ## Hybrid Proof Of Stake
 

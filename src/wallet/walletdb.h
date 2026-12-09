@@ -12,6 +12,7 @@
 #include <primitives/transaction.h>
 #include <pos/primitives.h>
 #include <wallet/db.h>
+#include <wallet/mnemonic.h>
 #include <keystore.h>
 #include <key.h>
 
@@ -285,6 +286,12 @@ public:
     bool ErasePool(int64_t nPool);
     bool WritePQPool(const uint256& id, bool backed_up);
     bool ErasePQPool(const uint256& id);
+    bool WritePQHDSeed(const uint256& id, const wallet_mnemonic::HDChain& chain,
+                       const CKeyingMaterial& entropy, const std::vector<unsigned char>& ciphertext);
+    bool WritePQHDActiveSeed(const uint256& id);
+    bool WritePQHDKey(const uint256& id, const wallet_mnemonic::HDKeyMetadata& metadata);
+    bool WritePQReceivePool(const uint256& id);
+    bool ErasePQReceivePool(const uint256& id);
 
     bool WriteMinVersion(int nVersion);
 

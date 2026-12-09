@@ -11,6 +11,7 @@
 #include <crypto/sha256.h>
 #include <pos/pqcrypto.h>
 #include <random.h>
+#include <hash.h>
 #include <util/strencodings.h>
 
 #include <openssl/evp.h>
@@ -27,7 +28,8 @@ static constexpr uint32_t HARDENED = 1U << 31;
 static_assert(sizeof(BIP39_ENGLISH_WORDS) / sizeof(*BIP39_ENGLISH_WORDS) == 2048,
               "BIP39 requires exactly 2048 English words");
 
-bool CanonicalMnemonic(const SecureString& input, SecureString& sentence, std::string& error)
+bool CanonicalMnemonic(const SecureString& input, SecureString& sentence, std::string& error,
+                       CKeyingMaterial* entropy_out = nullptr)
 {
     if (input.size() > MAX_INPUT_BYTES) {
         error = "Mnemonic must be at most 4096 bytes";
@@ -73,6 +75,7 @@ bool CanonicalMnemonic(const SecureString& input, SecureString& sentence, std::s
         error = "Invalid BIP39 mnemonic checksum";
         return false;
     }
+    if (entropy_out) *entropy_out = std::move(entropy);
     return true;
 }
 
@@ -115,20 +118,43 @@ CTxDestination DerivedKey::Destination() const
 
 bool CreateMnemonic(SecureString& mnemonic)
 {
-    CKeyingMaterial entropy(32), hash(CSHA256::OUTPUT_SIZE);
+    CKeyingMaterial entropy(32);
     GetStrongRandBytes(entropy.data(), entropy.size());
-    CSHA256().Write(entropy.data(), entropy.size()).Finalize(hash.data());
-    entropy.push_back(hash[0]);
+    return EntropyToMnemonic(entropy, mnemonic);
+}
+
+bool EntropyToMnemonic(const CKeyingMaterial& entropy, SecureString& mnemonic)
+{
     mnemonic.clear();
-    for (size_t word = 0; word < 24; ++word) {
+    if (entropy.size() != 24 && entropy.size() != 32) return false;
+    CKeyingMaterial data = entropy, hash(CSHA256::OUTPUT_SIZE);
+    CSHA256().Write(entropy.data(), entropy.size()).Finalize(hash.data());
+    data.push_back(hash[0]);
+    const size_t words = entropy.size() * 8 * 33 / 32 / 11;
+    for (size_t word = 0; word < words; ++word) {
         unsigned int index = 0;
         for (size_t bit = word * 11; bit < (word + 1) * 11; ++bit) {
-            index = (index << 1) | ((entropy[bit / 8] >> (7 - bit % 8)) & 1);
+            index = (index << 1) | ((data[bit / 8] >> (7 - bit % 8)) & 1);
         }
         if (word != 0) mnemonic.push_back(' ');
         mnemonic += BIP39_ENGLISH_WORDS[index];
     }
     return true;
+}
+
+bool MnemonicToEntropy(const SecureString& mnemonic, CKeyingMaterial& entropy, std::string& error)
+{
+    entropy.clear();
+    SecureString sentence;
+    return CanonicalMnemonic(mnemonic, sentence, error, &entropy);
+}
+
+uint256 GetHDSeedId(const CKeyingMaterial& account_seed)
+{
+    if (account_seed.size() != 64) return {};
+    CHashWriter hash(SER_GETHASH, 0);
+    hash << std::string("Verge/PQWallet/SeedId/v1") << account_seed;
+    return hash.GetHash();
 }
 
 bool MnemonicToSeed(const SecureString& mnemonic, CKeyingMaterial& seed, std::string& error)

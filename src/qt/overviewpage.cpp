@@ -316,7 +316,7 @@ void OverviewPage::migrateLegacyBalance()
         question += QString("<br /><br />%1").arg(tr("Another transfer will be needed for %1 of remaining confirmed, unlocked legacy coins.")
             .arg(VERGEUnits::formatHtmlWithUnit(unit, migration.remaining)));
     }
-    question += QString("<br /><br />%1").arg(tr("A new full wallet backup is required before sending. Your old backup or HD seed alone cannot recover this PQ address. Keep the backup secure."));
+    question += QString("<br /><br />%1").arg(tr("Save a complete wallet backup before sending. A legacy seed alone does not recover this PQ address."));
     SendConfirmationDialog confirmation(tr("Confirm legacy-to-PQ transfer"), question, SEND_CONFIRM_DELAY, this);
     if (confirmation.exec() != QMessageBox::Yes) return;
     const QString filename = GUIUtil::getSaveFileName(this, tr("Back up wallet before PQ transfer"),

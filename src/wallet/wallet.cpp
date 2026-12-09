@@ -375,17 +375,6 @@ bool CWallet::LoadCryptedPQKey(const std::vector<unsigned char>& public_key,
     return CCryptoKeyStore::AddCryptedPQKey(public_key, ciphertext);
 }
 
-bool CWallet::GeneratePQKey(uint256& id)
-{
-    id.SetNull();
-    pos::experimental::MLDSA44Key key;
-    std::vector<unsigned char> public_key;
-    if (!key.MakeNewKey() || !key.GetPublicKey(public_key) ||
-        !AddPQKey(key, public_key)) return false;
-    id = pos::experimental::GetMLDSA44KeyId(public_key);
-    return !id.IsNull();
-}
-
 bool CWallet::ImportMnemonicKeys(const std::vector<wallet_mnemonic::DerivedKey>& keys,
                                  std::vector<bool>& existing, std::string& error)
 {
@@ -533,43 +522,7 @@ bool CWallet::ImportMnemonicKeys(const std::vector<wallet_mnemonic::DerivedKey>&
 
 bool CWallet::TopUpPQKeyPool(size_t target)
 {
-    LOCK2(cs_wallet, cs_KeyStore);
-    if (target > 10000 || IsLocked()) return false;
-    if (m_pq_internal_pool.size() >= target) return true;
-    struct PendingKey {
-        pos::experimental::MLDSA44Key key;
-        std::vector<unsigned char> public_key, ciphertext;
-        uint256 id;
-    };
-    std::vector<PendingKey> pending(target - m_pq_internal_pool.size());
-    WalletBatch batch(*database);
-    if (!batch.TxnBegin()) return false;
-    const int version = std::max(nWalletVersion, int(FEATURE_PQ_KEYS));
-    bool ok = batch.WriteMinVersion(version);
-    for (auto& item : pending) {
-        CKeyingMaterial seed;
-        if (!ok || !item.key.MakeNewKey() || !item.key.GetPublicKey(item.public_key) ||
-            !item.key.GetSeed(seed)) { ok = false; break; }
-        item.id = pos::experimental::GetMLDSA44KeyId(item.public_key);
-        if (item.id.IsNull() || HavePQKey(item.id) ||
-            (IsCrypted() && !EncryptSecret(vMasterKey, seed, item.id, item.ciphertext)) ||
-            !(IsCrypted() ? batch.WriteCryptedPQKey(item.public_key, item.ciphertext, false) :
-                           batch.WritePQKey(item.public_key, seed)) ||
-            !batch.WritePQPool(item.id, false)) { ok = false; break; }
-    }
-    if (!ok || !batch.TxnCommit(true)) {
-        batch.TxnAbort();
-        return false;
-    }
-    LoadMinVersion(version);
-    for (const auto& item : pending) {
-        if (!(IsCrypted() ? CCryptoKeyStore::AddCryptedPQKey(item.public_key, item.ciphertext) :
-                           CBasicKeyStore::AddPQKey(item.key, item.public_key))) {
-            throw std::runtime_error("Unable to load persisted PQ internal key pool");
-        }
-        m_pq_internal_pool.emplace(item.id, false);
-    }
-    return true;
+    return TopUpPQHDPool(1, target);
 }
 
 bool CWallet::LoadPQKeyPool(const uint256& id, bool backed_up)
@@ -589,8 +542,14 @@ size_t CWallet::GetPQKeyPoolSize(bool backed_up_only) const
 {
     LOCK(cs_wallet);
     size_t count = 0;
+    const bool hd = IsPQHDEnabled();
+    const bool root_backed_up = hd && IsPQHDSeedBackedUp();
     for (const auto& item : m_pq_internal_pool) {
-        if ((!backed_up_only || item.second) && m_pq_reserved_keys.count(item.first) == 0) ++count;
+        const auto metadata = m_pq_hd_keys.find(item.first);
+        if (hd && (metadata == m_pq_hd_keys.end() ||
+            metadata->second.seed_id != m_pq_hd_active_seed)) continue;
+        const bool covered = hd ? root_backed_up : item.second;
+        if ((!backed_up_only || covered) && m_pq_reserved_keys.count(item.first) == 0) ++count;
     }
     return count;
 }
@@ -599,13 +558,29 @@ bool CWallet::ReservePQKey(uint256& id)
 {
     LOCK(cs_wallet);
     id.SetNull();
+    if (!IsPQHDEnabled()) {
+        // Keep previously backed-up independent keys usable on upgrade.
+        for (const auto& item : m_pq_internal_pool) {
+            if (item.second && m_pq_reserved_keys.insert(item.first).second) {
+                id = item.first;
+                return true;
+            }
+        }
+        return false;
+    }
+    if (!IsPQHDSeedBackedUp()) return false;
+    if (!IsLocked() && !TopUpPQKeyPool(static_cast<size_t>(std::max<int64_t>(1,
+        std::min<int64_t>(10000, gArgs.GetArg("-keypool", DEFAULT_KEYPOOL_SIZE)))))) return false;
+    uint32_t first = std::numeric_limits<uint32_t>::max();
     for (const auto& item : m_pq_internal_pool) {
-        if (item.second && m_pq_reserved_keys.insert(item.first).second) {
+        const auto metadata = m_pq_hd_keys.find(item.first);
+        if (metadata != m_pq_hd_keys.end() && metadata->second.seed_id == m_pq_hd_active_seed &&
+            !m_pq_reserved_keys.count(item.first) && (id.IsNull() || metadata->second.index < first)) {
             id = item.first;
-            return true;
+            first = metadata->second.index;
         }
     }
-    return false;
+    return !id.IsNull() && m_pq_reserved_keys.insert(id).second;
 }
 
 void CWallet::KeepPQKey(const uint256& id)
@@ -1079,7 +1054,7 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase)
             if (!crypter.Decrypt(pMasterKey.second.vchCryptedKey, _vMasterKey))
                 continue; // try another master key
             if (CCryptoKeyStore::Unlock(_vMasterKey)){
-                if (!CheckSmsgPQKeys(_vMasterKey)) {
+                if (!CheckSmsgPQKeys(_vMasterKey) || !CheckPQHDSeeds(_vMasterKey)) {
                     Lock();
                     return false;
                 }
@@ -1109,7 +1084,8 @@ bool CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase,
                 return false;
             if (!crypter.Decrypt(pMasterKey.second.vchCryptedKey, _vMasterKey))
                 return false;
-            if (CCryptoKeyStore::Unlock(_vMasterKey) && CheckSmsgPQKeys(_vMasterKey) && UnlockStealthAddresses(_vMasterKey))
+            if (CCryptoKeyStore::Unlock(_vMasterKey) && CheckSmsgPQKeys(_vMasterKey) &&
+                CheckPQHDSeeds(_vMasterKey) && UnlockStealthAddresses(_vMasterKey))
             {
                 int64_t nStartTime = GetTimeMillis();
                 crypter.SetKeyFromPassphrase(strNewWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod);
@@ -1351,7 +1327,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         }
         encrypted_batch->WriteMasterKey(nMasterKeyMaxID, kMasterKey);
 
-        if (!EncryptKeys(_vMasterKey) || !EncryptSmsgPQKeys(_vMasterKey))
+        if (!EncryptKeys(_vMasterKey) || !EncryptSmsgPQKeys(_vMasterKey) || !EncryptPQHDSeeds(_vMasterKey))
         {
             encrypted_batch->TxnAbort();
             delete encrypted_batch;
@@ -1636,12 +1612,19 @@ bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFlushOnClose)
         uint256 id;
         pos::BondData bond;
         pos::UnbondData unbond;
-        if (ExtractPQKeyId(output.scriptPubKey, id)) KeepPQKey(id);
+        if (ExtractPQKeyId(output.scriptPubKey, id)) {
+            MarkPQHDKeyUsed(id);
+            KeepPQKey(id);
+        }
         else if (pos::ParseBondScript(output.scriptPubKey, bond) && bond.version == 2) {
+            MarkPQHDKeyUsed(bond.pq_signing_key_id);
+            MarkPQHDKeyUsed(bond.pq_reward_key_id);
+            MarkPQHDKeyUsed(bond.pq_withdrawal_key_id);
             KeepPQKey(bond.pq_signing_key_id);
             KeepPQKey(bond.pq_reward_key_id);
             KeepPQKey(bond.pq_withdrawal_key_id);
         } else if (pos::ParseUnbondScript(output.scriptPubKey, unbond) && unbond.version == 2) {
+            MarkPQHDKeyUsed(unbond.pq_withdrawal_key_id);
             KeepPQKey(unbond.pq_withdrawal_key_id);
         }
     }
@@ -5687,7 +5670,7 @@ std::shared_ptr<CWallet> CWallet::CreateWalletFromFile(const std::string& name, 
         if (nMaxVersion == 0) // the -upgradewallet without argument case
         {
             LogPrintf("Performing wallet upgrade to %i\n", FEATURE_LATEST);
-            nMaxVersion = CLIENT_VERSION;
+            nMaxVersion = MAX_SUPPORTED_WALLET_VERSION;
             walletInstance->SetMinVersion(FEATURE_LATEST); // permanently upgrade the wallet immediately
         }
         else
@@ -5752,6 +5735,10 @@ std::shared_ptr<CWallet> CWallet::CreateWalletFromFile(const std::string& name, 
             return nullptr;
         }
         walletInstance->SetMinVersion(FEATURE_LATEST);
+        if (!walletInstance->EnsurePQHDSeed()) {
+            InitError(_("Unable to initialize PQ HD recovery seed"));
+            return nullptr;
+        }
 
         // A new chain can still be attaching its fixed genesis block during wallet loading.
         const int next_height = std::max(0, chainActive.Height()) + 1;
@@ -5966,12 +5953,22 @@ void CWallet::postInitProcess()
 bool CWallet::BackupWallet(const std::string& strDest)
 {
     LOCK(cs_wallet);
-    if (!IsLocked() && !TopUpPQKeyPool()) return false;
+    if (!IsLocked() && pos::experimental::MLDSA44Available()) {
+        if (!EnsurePQHDSeed() || !TopUpPQHDPool(0, DEFAULT_KEYPOOL_SIZE) || !TopUpPQKeyPool()) return false;
+    }
     if (!database->Backup(strDest)) return false;
-    if (m_pq_internal_pool.empty()) return true;
+    if (m_pq_internal_pool.empty() && m_pq_hd_seeds.empty()) return true;
     // Only keys already present in the successful full backup become eligible.
     WalletBatch batch(*database);
     if (!batch.TxnBegin()) return false;
+    for (const auto& item : m_pq_hd_seeds) {
+        auto chain = item.second.chain;
+        chain.backed_up = 1;
+        if (!batch.WritePQHDSeed(item.first, chain, item.second.entropy, item.second.ciphertext)) {
+            batch.TxnAbort();
+            return false;
+        }
+    }
     for (const auto& item : m_pq_internal_pool) {
         if (!item.second && !batch.WritePQPool(item.first, true)) {
             batch.TxnAbort();
@@ -5980,6 +5977,7 @@ bool CWallet::BackupWallet(const std::string& strDest)
     }
     if (!batch.TxnCommit(true)) { batch.TxnAbort(); return false; }
     for (auto& item : m_pq_internal_pool) item.second = true;
+    for (auto& item : m_pq_hd_seeds) item.second.chain.backed_up = 1;
     return true;
 }
 

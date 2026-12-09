@@ -53,6 +53,9 @@ class PQFirstWalletTest(VergeTestFramework):
         node.wait_until_stopped()
         self.start_node(0)
         self.assert_pq_only(node)
+        assert_raises_rpc_error(-13, 'walletpassphrase', node.getpqhdseed)
+        for _ in range(node.getwalletinfo()['pq_hd']['receive_keypool_size']):
+            assert node.getnewaddress().startswith('vergeqxreg1')
         assert_raises_rpc_error(-13, 'walletpassphrase', node.getnewaddress)
         node.walletpassphrase('pq-first-passphrase', 300)
         assert node.getnewaddress().startswith('vergeqxreg1')

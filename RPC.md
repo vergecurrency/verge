@@ -166,6 +166,8 @@ fork.
 | `backupwallet` | `backupwallet "destination"` | `verge-cli backupwallet wallet-backup.dat` |
 | `bumpfee` | `bumpfee "txid" ( options )` | `verge-cli bumpfee <txid>` |
 | `createmnemonic` | `createmnemonic` | `verge-cli createmnemonic` |
+| `getpqhdseed` | `getpqhdseed ( "seed_id" )` | Secret export; use only on a trusted, local console. |
+| `setpqhdseed` | `setpqhdseed "mnemonic" ( options )` | `verge-cli -stdin setpqhdseed` |
 | `createwallet` | `createwallet "wallet_name"` | `verge-cli createwallet testwallet` |
 | `dumpprivkey` | `dumpprivkey "address"` | `verge-cli dumpprivkey <address>` |
 | `dumpwallet` | `dumpwallet "filename"` | `verge-cli dumpwallet wallet-dump.txt` |
@@ -259,14 +261,29 @@ input. For example, the options line can be
 Qt's debug console accepts the same RPCs and redacts `importmnemonic` arguments
 from its command history. Do not share its secret output, screenshots or logs.
 
-This is bounded recovery, **not a replacement for Core wallet backups**.
-The phrase/master seed is not retained, and there is no automatic account or
-gap-limit discovery. Record the network, account and ranges and repeat imports
-for additional used indices. Normal address generation, automatic change,
-staking and messaging still use the wallet's existing mechanisms; their random
-keys cannot be recovered from this phrase. `getnewpqaddress` is not changed to
-derive from an imported phrase. Back up the complete `wallet.dat` for those keys,
-policies, contacts and metadata, including any customer/address mappings.
+`importmnemonic` imports only the requested keys. It does not select a seed for
+future payments. New wallets automatically store a separate 24-word seed for
+PQ receiving (branch 0) and change/internal keys (branch 1). Address issuance
+still follows network activation rules. Older wallets keep their existing keys.
+
+To recover automatic derivation, use `verge-cli -stdin setpqhdseed` with the
+phrase on one line and optional JSON on the next. Options are `account`
+(default 0), `rescan` (default true), and `backup_confirmed` (default false;
+set true only after securely backing up that exact phrase). This RPC keeps
+previous seeds and keys. Reselecting a seed does not rewind its counters.
+`getwalletinfo.pq_hd` reports nonsecret status; `getaddressinfo.pq_hd` identifies
+the seed, branch and index of derived keys. `getpqhdseed` exports the active
+phrase, or a previous one by ID; encrypted wallets must be unlocked.
+
+A rescan finds used addresses within the configured keypool lookahead.
+Large unused gaps, unconfirmed payments, and previously issued but unpaid addresses
+cannot reliably be discovered from chain history. Preserve allocation indices and
+customer mappings separately, and use explicit import ranges for larger gaps.
+Never issue addresses concurrently from two copies of the same seed and account.
+Keep full wallet backups for independent PQ keys, legacy keys, staking credentials,
+SMSG keys, policies and metadata. A wallet using this feature requires wallet
+format 27010001; the original v27.1.0 binary cannot reopen it. Back up before
+upgrading. No chain reindex is required.
 
 ## Proof Of Stake
 

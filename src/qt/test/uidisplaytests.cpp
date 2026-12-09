@@ -139,12 +139,14 @@ void UIDisplayTests::mnemonicHistoryFilter()
         "importmnemonic \"public test phrase\" '{\"range\":[0,1]}'",
         "IMPORTMNEMONIC(\"public test phrase\")",
         "help(importmnemonic(\"public test phrase\"))",
+        "setpqhdseed \"public test phrase\"",
     };
     const std::string expected[] = {
         "importmnemonic(\xe2\x80\xa6)", "IMPORTMNEMONIC(\xe2\x80\xa6)",
         "help(importmnemonic(\xe2\x80\xa6))",
+        "setpqhdseed(\xe2\x80\xa6)",
     };
-    for (size_t i = 0; i < 3; ++i) {
+    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
         std::string result, filtered;
         QVERIFY(RPCConsole::RPCParseCommandLine(nullptr, result, commands[i], false, &filtered));
         QCOMPARE(filtered, expected[i]);

@@ -120,6 +120,41 @@ bool WalletBatch::ErasePQPool(const uint256& id)
     return EraseIC(std::make_pair(std::string("pqpool"), id));
 }
 
+bool WalletBatch::WritePQHDSeed(const uint256& id, const wallet_mnemonic::HDChain& chain,
+                               const CKeyingMaterial& entropy, const std::vector<unsigned char>& ciphertext)
+{
+    if (id.IsNull() || !chain.IsValid()) return false;
+    if (ciphertext.empty()) {
+        return entropy.size() == chain.entropy_bytes &&
+            WriteIC(std::make_pair(std::string("pqhdseed"), id), std::make_pair(chain, entropy));
+    }
+    return entropy.empty() && ciphertext.size() == (chain.entropy_bytes / 16 + 1) * 16 &&
+        WriteIC(std::make_pair(std::string("cpqhdseed"), id), std::make_pair(chain, ciphertext)) &&
+        EraseIC(std::make_pair(std::string("pqhdseed"), id));
+}
+
+bool WalletBatch::WritePQHDActiveSeed(const uint256& id)
+{
+    return !id.IsNull() && WriteIC(std::string("pqhdactive"), id);
+}
+
+bool WalletBatch::WritePQHDKey(const uint256& id, const wallet_mnemonic::HDKeyMetadata& metadata)
+{
+    return !id.IsNull() && !metadata.seed_id.IsNull() && metadata.branch <= 1 &&
+        metadata.index <= wallet_mnemonic::MAX_INDEX &&
+        WriteIC(std::make_pair(std::string("pqhdkey"), id), metadata, false);
+}
+
+bool WalletBatch::WritePQReceivePool(const uint256& id)
+{
+    return !id.IsNull() && WriteIC(std::make_pair(std::string("pqrecvpool"), id), uint8_t{1}, false);
+}
+
+bool WalletBatch::ErasePQReceivePool(const uint256& id)
+{
+    return EraseIC(std::make_pair(std::string("pqrecvpool"), id));
+}
+
 bool WalletBatch::WriteSmsgPQKey(const CKeyID& address, const std::vector<unsigned char>& public_key,
                                 const CKeyingMaterial& seed, const std::vector<unsigned char>& ciphertext)
 {
@@ -569,6 +604,68 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
             }
             wss.fHasSmsgPQKeys = true;
         }
+        else if (strType == "pqhdseed" || strType == "cpqhdseed")
+        {
+            uint256 id;
+            wallet_mnemonic::HDChain chain;
+            ssKey >> id;
+            ssValue >> chain;
+            const bool encrypted = strType == "cpqhdseed";
+            if (!ssKey.empty() || !chain.IsValid()) {
+                strErr = "Invalid PQ HD seed metadata";
+                return false;
+            }
+            const size_t size = encrypted ? (chain.entropy_bytes / 16 + 1) * 16 : chain.entropy_bytes;
+            if (ReadCompactSize(ssValue) != size || ssValue.size() != size) {
+                strErr = "Invalid PQ HD seed secret length";
+                return false;
+            }
+            CKeyingMaterial entropy;
+            std::vector<unsigned char> ciphertext;
+            if (encrypted) {
+                ciphertext.resize(size);
+                ssValue.read(reinterpret_cast<char*>(ciphertext.data()), size);
+                wss.fIsEncrypted = true;
+            } else {
+                entropy.resize(size);
+                ssValue.read(reinterpret_cast<char*>(entropy.data()), size);
+            }
+            if (!pwallet->LoadPQHDSeed(id, chain, entropy, ciphertext)) {
+                strErr = "Corrupt PQ HD seed";
+                return false;
+            }
+        }
+        else if (strType == "pqhdactive")
+        {
+            uint256 id;
+            ssValue >> id;
+            if (!ssKey.empty() || !ssValue.empty() || !pwallet->LoadPQHDActiveSeed(id)) {
+                strErr = "Corrupt PQ HD active seed";
+                return false;
+            }
+        }
+        else if (strType == "pqhdkey")
+        {
+            uint256 id;
+            wallet_mnemonic::HDKeyMetadata metadata;
+            ssKey >> id;
+            ssValue >> metadata;
+            if (!ssKey.empty() || !ssValue.empty() || !pwallet->LoadPQHDKey(id, metadata)) {
+                strErr = "Corrupt PQ HD key metadata";
+                return false;
+            }
+        }
+        else if (strType == "pqrecvpool")
+        {
+            uint256 id;
+            uint8_t marker;
+            ssKey >> id;
+            ssValue >> marker;
+            if (!ssKey.empty() || !ssValue.empty() || marker != 1 || !pwallet->LoadPQReceivePool(id)) {
+                strErr = "Corrupt PQ receiving key pool";
+                return false;
+            }
+        }
         else if (strType == "pqpool")
         {
             uint256 id;
@@ -733,7 +830,8 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
         {
             int version;
             ssValue >> version;
-            if (!ssKey.empty() || !ssValue.empty() || version < 0 || version > CLIENT_VERSION) {
+            if (!ssKey.empty() || !ssValue.empty() || version < 0 ||
+                version > MAX_SUPPORTED_WALLET_VERSION) {
                 strErr = "Invalid wallet minimum version";
                 return false;
             }
@@ -828,7 +926,9 @@ bool WalletBatch::IsKeyType(const std::string& strType)
     return (strType== "key" || strType == "wkey" ||
             strType == "mkey" || strType == "ckey" ||
             strType == "pqkey" || strType == "cpqkey" || strType == "pqpolicy" || strType == "pqfirst" || strType == "pqpool" ||
-            strType == "smsgpqkey" || strType == "csmsgpqkey" || strType == "smsgpqcontact");
+            strType == "smsgpqkey" || strType == "csmsgpqkey" || strType == "smsgpqcontact" ||
+            strType == "pqhdseed" || strType == "cpqhdseed" || strType == "pqhdactive" ||
+            strType == "pqhdkey" || strType == "pqrecvpool");
 }
 
 DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
@@ -842,7 +942,7 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
         int nMinVersion = 0;
         if (m_batch.Read((std::string)"minversion", nMinVersion))
         {
-            if (nMinVersion > CLIENT_VERSION)
+            if (nMinVersion > MAX_SUPPORTED_WALLET_VERSION)
                 return DBErrors::TOO_NEW;
             pwallet->LoadMinVersion(nMinVersion);
         }
@@ -906,6 +1006,10 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
     // upgrading, we don't want to make it worse.
     if (result != DBErrors::LOAD_OK)
         return result;
+    if (!pwallet->CheckPQHDState()) {
+        LogPrintf("PQ HD wallet seed, counters or key metadata are inconsistent\n");
+        return DBErrors::CORRUPT;
+    }
     if ((wss.fHasPQKeys || pwallet->IsPQFirst()) && pwallet->GetVersion() < FEATURE_PQ_KEYS) {
         LogPrintf("PQ wallet keys lack their downgrade-protection version\n");
         return DBErrors::CORRUPT;
@@ -997,7 +1101,7 @@ DBErrors WalletBatch::FindWalletTx(std::vector<uint256>& vTxHash, std::vector<CW
         int nMinVersion = 0;
         if (m_batch.Read((std::string)"minversion", nMinVersion))
         {
-            if (nMinVersion > CLIENT_VERSION)
+            if (nMinVersion > MAX_SUPPORTED_WALLET_VERSION)
                 return DBErrors::TOO_NEW;
         }
 

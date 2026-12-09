@@ -521,7 +521,9 @@ protect those coins.
   transient and owned/freed by OpenSSL, not guaranteed locked by this wrapper.
   PQ seeds must come from independent entropy, not an exposed Schnorr scalar
   or a public VRF credential. Encrypted wallet persistence and full-wallet
-  backup support follow the wallet rules below. Secret-export RPCs are not provided.
+  backup support follow the wallet rules below. The unlocked-wallet RPC
+  `getpqhdseed` exports the active or specified PQ recovery phrase, not an
+  individual staking key or messaging identity.
 - The hybrid verifier requires **both** Schnorr and ML-DSA-44.
   Both sign the same key-bound transcript digest. ML-DSA uses its standard
   pure-message encoding and the context
@@ -598,8 +600,8 @@ but leaves those unmigrated outputs exposed; release claims must say so.
 
 Only version-2 extensions, producer
 authorizations, votes and evidence are accepted at PoS activation. Startup
-fails closed without the required ML-DSA backend. Wallet signing keys are
-independently generated, synchronously persisted and covered by encryption,
+fails closed without the required ML-DSA backend. Wallet PQ signing keys are
+derived independently of the Schnorr credential, synchronously persisted and covered by encryption,
 complete-wallet backups and downgrade refusal.
 
 V2 block authorization and checkpoint votes retain their existing fields,
@@ -645,8 +647,8 @@ The prefix and separator are followed by the 32-byte key ID converted from
 eight-bit to five-bit groups with zero padding. There is no witness-version
 byte. These are not SegWit addresses.
 
-`getnewpqaddress [label]` persists an independent ML-DSA key before returning
-the address. `getnewaddress` defaults to PQ in PQ-first wallets as described
+`getnewpqaddress [label]` allocates a derived receiving key and persists its
+allocation before returning the address. `getnewaddress` defaults to PQ in PQ-first wallets as described
 below; explicit legacy addresses and legacy PoW mining destinations remain
 available. With PQ rules active, automatic change uses a new PQ key unless
 an explicit coin-control change destination is supplied.
@@ -819,15 +821,16 @@ if released funds should not be bonded again. A withdrawal is spendable only
 when its confirmation-relative lock has expired, not merely when its original
 transaction has confirmations.
 
-Automatically generated PQ receive, change and bond keys are independent of the
-classical HD seed. The opt-in `createmnemonic` and `importmnemonic` RPCs also
+New wallets store a separate 24-word recovery seed for automatic PQ receive and
+internal keys. It is independent of the classical HD seed. The opt-in
+`createmnemonic` and `importmnemonic` RPCs also
 support deterministic recovery of explicitly selected address ranges:
 new phrases have 24 English BIP39 words; restoration accepts 18 or 24 words,
 with no additional seed passphrase, matching vergexvr's 18-word wallets. PQ
 keys use the network-bound `verge-pq-hd-v1` profile, and legacy keys use BIP44
 coin type 77 on mainnet or 1 on test networks. Both key families are imported
 into the same wallet without replacing its existing keys or changing normal
-generation. The phrase/master seed is not retained, and only the requested
+generation. A bounded import does not retain its phrase, and only the requested
 account/branches/range are recovered. This is wallet functionality, not a new
 consensus or transaction format. See [mnemonic recovery](../RPC.md#mnemonic-recovery).
 Complete wallet backups remain necessary for other keys and metadata.
@@ -884,7 +887,7 @@ and public chatkey bundle, described below; a PQ coin address is not a chatkey.
 
 **Move legacy balance to PQ** prepares an ordinary on-chain self-transfer to a
 new, durably stored ML-DSA-44 address in the same wallet. It is available only
-where PQ rules are active; the current mainnet configuration keeps it disabled.
+where PQ rules are active for the next block.
 Nothing is migrated merely by opening an old wallet. The user unlocks the wallet,
 reviews the net amount, fee, destination and input count, confirms, and saves a
 new complete wallet backup before broadcast. Canceling or a failed backup does
@@ -898,8 +901,12 @@ Readiness and the exact selected inputs are checked again before commit, so
 concurrent staking/spending cannot silently substitute other inputs. A submitted
 migration still needs confirmation; normal reorganization and finality rules
 apply before treating its legacy inputs as safely replaced by PQ outputs.
-Backups taken here cover the unused internal PQ key pool present at that time,
-but not independently generated receiving keys created later.
+The migration destination is derived on branch 0 of the active PQ seed. A
+complete backup made after that seed exists covers subsequent receiving and
+change keys (branches 0 and 1) derived from it on the same network/account.
+A backup made before seed creation does not. Rescanning discovers used keys
+within lookahead, not unpaid addresses or their customer assignments. This
+derivation changes wallet recovery, not transaction or block validation.
 
 Submitted migration destinations appear in the Qt Addresses tab with the label
 saved in the receiving-address book. Missing entries are recovered from wallet
@@ -908,19 +915,18 @@ Removing an address-list entry does not remove its private key or balance.
 
 Automatic PQ change and bond signing, reward and withdrawal credentials use a
 pre-generated internal pool, replenished to 1,000 keys by a complete wallet
-backup while unlocked. Newly generated pool entries remain unavailable until
-the full backup succeeds. Consumption is persisted before broadcast; canceled
+backup while unlocked. Derived keys can be replenished from the backed-up
+active seed. Consumption is persisted before broadcast; canceled
 transaction reservations are returned, and wallet rescans remove used keys
 from a restored pool. Existing PQ keys remain usable without replacement.
-If backed-up keys are exhausted, automatic key allocation stops and requests
-an unlocked full backup rather than sending funds to an unbacked key.
+Automatic change and bonding require backup coverage before allocating keys.
 `getwalletinfo` reports `pq_internal_keypool_size`, `pq_backed_up_internal_keys`
 and `pq_backup_required`. A backup made while locked preserves existing keys
 but cannot replenish the pool. This pool does not replace the signing-safety
 journal or make concurrently running copies safe.
 
-Take a new complete wallet backup after new receiving PQ keys are created; a
-prior backup does not contain later independently generated keys. Restore on a
+Keep complete wallet backups: a PQ phrase covers only keys derived from that
+seed, not pre-existing independent keys, classical keys or wallet metadata. Restore on a
 separate node or with the original wallet offline: Berkeley DB deliberately
 rejects loading the original and its copied internal file ID in one process.
 Never run copies of active staking credentials simultaneously. The script

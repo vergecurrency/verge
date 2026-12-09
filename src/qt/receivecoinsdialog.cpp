@@ -405,7 +405,7 @@ void ReceiveCoinsDialog::on_receiveButton_clicked()
             return;
         }
         if (QMessageBox::question(this, tr("Back up new PQ receiving key"),
-            tr("This address uses a new PQ key that your old backup or HD seed cannot recover. Save a new full wallet backup before sharing it. Keep the backup secure."),
+            tr("Save a complete wallet backup before sharing this receiving address. A legacy seed alone does not recover PQ keys."),
             QMessageBox::Save | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Save) return;
         const QString filename = GUIUtil::getSaveFileName(this, tr("Back up wallet for PQ receiving address"),
             QStringLiteral("wallet-pq-backup.dat"), tr("Wallet Data (*.dat)"), nullptr);

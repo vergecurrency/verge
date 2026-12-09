@@ -7,6 +7,7 @@
 #include <key.h>
 #include <script/standard.h>
 #include <wallet/crypter.h>
+#include <serialize.h>
 
 #include <cstdint>
 #include <string>
@@ -41,12 +42,50 @@ struct DerivedKey {
     CTxDestination Destination() const;
 };
 
+struct HDChain {
+    uint32_t version{1};
+    uint32_t network{0};
+    uint256 genesis;
+    uint32_t account{0};
+    uint64_t next_receive{0};
+    uint64_t next_change{0};
+    int64_t creation_time{0};
+    uint32_t entropy_bytes{32};
+    uint8_t backed_up{0};
+
+    ADD_SERIALIZE_METHODS;
+    template <typename Stream, typename Operation>
+    void SerializationOp(Stream& s, Operation ser_action) {
+        READWRITE(version, network, genesis, account, next_receive, next_change,
+                  creation_time, entropy_bytes, backed_up);
+    }
+    bool IsValid() const {
+        return version == 1 && network >= 1 && network <= 3 && !genesis.IsNull() &&
+            account <= MAX_INDEX && next_receive <= uint64_t(MAX_INDEX) + 1 &&
+            next_change <= uint64_t(MAX_INDEX) + 1 && creation_time >= 0 &&
+            (entropy_bytes == 24 || entropy_bytes == 32) && backed_up <= 1;
+    }
+};
+
+struct HDKeyMetadata {
+    uint256 seed_id;
+    uint32_t branch{0};
+    uint32_t index{0};
+
+    ADD_SERIALIZE_METHODS;
+    template <typename Stream, typename Operation>
+    void SerializationOp(Stream& s, Operation ser_action) { READWRITE(seed_id, branch, index); }
+};
+
 bool CreateMnemonic(SecureString& mnemonic);
+bool EntropyToMnemonic(const CKeyingMaterial& entropy, SecureString& mnemonic);
+bool MnemonicToEntropy(const SecureString& mnemonic, CKeyingMaterial& entropy, std::string& error);
 bool MnemonicToSeed(const SecureString& mnemonic, CKeyingMaterial& seed, std::string& error);
 bool DerivePQAccountSeed(const CKeyingMaterial& bip39_seed, const CChainParams& params,
                          uint32_t account, CKeyingMaterial& seed);
 bool DerivePQKeySeed(const CKeyingMaterial& account_seed, uint32_t branch,
                      uint32_t index, CKeyingMaterial& seed);
+uint256 GetHDSeedId(const CKeyingMaterial& account_seed);
 bool DeriveKeys(const SecureString& mnemonic, const CChainParams& params, const ImportOptions& options,
                 std::vector<DerivedKey>& keys, std::string& error);
 

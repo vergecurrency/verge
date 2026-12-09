@@ -369,6 +369,7 @@ libverge_wallet_a_SOURCES = \
   wallet/fees.cpp \
   wallet/init.cpp \
   wallet/mnemonic.cpp \
+  wallet/pqhd.cpp \
   wallet/mnemonic.h \
   wallet/bip39_english.h \
   wallet/rpcdump.cpp \

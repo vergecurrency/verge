@@ -535,7 +535,8 @@ bool EnsureAutomaticStakeBond(CWallet& wallet, uint256& txid,
         return false;
     }
 
-    if (wallet.GetPQKeyPoolSize(true) < 3) {
+    if (wallet.GetPQKeyPoolSize(true) < 3 &&
+        !(wallet.IsPQHDSeedBackedUp() && wallet.TopUpPQKeyPool(3))) {
         error = "PQ internal key pool needs a backup: unlock the wallet and save a new complete wallet backup before bonding";
         return false;
     }

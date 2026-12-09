@@ -8,6 +8,7 @@
 #define VERGE_WALLET_WALLET_H
 
 #include <amount.h>
+#include <clientversion.h>
 #include <policy/feerate.h>
 #include <streams.h>
 #include <tinyformat.h>
@@ -19,6 +20,7 @@
 #include <util/system.h>
 #include <wallet/crypter.h>
 #include <wallet/coinselection.h>
+#include <wallet/mnemonic.h>
 #include <wallet/walletdb.h>
 #include <wallet/rpcwallet.h>
 #include <smsg/pqcrypto.h>
@@ -100,8 +102,12 @@ enum WalletFeature
     FEATURE_LATEST = FEATURE_PRE_SPLIT_KEYPOOL,
     // Written only when a PQ key is persisted; older 27.0.0 betas must refuse it.
     FEATURE_PQ_KEYS = 27000100,
-    FEATURE_SMSG_PQ_KEYS = 27000101
+    FEATURE_SMSG_PQ_KEYS = 27000101,
+    FEATURE_PQ_HD = 27010001
 };
+
+// Wallet-format capabilities can advance in a backport without changing the wire or client version.
+static constexpr int MAX_SUPPORTED_WALLET_VERSION = CLIENT_VERSION > FEATURE_PQ_HD ? CLIENT_VERSION : int(FEATURE_PQ_HD);
 
 enum class OutputType {
     LEGACY,
@@ -752,6 +758,20 @@ private:
     bool m_pos_signing_failed{false};
     std::map<uint256, bool> m_pq_internal_pool GUARDED_BY(cs_wallet);
     std::set<uint256> m_pq_reserved_keys GUARDED_BY(cs_wallet);
+    struct PQHDSeedRecord {
+        wallet_mnemonic::HDChain chain;
+        CKeyingMaterial entropy;
+        std::vector<unsigned char> ciphertext;
+    };
+    std::map<uint256, PQHDSeedRecord> m_pq_hd_seeds GUARDED_BY(cs_wallet);
+    uint256 m_pq_hd_active_seed GUARDED_BY(cs_wallet);
+    std::map<uint256, wallet_mnemonic::HDKeyMetadata> m_pq_hd_keys GUARDED_BY(cs_wallet);
+    std::set<uint256> m_pq_receive_pool GUARDED_BY(cs_wallet);
+    bool GetPQHDAccountSeed(const uint256& id, CKeyingMaterial& account_seed) const;
+    bool TopUpPQHDPool(uint32_t branch, size_t target);
+    bool EncryptPQHDSeeds(const CKeyingMaterial& master);
+    bool CheckPQHDSeeds(const CKeyingMaterial& master) const;
+    void MarkPQHDKeyUsed(const uint256& id);
     void PersistPoSSigningHistory(const PoSSigningKey& key,
                                  const PoSSigningHistory& history)
         EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
@@ -954,7 +974,23 @@ public:
                    const std::vector<unsigned char>& public_key);
     bool LoadCryptedPQKey(const std::vector<unsigned char>& public_key,
                           const std::vector<unsigned char>& ciphertext);
-    bool GeneratePQKey(uint256& id);
+    bool GeneratePQKey(uint256& id, bool internal = false);
+    bool EnsurePQHDSeed();
+    bool SetPQHDSeed(const SecureString& mnemonic, uint32_t account, bool backup_confirmed,
+                     std::string& error);
+    bool GetPQHDSeed(SecureString& mnemonic, wallet_mnemonic::HDChain& chain, uint256& id) const;
+    bool IsPQHDEnabled() const;
+    bool IsPQHDSeedBackedUp() const;
+    bool GetPQHDChain(wallet_mnemonic::HDChain& chain, uint256& id) const;
+    bool GetPQHDKeyMetadata(const uint256& key, wallet_mnemonic::HDKeyMetadata& metadata) const;
+    size_t GetPQReceivePoolSize() const;
+    bool TopUpPQReceiveKeyPool(size_t target = DEFAULT_KEYPOOL_SIZE);
+    bool LoadPQHDSeed(const uint256& id, const wallet_mnemonic::HDChain& chain,
+                      const CKeyingMaterial& entropy, const std::vector<unsigned char>& ciphertext);
+    bool LoadPQHDActiveSeed(const uint256& id);
+    bool LoadPQHDKey(const uint256& id, const wallet_mnemonic::HDKeyMetadata& metadata);
+    bool LoadPQReceivePool(const uint256& id);
+    bool CheckPQHDState() const;
     bool ImportMnemonicKeys(const std::vector<wallet_mnemonic::DerivedKey>& keys,
                             std::vector<bool>& existing, std::string& error);
     bool TopUpPQKeyPool(size_t target = 1000);

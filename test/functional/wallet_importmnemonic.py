@@ -7,6 +7,7 @@
 from decimal import Decimal
 import json
 from pathlib import Path
+from shutil import copyfile
 
 from test_framework.test_framework import VergeTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error, connect_nodes_bi, sync_mempools
@@ -21,6 +22,33 @@ PQ_CHANGE = "vergeqxreg1hx8zquvr8xlypqhazx94q3zh2v3e5l0p7apnq92rs32kpx66ue2sjtu7
 
 
 class ImportMnemonicTest(VergeTestFramework):
+    def add_options(self, parser):
+        parser.add_argument("--previous-verged", help="Also exercise a funded wallet upgrade from a pre-PQ-HD binary")
+
+    def setup_nodes(self):
+        if not self.options.previous_verged:
+            return super().setup_nodes()
+        self.add_nodes(self.num_nodes, self.extra_args,
+                       binary=[self.options.previous_verged, self.options.verged])
+        self.start_nodes()
+        old = self.nodes[0]
+        self.log.info("Preserve funded legacy and independent PQ keys across a real binary upgrade")
+        mining = old.getnewaddress("old mining", "legacy")
+        independent = old.getnewpqaddress("old PQ")
+        old.generatetoaddress(121, mining)
+        balance = old.getbalance()
+        assert balance > 0
+        self.stop_node(0)
+        old.args[0] = self.options.verged
+        self.start_node(0)
+        assert_equal(old.getbalance(), balance)
+        assert_equal(old.getaddressinfo(mining)["ismine"], True)
+        assert_equal(old.getaddressinfo(independent)["ismine"], True)
+        assert "pq_hd" not in old.getaddressinfo(independent)
+        assert_equal(old.getwalletinfo()["pq_hd"]["enabled"], False)
+        assert_equal(old.getaddressinfo(old.getnewpqaddress())["pq_hd"]["index"], 0)
+        self.import_deterministic_coinbase_privkeys()
+
     def set_test_params(self):
         self.setup_clean_chain = True
         self.num_nodes = 2
@@ -129,6 +157,78 @@ class ImportMnemonicTest(VergeTestFramework):
         assert_equal(generated["addresses"][0]["address"], repeated["addresses"][0]["address"])
         assert_equal(owner.getaddressinfo(original)["ismine"], True)
         assert_equal(owner.getaddressinfo(original_pq)["ismine"], True)
+
+        self.log.info("An active seed drives normal receiving and change without resetting on restart")
+        owner.createwallet("derived")
+        derived = owner.get_wallet_rpc("derived")
+        original_seed = derived.getpqhdseed()
+        assert_equal(len(original_seed["mnemonic"].split()), 24)
+        assert_equal(original_seed["seed_id"], derived.getwalletinfo()["pq_hd"]["seed_id"])
+        status = derived.setpqhdseed(MNEMONIC, {"rescan": False, "backup_confirmed": True})
+        assert_equal(status["word_count"], 18)
+        assert_equal(derived.getnewaddress(), PQ)
+        assert_equal(derived.getrawchangeaddress(), PQ_CHANGE)
+        assert_equal(derived.getaddressinfo(PQ)["pq_hd"]["branch"], 0)
+        assert_equal(derived.getaddressinfo(PQ_CHANGE)["pq_hd"]["branch"], 1)
+        assert_equal(derived.getpqhdseed(original_seed["seed_id"])["mnemonic"], original_seed["mnemonic"])
+        self.restart_node(1)
+        derived = owner.get_wallet_rpc(owner.loadwallet("derived")["name"])
+        assert_equal(derived.getpqhdseed()["mnemonic"], MNEMONIC)
+        derived.setpqhdseed(MNEMONIC, {"rescan": False})
+        assert_equal(derived.getaddressinfo(derived.getnewaddress())["pq_hd"]["index"], 1)
+
+        self.log.info("Recover post-backup outputs with the original wallet.dat removed")
+        connect_nodes_bi(self.nodes, 0, 1)
+        owner.createwallet("disposable")
+        source = owner.get_wallet_rpc("disposable")
+        recovery = source.getpqhdseed()["mnemonic"]
+        data = Path(owner.datadir)
+        backup = data / "before-deposits.dat"
+        source.backupwallet(str(backup))
+        deposits = []
+        for index in range(4):
+            receiving, change = source.getnewaddress(), source.getrawchangeaddress()
+            for branch, address in enumerate((receiving, change)):
+                meta = source.getaddressinfo(address)["pq_hd"]
+                assert_equal((meta["branch"], meta["index"]), (branch, index + (branch == 0)))
+            funding = funder.sendmany("", {receiving: 5, change: 4})
+            self.sync_all()
+            funder.generatetoaddress(1, mining)
+            self.sync_all()
+            deposits.extend([(receiving, funding, 5), (change, funding, 4)])
+        assert_equal(len({address for address, _, _ in deposits}), 8)
+        assert_equal(source.getbalance(), 36)
+        self.stop_node(1)
+        wallet_file = data / "regtest" / "wallets" / "disposable" / "wallet.dat"
+        wallet_file.rename(data / "original-unavailable.dat")
+        copyfile(backup, wallet_file)
+        self.start_node(1)
+        connect_nodes_bi(self.nodes, 0, 1)
+        restored = owner.get_wallet_rpc(owner.loadwallet("disposable")["name"])
+        assert_equal(restored.getbalance(), 36)
+
+        owner.createwallet("phrase-only")
+        fresh = owner.get_wallet_rpc("phrase-only")
+        assert not any(fresh.getaddressinfo(addr)["ismine"] for addr, _, _ in deposits)
+        assert_equal(fresh.setpqhdseed(recovery)["rescan_completed"], True)
+        assert_equal(fresh.getbalance(), 36)
+        for wallet in (restored, fresh):
+            assert_equal({(c["address"], c["txid"], c["amount"]) for c in wallet.listunspent()},
+                         set(deposits))
+            assert_equal(wallet.getaddressinfo(wallet.getnewaddress())["pq_hd"]["index"], 5)
+            assert_equal(wallet.getaddressinfo(wallet.getrawchangeaddress())["pq_hd"]["index"], 4)
+        for wallet, group in ((restored, deposits[:4]), (fresh, deposits[4:])):
+            coins = wallet.listunspent(1, 9999999, [address for address, _, _ in group])
+            assert_equal(len(coins), 4)
+            raw = wallet.createrawtransaction([{"txid": c["txid"], "vout": c["vout"]} for c in coins],
+                                              {destination: sum(c["amount"] for c in coins) - 2})
+            signed = wallet.signrawtransactionwithwallet(raw)
+            assert_equal(signed["complete"], True)
+            spend = wallet.sendrawtransaction(signed["hex"])
+            sync_mempools(self.nodes)
+            funder.generatetoaddress(1, mining)
+            self.sync_all()
+            assert wallet.gettransaction(spend)["confirmations"] > 0
 
 
 if __name__ == "__main__":

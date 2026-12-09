@@ -222,12 +222,16 @@ BOOST_FIXTURE_TEST_CASE(pq_keys_survive_reload_encryption_and_backup, TestingSet
         if (reopen == 0) {
             BOOST_CHECK(first_run);
             BOOST_CHECK(!wallet.HasPQKeys());
-            BOOST_REQUIRE(wallet.GeneratePQKey(id));
+            pos::experimental::MLDSA44Key independent;
+            BOOST_REQUIRE(independent.MakeNewKey());
+            BOOST_REQUIRE(independent.GetPublicKey(public_key));
+            BOOST_REQUIRE(wallet.AddPQKey(independent, public_key));
+            id = pos::experimental::GetMLDSA44KeyId(public_key);
             BOOST_REQUIRE(wallet.GetPQPubKey(id, public_key));
             BOOST_CHECK_EQUAL(wallet.GetVersion(), FEATURE_PQ_KEYS);
         } else {
             BOOST_CHECK(!first_run);
-            BOOST_CHECK_EQUAL(wallet.GetVersion(), FEATURE_PQ_KEYS);
+            BOOST_CHECK_EQUAL(wallet.GetVersion(), reopen == 1 ? FEATURE_PQ_KEYS : FEATURE_PQ_HD);
             BOOST_CHECK(wallet.HavePQKey(id));
         }
         BOOST_CHECK(wallet.HasPQKeys());
@@ -340,7 +344,8 @@ BOOST_FIXTURE_TEST_CASE(pq_internal_keys_require_a_successful_backup, TestingSet
             received.vin.emplace_back(COutPoint(uint256S("1234"), 0));
             received.vout.emplace_back(COIN, GetPQScript(used));
             BOOST_REQUIRE(restored.AddToWallet(CWalletTx(&restored, MakeTransactionRef(received))));
-            BOOST_CHECK_EQUAL(restored.GetPQKeyPoolSize(), 999U);
+            const size_t lookahead = std::max<int64_t>(1, gArgs.GetArg("-keypool", DEFAULT_KEYPOOL_SIZE));
+            BOOST_CHECK_EQUAL(restored.GetPQKeyPoolSize(), std::max<size_t>(999U, lookahead));
             restored.GetDBHandle().Flush(true);
         }
     }
@@ -431,7 +436,7 @@ BOOST_FIXTURE_TEST_CASE(pq_wallet_records_reject_corruption_and_future_versions,
     }
     {
         auto database = WalletDatabase::Create(path);
-        BOOST_REQUIRE(WalletBatch(*database).WriteMinVersion(CLIENT_VERSION + 1));
+        BOOST_REQUIRE(WalletBatch(*database).WriteMinVersion(MAX_SUPPORTED_WALLET_VERSION + 1));
     }
     {
         CWallet rejected("pq-too-new", WalletDatabase::Create(path));
@@ -476,7 +481,7 @@ BOOST_FIXTURE_TEST_CASE(pq_multisig_persistence_backup_and_corruption, TestingSe
         std::vector<unsigned char> loaded;
         BOOST_REQUIRE(wallet.GetPQMultisigPolicy(id, loaded));
         BOOST_CHECK(loaded == encoded);
-        BOOST_CHECK_EQUAL(wallet.GetVersion(), FEATURE_PQ_KEYS);
+        BOOST_CHECK_EQUAL(wallet.GetVersion(), FEATURE_PQ_HD);
         BOOST_CHECK_EQUAL(IsMine(wallet, script), ISMINE_WATCH_ONLY);
         BOOST_CHECK(wallet.HaveWatchOnly(script));
         BOOST_CHECK(IsSolvable(wallet, script));
@@ -1081,6 +1086,13 @@ BOOST_FIXTURE_TEST_CASE(pq_balance_breakdown_and_legacy_migration, ListCoinsTest
     uint256 destination;
     BOOST_REQUIRE(ExtractPQKeyId(tx->vout[0].scriptPubKey, destination));
     BOOST_CHECK(wallet->HavePQKey(destination));
+    wallet_mnemonic::HDKeyMetadata metadata;
+    wallet_mnemonic::HDChain active;
+    uint256 active_id;
+    BOOST_REQUIRE(wallet->GetPQHDKeyMetadata(destination, metadata));
+    BOOST_REQUIRE(wallet->GetPQHDChain(active, active_id));
+    BOOST_CHECK(metadata.seed_id == active_id);
+    BOOST_CHECK_EQUAL(metadata.branch, 0U);
     BOOST_CHECK(destination != pq_id);
     BOOST_CHECK_EQUAL(migration.address, EncodeDestination(PQKeyHash(destination)));
     BOOST_CHECK(wallet->mapAddressBook.at(PQKeyHash(destination)).purpose == "receive");

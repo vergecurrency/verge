@@ -150,17 +150,39 @@ static std::string LabelFromValue(const UniValue& value)
     return label;
 }
 
-static CTxDestination NewPQDestination(CWallet* wallet)
+static CTxDestination NewPQDestination(CWallet* wallet, bool internal = false)
 {
     AssertLockHeld(cs_main);
     AssertLockHeld(wallet->cs_wallet);
     if (!Params().GetConsensus().ArePQRulesActive(chainActive.Height() + 1)) {
         throw JSONRPCError(RPC_MISC_ERROR, "Post-quantum addresses are not active on this network");
     }
-    EnsureWalletIsUnlocked(wallet);
     uint256 id;
-    if (!wallet->GeneratePQKey(id)) throw JSONRPCError(RPC_WALLET_ERROR, "Unable to persist PQ key");
+    if (!wallet->GeneratePQKey(id, internal)) {
+        EnsureWalletIsUnlocked(wallet);
+        throw JSONRPCError(RPC_WALLET_ERROR, "Unable to persist PQ key; its derivation range may be exhausted");
+    }
     return PQKeyHash(id);
+}
+
+static UniValue PQHDWalletInfo(CWallet* wallet)
+{
+    UniValue result(UniValue::VOBJ);
+    uint256 id;
+    wallet_mnemonic::HDChain chain;
+    const bool enabled = wallet->GetPQHDChain(chain, id);
+    result.pushKV("enabled", enabled);
+    if (!enabled) return result;
+    result.pushKV("profile", wallet_mnemonic::PQ_PROFILE);
+    result.pushKV("seed_id", id.GetHex());
+    result.pushKV("account", static_cast<int64_t>(chain.account));
+    result.pushKV("word_count", chain.entropy_bytes == 24 ? 18 : 24);
+    result.pushKV("receive_generated", chain.next_receive);
+    result.pushKV("change_generated", chain.next_change);
+    result.pushKV("receive_keypool_size", static_cast<int64_t>(wallet->GetPQReceivePoolSize()));
+    result.pushKV("change_keypool_size", static_cast<int64_t>(wallet->GetPQKeyPoolSize()));
+    result.pushKV("seed_backed_up", chain.backed_up != 0);
+    return result;
 }
 
 static UniValue getnewaddress(const JSONRPCRequest& request)
@@ -196,7 +218,7 @@ static UniValue getnewaddress(const JSONRPCRequest& request)
         label = LabelFromValue(request.params[0]);
 
     const bool pq = request.params[1].isNull()
-        ? pwallet->IsPQFirst() && gArgs.GetArg("-addresstype", "").empty() &&
+        ? (pwallet->IsPQFirst() || pwallet->IsPQHDEnabled()) && gArgs.GetArg("-addresstype", "").empty() &&
             Params().GetConsensus().ArePQRulesActive(chainActive.Height() + 1)
         : request.params[1].get_str() == "pq";
     if (pq) {
@@ -310,11 +332,11 @@ static UniValue getrawchangeaddress(const JSONRPCRequest& request)
     LOCK2(cs_main, pwallet->cs_wallet);
 
     const bool pq = request.params[0].isNull()
-        ? pwallet->IsPQFirst() && gArgs.GetArg("-changetype", "").empty() &&
+        ? (pwallet->IsPQFirst() || pwallet->IsPQHDEnabled()) && gArgs.GetArg("-changetype", "").empty() &&
             gArgs.GetArg("-addresstype", "").empty() &&
             Params().GetConsensus().ArePQRulesActive(chainActive.Height() + 1)
         : request.params[0].get_str() == "pq";
-    if (pq) return EncodeDestination(NewPQDestination(pwallet));
+    if (pq) return EncodeDestination(NewPQDestination(pwallet, true));
 
     if (!pwallet->IsLocked()) {
         pwallet->TopUpKeyPool();
@@ -2606,7 +2628,7 @@ static UniValue backupwallet(const JSONRPCRequest& request)
         throw std::runtime_error(
             "backupwallet \"destination\"\n"
             "\nSafely copies current wallet file to destination, which can be a directory or a path with filename.\n"
-            "On PQ networks, unlock first to replenish the internal PQ key pool. Only keys included in a successful full backup are used for automatic change and bond credentials.\n"
+            "Unlock first to replenish the PQ pools. Backing up the active PQ HD seed also covers its future derived keys.\n"
             "\nArguments:\n"
             "1. \"destination\"   (string) The destination directory or file\n"
             "\nExamples:\n"
@@ -3141,6 +3163,7 @@ static UniValue getwalletinfo(const JSONRPCRequest& request)
             "  \"pq_internal_keypool_size\": n,   (numeric) unused pre-generated PQ internal keys\n"
             "  \"pq_backed_up_internal_keys\": n, (numeric) internal keys covered by a successful full backup\n"
             "  \"pq_backup_required\": bool,      (boolean) a new full backup is needed before automatic PQ key use\n"
+            "  \"pq_hd\": {...},                  (object) nonsecret PQ seed, derivation and keypool status\n"
             "  \"balance\": xxxxxxx,              (numeric) the total confirmed balance of the wallet in " + CURRENCY_UNIT + "\n"
             "  \"unconfirmed_balance\": xxx,      (numeric) the total unconfirmed balance of the wallet in " + CURRENCY_UNIT + "\n"
             "  \"immature_balance\": xxxxxx,      (numeric) the total immature balance of the wallet in " + CURRENCY_UNIT + "\n"
@@ -3177,7 +3200,8 @@ static UniValue getwalletinfo(const JSONRPCRequest& request)
     obj.pushKV("keypoolsize", (int64_t)kpExternalSize);
     obj.pushKV("pq_internal_keypool_size", static_cast<int64_t>(pwallet->GetPQKeyPoolSize()));
     obj.pushKV("pq_backed_up_internal_keys", static_cast<int64_t>(pwallet->GetPQKeyPoolSize(true)));
-    obj.pushKV("pq_backup_required", pwallet->GetPQKeyPoolSize(true) == 0);
+    obj.pushKV("pq_backup_required", pwallet->IsPQHDEnabled() ? !pwallet->IsPQHDSeedBackedUp() : pwallet->GetPQKeyPoolSize(true) == 0);
+    obj.pushKV("pq_hd", PQHDWalletInfo(pwallet));
     CKeyID seed_id = pwallet->GetHDChain().seed_id;
     if (!seed_id.IsNull() && pwallet->CanSupportFeature(FEATURE_HD_SPLIT)) {
         obj.pushKV("keypoolsize_hd_internal",   (int64_t)(pwallet->GetKeyPoolSize() - kpExternalSize));
@@ -4196,7 +4220,22 @@ public:
     }
 
     UniValue operator()(const WitnessUnknown& id) const { return UniValue(UniValue::VOBJ); }
-    UniValue operator()(const PQKeyHash& id) const { return UniValue(UniValue::VOBJ); }
+    UniValue operator()(const PQKeyHash& id) const
+    {
+        UniValue result(UniValue::VOBJ);
+        wallet_mnemonic::HDKeyMetadata metadata;
+        if (pwallet && pwallet->GetPQHDKeyMetadata(id, metadata)) {
+            UniValue hd(UniValue::VOBJ);
+            hd.pushKV("profile", wallet_mnemonic::PQ_PROFILE);
+            hd.pushKV("seed_id", metadata.seed_id.GetHex());
+            hd.pushKV("branch", static_cast<int>(metadata.branch));
+            hd.pushKV("index", static_cast<int64_t>(metadata.index));
+            wallet_mnemonic::HDChain chain;
+            if (pwallet->GetPQHDChain(chain, metadata.seed_id)) hd.pushKV("account", static_cast<int64_t>(chain.account));
+            result.pushKV("pq_hd", hd);
+        }
+        return result;
+    }
     UniValue operator()(const PQPolicyHash& id) const
     {
         std::vector<unsigned char> encoded;
@@ -4894,6 +4933,90 @@ extern UniValue removeprunedfunds(const JSONRPCRequest& request);
 extern UniValue importmulti(const JSONRPCRequest& request);
 extern UniValue rescanblockchain(const JSONRPCRequest& request);
 
+static UniValue getpqhdseed(const JSONRPCRequest& request)
+{
+    const auto wallet = GetWalletForJSONRPCRequest(request);
+    if (!EnsureWalletIsAvailable(wallet.get(), request.fHelp)) return NullUniValue;
+    if (request.fHelp || request.params.size() > 1) throw std::runtime_error(
+        "getpqhdseed ( \"seed_id\" )\n"
+        "Returns the secret 18/24-word phrase for the active or specified saved PQ HD seed.\n"
+        "Requires an unlocked wallet. Keep the result offline and secret. No seed passphrase is used.\n"
+        "Covers derived PQ receiving/change keys, not independent keys, classical keys, messaging, or wallet metadata.\n");
+    uint256 id;
+    if (!request.params[0].isNull()) id = ParseHashV(request.params[0], "seed_id");
+    LOCK(wallet->cs_wallet);
+    EnsureWalletIsUnlocked(wallet.get());
+    SecureString mnemonic;
+    wallet_mnemonic::HDChain chain;
+    if (!wallet->GetPQHDSeed(mnemonic, chain, id)) throw JSONRPCError(RPC_WALLET_ERROR, "PQ HD seed not found or could not be decrypted");
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("profile", wallet_mnemonic::PQ_PROFILE);
+    result.pushKV("seed_id", id.GetHex());
+    result.pushKV("account", static_cast<int64_t>(chain.account));
+    result.pushKV("word_count", chain.entropy_bytes == 24 ? 18 : 24);
+    result.pushKV("mnemonic", std::string(mnemonic.begin(), mnemonic.end()));
+    result.pushKV("warning", "Keep this phrase offline. Full wallet backups remain necessary for independent/classical/messaging keys, policies and signing metadata.");
+    return result;
+}
+
+static UniValue setpqhdseed(const JSONRPCRequest& request)
+{
+    const auto wallet = GetWalletForJSONRPCRequest(request);
+    if (!EnsureWalletIsAvailable(wallet.get(), request.fHelp)) return NullUniValue;
+    if (request.fHelp || request.params.empty() || request.params.size() > 2) throw std::runtime_error(
+        "setpqhdseed \"mnemonic\" ( options )\n"
+        "Selects an 18/24-word English BIP39 phrase for automatic PQ receiving/change derivation.\n"
+        "Options: {\"account\":0,\"rescan\":true,\"backup_confirmed\":false}. No seed passphrase.\n"
+        "Existing keys/seeds are retained. Reselecting a known seed never resets its counters.\n"
+        "backup_confirmed=true asserts that you already securely backed up this exact phrase offline.\n"
+        "Recovery uses the configured keypool lookahead; importmnemonic ranges are needed for larger gaps.\n"
+        "Use local authenticated RPC and -stdin; never put the phrase in shell history.\n");
+    RPCTypeCheck(request.params, {UniValue::VSTR, UniValue::VOBJ}, true);
+    if (!request.params[0].isStr()) throw JSONRPCError(RPC_TYPE_ERROR, "Mnemonic must be a string");
+    uint32_t account = 0;
+    bool rescan = true, confirmed = false;
+    const auto& options = request.params[1];
+    if (!options.isNull()) {
+        for (const auto& key : options.getKeys()) {
+            if (key != "account" && key != "rescan" && key != "backup_confirmed") throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown PQ HD option: " + key);
+        }
+        if (options.exists("account")) {
+            int64_t parsed;
+            if (!options["account"].isNum() || !ParseInt64(options["account"].getValStr(), &parsed) ||
+                parsed < 0 || parsed > wallet_mnemonic::MAX_INDEX) throw JSONRPCError(RPC_INVALID_PARAMETER, "account must be an integer from 0 to 2147483647");
+            account = parsed;
+        }
+        for (const auto& name : {"rescan", "backup_confirmed"}) {
+            if (options.exists(name) && !options[name].isBool()) throw JSONRPCError(RPC_INVALID_PARAMETER, std::string(name) + " must be a boolean");
+        }
+        if (options.exists("rescan")) rescan = options["rescan"].get_bool();
+        if (options.exists("backup_confirmed")) confirmed = options["backup_confirmed"].get_bool();
+    }
+    WalletRescanReserver reserver(wallet.get());
+    {
+        LOCK(wallet->cs_wallet);
+        EnsureWalletIsUnlocked(wallet.get());
+        if (wallet->IsScanning()) throw JSONRPCError(RPC_WALLET_ERROR, "Wallet is already rescanning");
+        if (rescan && fPruneMode) throw JSONRPCError(RPC_WALLET_ERROR, "Rescan is disabled in pruned mode; use rescan=false");
+        if (!reserver.reserve()) throw JSONRPCError(RPC_WALLET_ERROR, "Wallet is already rescanning");
+    }
+    const auto& phrase = request.params[0].get_str();
+    const SecureString mnemonic(phrase.begin(), phrase.end());
+    std::string error;
+    if (!wallet->SetPQHDSeed(mnemonic, account, confirmed, error)) throw JSONRPCError(RPC_WALLET_ERROR, error);
+    const size_t target = static_cast<size_t>(std::max<int64_t>(1, std::min<int64_t>(10000, gArgs.GetArg("-keypool", DEFAULT_KEYPOOL_SIZE))));
+    if (!wallet->TopUpPQReceiveKeyPool(target) || !wallet->TopUpPQKeyPool(target)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "PQ HD seed saved, but keypool refill failed; unlock and retry");
+    }
+    if (rescan && wallet->RescanFromTime(TIMESTAMP_MIN, reserver, true) > TIMESTAMP_MIN) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "PQ HD seed saved, but rescan was incomplete");
+    }
+    if (rescan && wallet->IsAbortingRescan()) throw JSONRPCError(RPC_MISC_ERROR, "PQ HD seed saved, but rescan was aborted");
+    UniValue result = PQHDWalletInfo(wallet.get());
+    result.pushKV("rescan_completed", rescan);
+    return result;
+}
+
 static UniValue createmnemonic(const JSONRPCRequest& request)
 {
     if (request.fHelp || !request.params.empty()) throw std::runtime_error(
@@ -5577,6 +5700,8 @@ static const CRPCCommand commands[] =
     { "wallet",             "getnewaddress",                    &getnewaddress,                 {"label|account","address_type"} },
     { "wallet",             "getnewpqaddress",                  &getnewpqaddress,               {"label"} },
     { "wallet",             "createmnemonic",                   &createmnemonic,                {} },
+    { "wallet",             "getpqhdseed",                      &getpqhdseed,                   {"seed_id"} },
+    { "wallet",             "setpqhdseed",                      &setpqhdseed,                   {"mnemonic","options"} },
     { "wallet",             "importmnemonic",                   &importmnemonic,                {"mnemonic","options"} },
     { "wallet",             "addpqmultisigaddress",              &addpqmultisigaddress,           {"nrequired","addresses","label"} },
     { "wallet",             "getnewstealthaddress",             &getnewstealthaddress,          {"label"} },
