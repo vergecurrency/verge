@@ -300,8 +300,18 @@ class PostQuantumTest(VergeTestFramework):
         owner.encryptwallet("isolated PQ test password")
         owner.wait_until_stopped()
         self.start_node(1, self.base_args + ["-mocktime={}".format(self.timestamp)])
-        assert_raises_rpc_error(-13, "", owner.getnewpqaddress)
+        # A locked HD wallet may issue prepared receive addresses, but cannot derive more.
+        pool = owner.getwalletinfo()["pq_hd"]
+        assert pool["receive_keypool_size"] > 0
+        assert_raises_rpc_error(-13, "walletpassphrase", owner.getpqhdseed)
+        locked_addresses = {owner.getnewpqaddress() for _ in range(pool["receive_keypool_size"])}
+        assert_equal(len(locked_addresses), pool["receive_keypool_size"])
+        drained = owner.getwalletinfo()["pq_hd"]
+        assert_equal(drained["receive_keypool_size"], 0)
+        assert_equal(drained["receive_generated"], pool["receive_generated"])
+        assert_raises_rpc_error(-13, "walletpassphrase", owner.getnewpqaddress)
         owner.walletpassphrase("isolated PQ test password", 120)
+        assert owner.getnewpqaddress() not in locked_addresses
         assert_equal(owner.getaddressinfo(recipient)["ismine"], True)
         assert_equal(owner.getaddressinfo(self.multisig_policy["address"])["policy"], self.multisig_policy["policy"])
         # Restore on another process: loading a BDB copy beside its original
@@ -315,6 +325,8 @@ class PostQuantumTest(VergeTestFramework):
         restored_wallet = observer.get_wallet_rpc(restored["name"])
         restored_wallet.walletpassphrase("isolated PQ test password", 120)
         assert_equal(restored_wallet.getaddressinfo(recipient)["ismine"], True)
+        for address in locked_addresses:
+            assert_equal(restored_wallet.getaddressinfo(address)["ismine"], True)
         assert_equal(restored_wallet.getaddressinfo(self.multisig_policy["address"])["policy"], self.multisig_policy["policy"])
         restored_wallet.getnewpqaddress("restored PQ key")
         connect_nodes_bi(self.nodes, 0, 1)
