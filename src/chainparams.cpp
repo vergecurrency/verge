@@ -144,7 +144,7 @@ consensus.nMinimumChainWork = uint256S("0x00000000000000000000000000000000000000
 
 // By default assume that the signatures in ancestors of this block are valid.
 // KeyNote: Seems like speedup, similar to a checkpoint
-consensus.defaultAssumeValid = uint256S("0xc766387a2e0cd6af995ea432518614824fe313e988598ea8b26f58efb99ebcdc"); // block 1,100,000
+consensus.defaultAssumeValid = uint256S("0x0000000003a2956985c65f0956ea5838b7c936e4830b2c9ce579b74dedf0ea0c"); // block 9,600,000
 
 /**
 * The message start string is designed to be unlikely to occur in normal data.
