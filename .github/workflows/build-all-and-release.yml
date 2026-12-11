@@ -46,11 +46,13 @@ jobs:
         run: sudo xcode-select -switch /Applications/Xcode_26.0.1.app
 
       - name: Install dependencies
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
         run: |
           brew install automake autoconf pkg-config libtool \
-            zeromq miniupnpc boost \
-            gperf qrencode librsvg \
-            openssl@4 libevent protobuf
+            zeromq miniupnpc boost gperf qrencode \
+            libevent protobuf
 
       - name: Link brew deps
         run: brew link boost
