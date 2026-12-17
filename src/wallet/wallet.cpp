@@ -4503,12 +4503,8 @@ bool CWallet::FindStealthTransactions(const CTransaction& tx, mapValue_t& mapNar
     for(const CTxOut& txout: tx.vout)
     {
         nOutputIdOuter++;
-        CScript::const_iterator scriptIterator = txout.scriptPubKey.begin();
-        CScript outScript = txout.scriptPubKey;
-
-        // ensure a valid stealth code is present
-        bool retreiveOPReturn = outScript.GetOp(scriptIterator, opCode);
-        if (!retreiveOPReturn || opCode != OP_RETURN)
+        auto scriptIterator = txout.scriptPubKey.begin();
+        if (!txout.scriptPubKey.GetOp(scriptIterator, opCode) || opCode != OP_RETURN)
             continue;
 
         // ensure pubkey is available
