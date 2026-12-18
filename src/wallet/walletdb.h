@@ -12,6 +12,7 @@
 #include <primitives/transaction.h>
 #include <pos/primitives.h>
 #include <wallet/db.h>
+#include <wallet/stealthpq.h>
 #include <wallet/mnemonic.h>
 #include <keystore.h>
 #include <key.h>
@@ -292,6 +293,9 @@ public:
     bool WritePQHDKey(const uint256& id, const wallet_mnemonic::HDKeyMetadata& metadata);
     bool WritePQReceivePool(const uint256& id);
     bool ErasePQReceivePool(const uint256& id);
+    bool WriteStealthPQProfile(const uint256& txid, const stealthpq::Profile& profile);
+    bool WriteStealthPQChild(const uint256& id, const stealthpq::Child& child);
+    bool WriteStealthPQAddress(const uint256& request, const uint256& id);
 
     bool WriteMinVersion(int nVersion);
 

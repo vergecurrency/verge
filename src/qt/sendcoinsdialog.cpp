@@ -24,13 +24,13 @@
 #include <txmempool.h>
 #include <policy/fees.h>
 #include <wallet/fees.h>
+#include <wallet/stealthpq.h>
 
 #include <array>
 #include <QFontMetrics>
 #include <QScrollBar>
 #include <QSettings>
 #include <QTextDocument>
-
 
 static const std::array<int, 9> confTargets = { {2, 4, 6, 12, 24, 48, 144, 504, 1008} };
 int getConfTargetForIndex(int index) {
@@ -382,6 +382,10 @@ void SendCoinsDialog::on_sendButton_clicked()
     questionString.append(QString("<br /><span style='font-size:10pt; font-weight:normal;'>(=%1)</span>")
         .arg(alternativeUnits.join(" " + tr("or") + " ")));
 
+    if (stealthpq::HasReceivingCodePrefix(recipients.front().address.toStdString())) {
+        questionString.append("<br /><br />" + tr("This payment uses a fresh PQ destination and a public StealthPQ announcement. The recipient's wallet will detect the payment automatically."));
+    }
+
     SendConfirmationDialog confirmationDialog(tr("Confirm send coins"),
         questionString.arg(formatted.join("<br />")), SEND_CONFIRM_DELAY, this);
     confirmationDialog.exec();
@@ -393,6 +397,8 @@ void SendCoinsDialog::on_sendButton_clicked()
         return;
     }
 
+    const uint256 txid = currentTransaction.getWtx()->get().GetHash();
+
     // now send the prepared transaction
     WalletModel::SendCoinsReturn sendStatus = model->sendCoins(currentTransaction);
     // process sendStatus and on error generate message shown to user
@@ -403,7 +409,7 @@ void SendCoinsDialog::on_sendButton_clicked()
         accept();
         CoinControlDialog::coinControl()->UnSelectAll();
         coinControlUpdateLabels();
-        Q_EMIT coinsSent(currentTransaction.getWtx()->get().GetHash());
+        Q_EMIT coinsSent(txid);
     }
     fNewRecipientAllowed = true;
 }

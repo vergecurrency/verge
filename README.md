@@ -119,6 +119,16 @@ New wallets store a **24-word recovery phrase** in `wallet.dat`. New single-key 
 
 On a trusted local console, `getwalletinfo` shows nonsecret PQ seed status. `getpqhdseed` reveals the secret phrase after unlock if the wallet is encrypted. To restore automatic derivation, use `setpqhdseed` with the original **18- or 24-word** phrase and account on the same network. This supports vergexvr's 18-word phrases without an extra seed passphrase. See [recovery instructions and rescan limits](RPC.md#mnemonic-recovery).
 
+### StealthPQ Receiving Codes
+
+[StealthPQ](doc/pq-stealth-addresses.md) lets you share one reusable code and receive each payment at a fresh PQ address. Mainnet codes begin with **`vergespqmain`**. The wallet enables StealthPQ alongside regular PQ addresses when bonding opens at block **9,759,120**.
+
+In Verge-Qt, open **Receive → StealthPQ → Manage StealthPQ codes**. Register once for a network fee, **make a full wallet backup**, then share the code after confirmation. The sender pastes it into **Pay To** or uses [`sendtostealthpqaddress`](RPC.md#stealthpq-receiving-codes). Your wallet finds payments automatically, including when catching up after time offline.
+
+The reusable code stays off chain. Amounts and individual destinations remain public. Read the [privacy and key security guidance](doc/pq-stealth-addresses.md#privacy-and-key-security) before use. The wallet, Qt and multi-node test suites cover activation, payment discovery, recovery and spending.
+
+Services issuing a fresh PQ address per invoice can use the [independent PQ address pool](contrib/pq-address-pool/README.md). The issuer holds public addresses and keeps a durable allocation record. The signing wallet holds the spending keys.
+
 ### Move Legacy Balance To PQ
 
 The **Move legacy balance to PQ** action creates an on-chain transaction to a wallet-owned PQ destination. The destination appears in the address book and migration request history, so ownership and the transaction can be inspected afterward.
@@ -126,7 +136,7 @@ The **Move legacy balance to PQ** action creates an on-chain transaction to a wa
 Migration requires spendable coins, the applicable transaction fees, an unlocked wallet when encrypted, and an active PQ network. It does not rewrite historical transactions or instantly convert locked, immature, or bonded balances.
 
 > [!WARNING]
-> **Back up after the PQ seed exists.** A complete `wallet.dat` backup containing that seed can recover later addresses derived from it; a backup taken before seed creation cannot. The phrase is not a full wallet backup: legacy and independent PQ keys, messaging identities, staking records, and address labels are separate. Keep full backups and never run duplicate copies of active staking credentials simultaneously.
+> **Back up after the PQ seed exists.** A complete `wallet.dat` backup containing that seed can recover later addresses derived from it; a backup taken before seed creation cannot. The phrase is not a full wallet backup: legacy and independent PQ keys, StealthPQ profiles, messaging identities, staking records, and address labels are separate. Keep full backups and never run duplicate copies of active staking credentials simultaneously.
 
 ## Hybrid Proof Of Stake
 

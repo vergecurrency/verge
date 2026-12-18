@@ -59,7 +59,8 @@ KeyPtr ImportKey(const unsigned char* data, size_t size, bool secret)
     }
     OSSL_PARAM params[] = {
         OSSL_PARAM_construct_octet_string(
-            secret ? OSSL_PKEY_PARAM_ML_DSA_SEED : OSSL_PKEY_PARAM_PUB_KEY,
+            secret ? (size == MLDSA44_EXPANDED_SIZE ? OSSL_PKEY_PARAM_PRIV_KEY : OSSL_PKEY_PARAM_ML_DSA_SEED)
+                   : OSSL_PKEY_PARAM_PUB_KEY,
             const_cast<unsigned char*>(data), size),
         OSSL_PARAM_construct_end(),
     };
@@ -113,7 +114,7 @@ bool MLDSA44Key::GetSeed(
 {
     if (!seed.empty()) memory_cleanse(seed.data(), seed.size());
     seed.clear();
-    if (!IsValid()) return false;
+    if (m_seed.size() != MLDSA44_SEED_SIZE) return false;
     seed.assign(m_seed.begin(), m_seed.end());
     return true;
 }
@@ -143,6 +144,20 @@ bool MLDSA44Key::SetSeed(const unsigned char* seed, size_t size)
     auto key = ImportKey(candidate.data(), candidate.size(), true);
     if (!key) return false;
     m_seed.swap(candidate);
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool MLDSA44Key::SetExpanded(const unsigned char* key, size_t size)
+{
+    Reset();
+    if (!key || size != MLDSA44_EXPANDED_SIZE) return false;
+#ifdef VERGE_HAVE_EXPERIMENTAL_MLDSA44
+    ErrorScope errors;
+    if (!ImportKey(key, size, true)) return false;
+    m_seed.assign(key, key + size);
     return true;
 #else
     return false;

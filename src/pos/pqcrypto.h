@@ -18,6 +18,7 @@ namespace pos {
 namespace experimental {
 
 static constexpr size_t MLDSA44_SEED_SIZE = 32;
+static constexpr size_t MLDSA44_EXPANDED_SIZE = 2560;
 using pos::MLDSA44_PUBLIC_KEY_SIZE;
 using pos::MLDSA44_SIGNATURE_SIZE;
 static constexpr size_t MLDSA44_MAX_CONTEXT_SIZE = 255;
@@ -42,10 +43,12 @@ public:
     MLDSA44Key& operator=(const MLDSA44Key&) = delete;
 
     void Reset();
-    bool IsValid() const { return m_seed.size() == MLDSA44_SEED_SIZE; }
+    bool IsValid() const { return m_seed.size() == MLDSA44_SEED_SIZE || m_seed.size() == MLDSA44_EXPANDED_SIZE; }
     bool MakeNewKey();
     // Import independent entropy, never a revealed classical signing scalar.
     bool SetSeed(const unsigned char* seed, size_t size);
+    // In-memory only. Expanded child keys cannot be exported as seeds.
+    bool SetExpanded(const unsigned char* key, size_t size);
     bool GetPublicKey(std::vector<unsigned char>& public_key) const;
     bool GetSeed(std::vector<unsigned char, secure_allocator<unsigned char>>& seed) const;
     bool Sign(const std::vector<unsigned char>& message,

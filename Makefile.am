@@ -45,8 +45,12 @@ DIST_DOCS = $(wildcard doc/*.md) $(wildcard doc/release-notes/*.md)
 DIST_CONTRIB = $(top_srcdir)/contrib/verge-cli.bash-completion \
 	       $(top_srcdir)/contrib/verge-tx.bash-completion \
 	       $(top_srcdir)/contrib/verged.bash-completion \
+	       $(top_srcdir)/contrib/devtools/regtest_pq_address_pool.py \
+	       $(top_srcdir)/contrib/devtools/regtest_pq_stealth.py \
 	       $(top_srcdir)/contrib/init \
 	       $(top_srcdir)/contrib/install_db4.sh \
+	       $(top_srcdir)/contrib/pq-address-pool/README.md \
+	       $(top_srcdir)/contrib/pq-address-pool/pq_address_pool.py \
 	       $(top_srcdir)/contrib/rpm
 DIST_SHARE = \
   $(top_srcdir)/share/genbuild.sh \

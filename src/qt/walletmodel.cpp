@@ -14,6 +14,9 @@
 #include <qt/transactiontablemodel.h>
 #include <stealth.h>
 
+#include <chainparams.h>
+#include <script/pq.h>
+#include <wallet/stealthpq.h>
 #include <interfaces/handler.h>
 #include <interfaces/node.h>
 #include <key_io.h>
@@ -168,6 +171,23 @@ WalletModel::SendCoinsReturn WalletModel::prepareTransaction(WalletModelTransact
         }
         else
         {   // User-entered verge address / amount:
+            if (stealthpq::HasReceivingCodePrefix(rcp.address.toStdString())) {
+                if (rcp.amount <= 0) return InvalidAmount;
+                if (recipients.size() != 1) {
+                    Q_EMIT message(tr("Send Coins"), tr("Send to one StealthPQ code at a time."), CClientUIInterface::MSG_ERROR);
+                    return TransactionCreationFailed;
+                }
+                stealthpq::Payment payment;
+                std::string error;
+                if (!stealthpq::PreparePayment(Params().NetworkIDString(), rcp.address.toStdString(), payment, error)) {
+                    Q_EMIT message(tr("Send Coins"), QString::fromStdString(error), CClientUIInterface::MSG_ERROR);
+                    return TransactionCreationFailed;
+                }
+                vecSend.push_back({GetPQScript(payment.key_id), rcp.amount, rcp.fSubtractFeeFromAmount});
+                vecSend.push_back({payment.announcement, 0, false});
+                total += rcp.amount;
+                continue;
+            }
             if(!validateAddress(rcp.address))
             {
                 return InvalidAddress;
@@ -297,7 +317,7 @@ WalletModel::SendCoinsReturn WalletModel::sendCoins(WalletModelTransaction &tran
     for (const SendCoinsRecipient &rcp : transaction.getRecipients())
     {
         // Don't touch the address book when we have a payment request
-        if (!rcp.paymentRequest.IsInitialized())
+        if (!rcp.paymentRequest.IsInitialized() && !stealthpq::HasReceivingCodePrefix(rcp.address.toStdString()))
         {
             std::string strAddress = rcp.address.toStdString();
             CTxDestination dest = DecodeDestination(strAddress);

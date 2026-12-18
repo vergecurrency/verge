@@ -72,6 +72,8 @@ private:
     WalletModel *model;
     const PlatformStyle *platformStyle;
 
+    bool m_stealth_pq_enabled{false};
+    void updatePQAvailability(const interfaces::WalletBalances& balances);
     bool updateLabel(const QString &address);
 };
 

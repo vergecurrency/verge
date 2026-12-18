@@ -33,6 +33,8 @@
 #include <wallet/staker.h>
 #include <wallet/wallet.h>
 
+#include <algorithm>
+
 namespace interfaces {
 namespace {
 
@@ -69,9 +71,24 @@ public:
                 return false;
             }
         }
+        const bool stealth = m_profile || std::any_of(m_tx->vout.begin(), m_tx->vout.end(), [](const CTxOut& out) {
+            stealthpq::Bytes ciphertext;
+            return out.nValue == 0 && stealthpq::ReadAnnouncement(out.scriptPubKey, ciphertext);
+        });
+        // The chain can change while the confirmation dialog is open.
+        if (stealth && !Params().GetConsensus().ArePQRulesActive(chainActive.Height() + 1)) {
+            reject_reason = "StealthPQ requires active post-quantum payment rules";
+            return false;
+        }
+        if (m_profile && (!m_wallet.GetBroadcastTransactions() || !g_connman)) {
+            reject_reason = "StealthPQ registration requires transaction broadcasting";
+            return false;
+        }
+        if (stealth && m_wallet.GetBroadcastTransactions() && !stealthpq::CheckRelay(m_tx, reject_reason)) return false;
+        if (m_profile && !m_wallet.SaveStealthPQProfile(m_tx->GetHash(), *m_profile, reject_reason)) return false;
         CValidationState state;
         if (!m_wallet.CommitTransaction(m_tx, std::move(value_map), std::move(order_form), std::move(from_account), m_key, g_connman.get(), state) ||
-            (m_pq_migration && !state.IsValid())) {
+            ((m_pq_migration || stealth) && !state.IsValid())) {
             reject_reason = state.GetRejectReason();
             return false;
         }
@@ -82,6 +99,7 @@ public:
     CWallet& m_wallet;
     CReserveKey m_key;
     bool m_pq_migration{false};
+    std::unique_ptr<stealthpq::Profile> m_profile;
 
     bool PQMigrationReady(std::string& error)
     {
@@ -255,6 +273,19 @@ public:
         address = EncodeDestination(PQKeyHash(id));
         return true;
     }
+    std::unique_ptr<PendingWalletTx> prepareStealthPQProfile(CAmount& fee, std::string& error) override
+    {
+        auto pending = std::make_unique<PendingWalletTxImpl>(m_wallet);
+        pending->m_profile = std::make_unique<stealthpq::Profile>();
+        if (!m_wallet.PrepareStealthPQProfile(*pending->m_profile, pending->m_tx, pending->m_key, fee, error)) return {};
+        return pending;
+    }
+
+    std::vector<stealthpq::Registration> listStealthPQCodes() const override
+    {
+        return m_wallet.ListStealthPQCodes();
+    }
+
     bool getPubKey(const CKeyID& address, CPubKey& pub_key) override { return m_wallet.GetPubKey(address, pub_key); }
     bool getPrivKey(const CKeyID& address, CKey& key) override { return m_wallet.GetKey(address, key); }
     bool isSpendable(const CTxDestination& dest) override { return IsMine(m_wallet, dest) & ISMINE_SPENDABLE; }

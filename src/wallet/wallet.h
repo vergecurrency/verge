@@ -714,6 +714,9 @@ struct CoinEligibilityFilter
 
 namespace Consensus { struct Params; }
 class WalletRescanReserver; //forward declarations for ScanForWalletTransactions/RescanFromTime
+
+enum class StealthPQReceiveStatus { OK, INACTIVE, LOCKED, SAVE_FAILED };
+
 /**
  * A CWallet is an extension of a keystore, which also maintains a set of transactions and balances,
  * and provides the ability to create new transactions.
@@ -767,6 +770,10 @@ private:
     uint256 m_pq_hd_active_seed GUARDED_BY(cs_wallet);
     std::map<uint256, wallet_mnemonic::HDKeyMetadata> m_pq_hd_keys GUARDED_BY(cs_wallet);
     std::set<uint256> m_pq_receive_pool GUARDED_BY(cs_wallet);
+    std::map<uint256, stealthpq::Profile> m_spq_profiles GUARDED_BY(cs_KeyStore);
+    std::map<uint256, stealthpq::Child> m_spq_children GUARDED_BY(cs_KeyStore);
+    void ScanStealthPQ(const CTransaction& tx);
+    std::map<uint256, uint256> m_stealth_pq_requests GUARDED_BY(cs_wallet);
     bool GetPQHDAccountSeed(const uint256& id, CKeyingMaterial& account_seed) const;
     bool TopUpPQHDPool(uint32_t branch, size_t target);
     bool EncryptPQHDSeeds(const CKeyingMaterial& master);
@@ -974,7 +981,19 @@ public:
                    const std::vector<unsigned char>& public_key);
     bool LoadCryptedPQKey(const std::vector<unsigned char>& public_key,
                           const std::vector<unsigned char>& ciphertext);
+    bool HavePQKey(const uint256& id) const override;
+    bool GetPQPubKey(const uint256& id, std::vector<unsigned char>& pub) const override;
+    bool GetPQKey(const uint256& id, pos::experimental::MLDSA44Key& key) const override;
+    bool PrepareStealthPQProfile(stealthpq::Profile& profile, CTransactionRef& tx, CReserveKey& reserve, CAmount& fee, std::string& error);
+    bool SaveStealthPQProfile(const uint256& txid, const stealthpq::Profile& profile, std::string& error);
+    bool LoadStealthPQProfile(const uint256& txid, const stealthpq::Profile& profile);
+    bool LoadStealthPQChild(const uint256& id, const stealthpq::Child& child);
+    std::vector<stealthpq::Registration> ListStealthPQCodes() const;
     bool GeneratePQKey(uint256& id, bool internal = false);
+    StealthPQReceiveStatus CreateStealthPQAddress(const std::string& label, const uint256& request, uint256& id);
+    bool GetStealthPQAddress(const uint256& request, uint256& id) const;
+    bool LoadStealthPQAddress(const uint256& request, const uint256& id) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool CheckStealthPQAddresses() const;
     bool EnsurePQHDSeed();
     bool SetPQHDSeed(const SecureString& mnemonic, uint32_t account, bool backup_confirmed,
                      std::string& error);

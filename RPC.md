@@ -216,6 +216,78 @@ fork.
 | `generatetoaddress` | `generatetoaddress nblocks "address" ( maxtries )` | `verge-cli generatetoaddress 1 <address>` |
 | `generate` | `generate nblocks ( maxtries )` | `verge-cli generate 1` |
 
+### StealthPQ receiving codes
+
+StealthPQ is available with regular PQ payments and bonding, starting at mainnet
+block **9,759,120**. The wallet evaluates the next block for transaction creation.
+A registration must confirm in an eligible block before its code is available.
+
+Codes are case-sensitive and 108 characters long. Mainnet uses `vergespqmain`,
+testnet uses `vergetestspq` and regtest uses `vergespqreg3`. Pass the whole code
+to `sendtostealthpqaddress`. Ordinary address checks such as `validateaddress`
+do not resolve receiving codes.
+
+| Method | Parameters | Result |
+| --- | --- | --- |
+| `getnewstealthpqcode` | None | Broadcasts a registration. Returns `txid`, `fee` in XVG and `status` set to `pending`. Each call pays a new network fee. |
+| `getstealthpqcode` | Registration `txid` | Returns `txid`, `confirmations`, `status` and, when ready, `code`. |
+| `liststealthpqcodes` | None | Returns an array of registration records for the selected wallet. |
+| `sendtostealthpqaddress` | `address` (receiving code), `amount` in XVG, then optional `sendtoaddress` arguments | Sends to a fresh PQ destination, includes an announcement and returns the payment txid. |
+
+Use a funded wallet with broadcasting enabled. Unlock encrypted wallets to
+register or send. **Make a full wallet backup after each registration.** The
+recovery phrase alone cannot restore a StealthPQ profile.
+
+```sh
+# Receiver
+verge-cli getnewstealthpqcode
+verge-cli backupwallet "/absolute/private/path/stealthpq-wallet.dat"
+verge-cli getstealthpqcode "REGISTRATION_TXID"
+
+# Sender
+verge-cli sendtostealthpqaddress "RECEIVING_CODE" 10
+```
+
+Poll `getstealthpqcode` until `ready`. Share only the returned `code`. A
+`pending` or `conflicted` registration has no shareable code. After a reorg,
+check the registration again. Reconfirmation at a new height changes the code.
+
+The sender needs the registration block on disk. The receiving wallet detects
+the payment while syncing, including while locked. Use `gettransaction` or
+`listunspent` to inspect receipts. The [StealthPQ guide](doc/pq-stealth-addresses.md)
+covers relay policy, recovery, privacy and key security.
+
+For ordinary PQ invoice addresses issued by `getnewpqrequestaddress` or retrieved
+by `getpqrequestaddress`, use `sendtoaddress`.
+
+### One-time PQ payment requests
+
+The selected wallet can issue a fresh single-key PQ address for each payment
+request once PQ rules are active. Share each request privately with its payer.
+The receiving address, amount and transaction history are visible on-chain in
+the standard PQ format. Recipients can share the address, payment link or QR
+code, and payers can use the regular **Send** tab or wallet RPCs.
+
+| Method | Parameters | Result |
+| --- | --- | --- |
+| `getnewpqrequestaddress` | `( "label" "request_id" )` | Issues a new address. A retry with the same ID returns the original address. Omitting the ID issues a fresh address on each call. |
+| `getpqrequestaddress` | `"request_id"` | Looks up the address issued by this wallet for the given ID. An unknown ID returns an error. |
+| `sendtoaddress` | `"address" amount` followed by the optional `sendtoaddress` parameters | Sends XVG to a single-key PQ address and returns the transaction ID. |
+
+```sh
+verge-cli -named getnewpqrequestaddress label="Invoice 7342" request_id=inv-7342
+verge-cli getpqrequestaddress inv-7342
+verge-cli sendtoaddress ADDRESS 10
+```
+
+Use a private, opaque request ID of 1 to 128 ASCII letters, digits or the
+characters `_.:-`. IDs are local to the wallet. Unlock an encrypted wallet to
+issue a new address. Lookup and retries for existing IDs work while it is
+locked. Keep a current full wallet backup to preserve keys and assignments.
+When recovering an older backup, reconcile past issuance records before
+creating new requests, since unpaid assignments cannot be recovered from the
+chain. Issue requests from a single current copy of the wallet.
+
 ### Mnemonic Recovery
 
 `createmnemonic` generates a new **24-word English BIP39** phrase (256 bits of

@@ -27,6 +27,8 @@
 #include <policy/policy.h>
 #include <rpc/server.h>
 #include <script/pq.h>
+#include <script/stealthpq.h>
+#include <wallet/stealthpq.h>
 #include <smsg/pqcrypto.h>
 #include <test/setup_common.h>
 #include <validation.h>
@@ -42,6 +44,150 @@ extern UniValue dumpwallet(const JSONRPCRequest& request);
 extern UniValue importwallet(const JSONRPCRequest& request);
 
 BOOST_FIXTURE_TEST_SUITE(wallet_tests, WalletTestingSetup)
+
+BOOST_FIXTURE_TEST_CASE(stealthpq_mainnet_activation_and_payment, RegTestingSetup)
+{
+    const auto mainnet = CreateChainParams("main");
+    const auto testnet = CreateChainParams("test");
+    const int height = mainnet->GetConsensus().nPoSBondRulesHeight;
+    BOOST_REQUIRE_EQUAL(height, 9759120);
+    BOOST_CHECK(!mainnet->GetConsensus().ArePQRulesActive(height - 1));
+    BOOST_CHECK(mainnet->GetConsensus().ArePQRulesActive(height));
+    BOOST_CHECK(!mainnet->GetConsensus().IsPoSActive(height));
+    BOOST_CHECK(!stealthpq::SupportsReceivingCodes("unknown"));
+
+    // Pin the wire format independently of the wallet's encoder and decoder.
+    stealthpq::Profile fixture;
+    for (unsigned char i = 0; i < 32; ++i) {
+        fixture.read_key.begin()[i] = i + 1;
+        fixture.commitment.begin()[i] = i + 33;
+    }
+    const std::string first_code = "vergespqmainkOmUAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BXegtr";
+    const std::string before_activation = "vergespqmainj-mUAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0AG8TDX";
+    BOOST_CHECK_EQUAL(stealthpq::ReceivingCode(*mainnet, height, fixture), first_code);
+    stealthpq::Recipient decoded;
+    BOOST_CHECK(!stealthpq::DecodeRecipient(*mainnet, before_activation, decoded));
+    BOOST_REQUIRE(stealthpq::DecodeRecipient(*mainnet, first_code, decoded));
+    BOOST_CHECK_EQUAL(decoded.height, height);
+    BOOST_CHECK(decoded.read_key == fixture.read_key);
+    BOOST_CHECK(decoded.commitment == fixture.commitment);
+
+    // A fresh -testnet wallet can register in the very first block.
+    BOOST_CHECK(!testnet->GetConsensus().ArePQRulesActive(0));
+    BOOST_REQUIRE(testnet->GetConsensus().ArePQRulesActive(1));
+    const auto test_code = stealthpq::ReceivingCode(*testnet, 1, fixture);
+    BOOST_REQUIRE_EQUAL(test_code.substr(0, 12), "vergetestspq");
+    BOOST_REQUIRE(stealthpq::DecodeRecipient(*testnet, test_code, decoded));
+    BOOST_CHECK_EQUAL(decoded.height, 1);
+    BOOST_CHECK(!stealthpq::DecodeRecipient(*mainnet, test_code, decoded));
+
+    if (!pos::experimental::MLDSA44Available()) return;
+
+    pos::experimental::MLDSA44Key root, unrelated, key;
+    BOOST_REQUIRE(root.MakeNewKey());
+    BOOST_REQUIRE(unrelated.MakeNewKey());
+    stealthpq::Profile profile;
+    CScript record;
+    BOOST_REQUIRE(stealthpq::CreateProfile("main", root, profile, record));
+    BOOST_CHECK(stealthpq::ValidProfile(profile));
+    BOOST_CHECK_EQUAL(record.size(), stealthpq::RECORD_SCRIPT_SIZE);
+    BOOST_CHECK(stealthpq::ReceivingCode(*mainnet, height - 1, profile).empty());
+    const auto code = stealthpq::ReceivingCode(*mainnet, height, profile);
+    BOOST_REQUIRE_EQUAL(code.size(), 108U);
+    BOOST_CHECK_EQUAL(code.substr(0, 12), "vergespqmain");
+    BOOST_CHECK(stealthpq::HasReceivingCodePrefix(code));
+    BOOST_CHECK(!IsValidDestination(DecodeDestination(code)));
+
+    stealthpq::Recipient ref;
+    BOOST_CHECK(!stealthpq::DecodeRecipient(*testnet, code, ref));
+    BOOST_CHECK(!stealthpq::DecodeRecipient(Params(), code, ref));
+    BOOST_CHECK(!stealthpq::DecodeRecipient(*mainnet, code.substr(0, 107), ref));
+    BOOST_CHECK(!stealthpq::DecodeRecipient(*mainnet, code + "A", ref));
+    auto corrupt = code;
+    corrupt[22] = corrupt[22] == 'A' ? 'B' : 'A';
+    BOOST_CHECK(!stealthpq::DecodeRecipient(*mainnet, corrupt, ref));
+    BOOST_REQUIRE(stealthpq::DecodeRecipient(*mainnet, code, ref));
+    BOOST_CHECK_EQUAL(ref.height, height);
+    BOOST_CHECK(ref.read_key == profile.read_key);
+    BOOST_CHECK(ref.commitment == profile.commitment);
+
+    stealthpq::Payment first, second;
+    BOOST_CHECK(!stealthpq::CreatePayment("test", ref, record, first));
+    auto damaged = record;
+    damaged.back() ^= 1;
+    BOOST_CHECK(!stealthpq::CreatePayment("main", ref, damaged, first));
+    auto invalid = ref;
+    invalid.read_key.begin()[0] ^= 1;
+    BOOST_CHECK(!stealthpq::CreatePayment("main", invalid, record, first));
+    BOOST_REQUIRE(stealthpq::CreatePayment("main", ref, record, first));
+    BOOST_REQUIRE(stealthpq::CreatePayment("main", ref, record, second));
+    BOOST_CHECK(first.key_id != second.key_id);
+    BOOST_CHECK(first.announcement != second.announcement);
+
+    stealthpq::Child child;
+    BOOST_REQUIRE(stealthpq::ReadAnnouncement(first.announcement, child.ciphertext));
+    BOOST_REQUIRE(stealthpq::Recognize(profile, child.ciphertext, child.public_key));
+    BOOST_CHECK(pos::experimental::GetMLDSA44KeyId(child.public_key) == first.key_id);
+    BOOST_CHECK(!stealthpq::SpendingKey(profile, child, unrelated, key));
+    BOOST_CHECK(!key.IsValid());
+    BOOST_REQUIRE(stealthpq::SpendingKey(profile, child, root, key));
+    const stealthpq::Bytes message{1, 2, 3};
+    const auto& context = pos::experimental::PQTransactionContext();
+    stealthpq::Bytes signature;
+    BOOST_REQUIRE(key.Sign(message, context, signature));
+    BOOST_CHECK(pos::experimental::VerifyMLDSA44(child.public_key, message, context, signature));
+    BOOST_REQUIRE(stealthpq::ReadAnnouncement(second.announcement, child.ciphertext));
+    BOOST_CHECK(!stealthpq::SpendingKey(profile, child, root, key));
+    BOOST_CHECK(!key.IsValid());
+    BOOST_REQUIRE(stealthpq::Recognize(profile, child.ciphertext, child.public_key));
+    BOOST_CHECK(!pos::experimental::VerifyMLDSA44(child.public_key, message, context, signature));
+}
+
+BOOST_FIXTURE_TEST_CASE(stealthpq_standard_relay_frames, RegTestingSetup)
+{
+    using namespace stealthpq;
+    const auto record = Frame(FrameType::RECORD, Bytes(RECORD_SIZE, 0xab));
+    const auto notice = Frame(FrameType::NOTICE, Bytes(CIPHERTEXT_SIZE, 0xcd));
+    BOOST_REQUIRE_EQUAL(record.size(), RECORD_SCRIPT_SIZE);
+    BOOST_REQUIRE_EQUAL(notice.size(), NOTICE_SCRIPT_SIZE);
+    const auto standard = [](const CMutableTransaction& tx, bool active) {
+        std::string reason;
+        return IsStandardTx(CTransaction(tx), reason, active);
+    };
+    CMutableTransaction tx;
+    tx.vout.emplace_back(0, record);
+    BOOST_CHECK(!standard(tx, false));
+    BOOST_CHECK(standard(tx, true));
+    tx.vout[0].nValue = 1;
+    BOOST_CHECK(!standard(tx, true));
+    tx.vout[0].nValue = 0;
+    tx.vout.emplace_back(0, record);
+    BOOST_CHECK(!standard(tx, true));
+    tx.vout.pop_back();
+    tx.vout[0].scriptPubKey = notice;
+    BOOST_CHECK(!standard(tx, true));
+    tx.vout.emplace_back(COIN, GetPQScript(uint256S("1234")));
+    BOOST_CHECK(!standard(tx, false));
+    BOOST_CHECK(standard(tx, true));
+    for (const auto& script : {record, notice}) {
+        for (size_t offset : {1U, 2U, 4U, 5U, 6U, 7U, 8U, 529U}) {
+            auto damaged = script;
+            damaged[offset] ^= 1;
+            tx.vout[0].scriptPubKey = damaged;
+            BOOST_CHECK(!standard(tx, true));
+        }
+        tx.vout[0].scriptPubKey = script;
+        tx.vout[0].scriptPubKey.pop_back();
+        BOOST_CHECK(!standard(tx, true));
+        tx.vout[0].scriptPubKey = script;
+        tx.vout[0].scriptPubKey << OP_0;
+        BOOST_CHECK(!standard(tx, true));
+    }
+    tx.vout[0].scriptPubKey = CScript() << OP_RETURN << Bytes(81, 'x');
+    BOOST_CHECK(!standard(tx, true));
+    tx.vout[0].scriptPubKey = CScript() << OP_RETURN << Bytes(80, 'x');
+    BOOST_CHECK(standard(tx, true));
+}
 
 BOOST_FIXTURE_TEST_CASE(pq_address_prefix_metadata_reload, RegTestingSetup)
 {

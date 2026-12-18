@@ -11,12 +11,63 @@
 #include <qt/guiutil.h>
 #include <qt/optionsmodel.h>
 #include <qt/platformstyle.h>
+#include <qt/vergeaddressvalidator.h>
 #include <qt/wallettheme.h>
+
+#include <chainparams.h>
+#include <wallet/stealthpq.h>
 
 #include <QApplication>
 #include <QClipboard>
 #include <QHBoxLayout>
 
+namespace {
+class SendAddressEntryValidator : public VERGEAddressEntryValidator
+{
+    const bool& m_enabled;
+
+public:
+    SendAddressEntryValidator(QObject* parent, const bool& enabled)
+        : VERGEAddressEntryValidator(parent), m_enabled(enabled) {}
+
+    State validate(QString& input, int& pos) const override
+    {
+        const QString trimmed = input.trimmed();
+        const std::string text = trimmed.toStdString();
+        if (!stealthpq::HasReceivingCodePrefix(text)) return VERGEAddressEntryValidator::validate(input, pos);
+        if (!m_enabled || text.size() > stealthpq::MAX_CODE_LENGTH ||
+            text.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") != std::string::npos) return Invalid;
+        input = trimmed;
+        return Acceptable;
+    }
+};
+
+class SendAddressCheckValidator : public VERGEAddressCheckValidator
+{
+    const bool& m_enabled;
+
+public:
+    SendAddressCheckValidator(QObject* parent, const bool& enabled)
+        : VERGEAddressCheckValidator(parent), m_enabled(enabled) {}
+
+    State validate(QString& input, int& pos) const override
+    {
+        const auto code = input.trimmed().toStdString();
+        if (stealthpq::HasReceivingCodePrefix(code)) {
+            stealthpq::Recipient recipient;
+            return m_enabled && stealthpq::DecodeRecipient(Params(), code, recipient) ? Acceptable : Invalid;
+        }
+        return VERGEAddressCheckValidator::validate(input, pos);
+    }
+};
+
+QString ResolveRecipient(const QString& input)
+{
+    const QString trimmed = input.trimmed();
+    if (stealthpq::HasReceivingCodePrefix(trimmed.toStdString())) return trimmed;
+    return GUIUtil::resolveUnsDomain(input);
+}
+} // namespace
 
 SendCoinsEntry::SendCoinsEntry(const PlatformStyle *_platformStyle, QWidget *parent) :
     QStackedWidget(parent),
@@ -71,8 +122,11 @@ SendCoinsEntry::SendCoinsEntry(const PlatformStyle *_platformStyle, QWidget *par
     ui->addAsLabel->setPlaceholderText(tr("Optional label"));
 #endif
 
-    // normal verge address field
-    GUIUtil::setupAddressWidget(ui->payTo, this);
+    setFocusProxy(ui->payTo);
+    ui->payTo->setFont(GUIUtil::fixedPitchFont());
+    ui->payTo->setValidator(new SendAddressEntryValidator(ui->payTo, m_stealth_pq_enabled));
+    ui->payTo->setCheckValidator(new SendAddressCheckValidator(ui->payTo, m_stealth_pq_enabled));
+    updatePQAvailability({});
     // just a label for displaying verge address(es)
     ui->payTo_is->setFont(GUIUtil::fixedPitchFont());
 
@@ -93,8 +147,10 @@ SendCoinsEntry::~SendCoinsEntry()
 
 void SendCoinsEntry::on_pasteButton_clicked()
 {
-    // Paste text from clipboard into recipient field
-    ui->payTo->setText(QApplication::clipboard()->text());
+    // setText bypasses the entry validator used by keyboard paste.
+    const QString text = QApplication::clipboard()->text().trimmed();
+    if (!m_stealth_pq_enabled && stealthpq::HasReceivingCodePrefix(text.toStdString())) return;
+    ui->payTo->setText(text);
 }
 
 void SendCoinsEntry::on_addressBookButton_clicked()
@@ -115,9 +171,23 @@ void SendCoinsEntry::on_payTo_textChanged(const QString &address)
     updateLabel(address);
 }
 
+void SendCoinsEntry::updatePQAvailability(const interfaces::WalletBalances& balances)
+{
+    m_stealth_pq_enabled = balances.pq_enabled && stealthpq::SupportsReceivingCodes(Params().NetworkIDString());
+    if (m_stealth_pq_enabled) {
+        ui->payTo->setPlaceholderText(GUIUtil::unsEnabled()
+            ? tr("Address, domain, or StealthPQ receiving code") : tr("Address or StealthPQ receiving code"));
+    } else {
+        ui->payTo->setPlaceholderText(GUIUtil::unsEnabled() ? tr("Address or domain") : tr("Recipient address"));
+    }
+}
+
 void SendCoinsEntry::setModel(WalletModel *_model)
 {
+    if (model) disconnect(model, &WalletModel::balanceChanged, this, &SendCoinsEntry::updatePQAvailability);
     this->model = _model;
+    updatePQAvailability(model ? model->wallet().getBalances() : interfaces::WalletBalances{});
+    if (model) connect(model, &WalletModel::balanceChanged, this, &SendCoinsEntry::updatePQAvailability);
 
     if (_model && _model->getOptionsModel())
         connect(_model->getOptionsModel(), SIGNAL(displayUnitChanged(int)), this, SLOT(updateDisplayUnit()));
@@ -176,9 +246,14 @@ bool SendCoinsEntry::validate(interfaces::Node& node)
         return retval;
 
 
-    QString payAddress = GUIUtil::resolveUnsDomain(ui->payTo->text());
+    const QString payAddress = ResolveRecipient(ui->payTo->text());
+    const bool receiving_code = stealthpq::SupportsReceivingCodes(Params().NetworkIDString()) &&
+        stealthpq::HasReceivingCodePrefix(payAddress.toStdString());
 
-    if (!model->validateAddress(payAddress))
+    stealthpq::Recipient decoded;
+    if (receiving_code ? (!m_stealth_pq_enabled || !model->wallet().getBalances().pq_enabled ||
+                          !stealthpq::DecodeRecipient(Params(), payAddress.toStdString(), decoded))
+                       : !model->validateAddress(payAddress))
     {
         ui->payTo->setValid(false);
         retval = false;
@@ -197,7 +272,7 @@ bool SendCoinsEntry::validate(interfaces::Node& node)
     }
 
     // Reject dust outputs:
-    if (retval && GUIUtil::isDust(node, ui->payTo->text(), ui->payAmount->value())) {
+    if (retval && !receiving_code && GUIUtil::isDust(node, ui->payTo->text(), ui->payAmount->value())) {
         ui->payAmount->setValid(false);
         retval = false;
     }
@@ -211,9 +286,8 @@ SendCoinsRecipient SendCoinsEntry::getValue()
     if (recipient.paymentRequest.IsInitialized())
         return recipient;
 
-    QString payAddress = GUIUtil::resolveUnsDomain(ui->payTo->text());
     // Normal payment
-    recipient.address = payAddress;
+    recipient.address = ResolveRecipient(ui->payTo->text());
     recipient.label = ui->addAsLabel->text();
     recipient.amount = ui->payAmount->value();
     recipient.message = ui->messageTextLabel->text();

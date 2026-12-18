@@ -422,7 +422,8 @@ QString AddressTableModel::addPQRow(const QString& label, QString& error)
         return {};
     }
     std::string address, reason;
-    if (!walletModel->wallet().createPQReceiveAddress(label.toStdString(), address, reason)) {
+    const std::string name = label.toStdString();
+    if (!walletModel->wallet().createPQReceiveAddress(name, address, reason)) {
         editStatus = KEY_GENERATION_FAILURE;
         error = QString::fromStdString(reason);
         return {};

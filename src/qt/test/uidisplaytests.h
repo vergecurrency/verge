@@ -22,6 +22,7 @@ private Q_SLOTS:
     void coinControlInputs_data();
     void coinControlInputs();
     void pqReceiveFlow();
+    void stealthPQSendFlow();
     void pqMigrationAddresses();
     void pqChatkeyEntry();
     void pqChatkeyCreation_data();

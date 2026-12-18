@@ -1,0 +1,147 @@
+# StealthPQ
+
+Give a payer one reusable receiving code. They paste it into **Pay To** and send XVG. Each send creates a fresh native PQ destination. Your wallet recognizes incoming payments as it syncs, even if it was offline when the sender paid. You never need to exchange a payment file.
+
+```mermaid
+flowchart LR
+    C["One StealthPQ code<br/>vergespqmain…"]
+    C -->|First payment| A["Fresh PQ address A"]
+    C -->|Second payment| B["Fresh PQ address B"]
+    A --> W["Your wallet"]
+    B --> W
+```
+
+The code stays out of both payment transactions. An explorer shows each destination and amount. It cannot look up a list of receipts by treating the code as a payment address. See [what observers can learn](#privacy-and-key-security) before sharing a code publicly.
+
+## Availability
+
+StealthPQ follows the same activation rule as regular PQ addresses and bonding. On mainnet, the first eligible block is **9,759,120**. The later switch to PoS block production at 9,780,000 does not change the code. The wallet checks eligibility for the next block, so it can prepare a registration when the synced tip is 9,759,119. A registration must confirm in an eligible block before the wallet releases its code.
+
+| Network | Receiving code begins with | On-chain destination begins with | First eligible block |
+| --- | --- | --- | ---: |
+| Mainnet | `vergespqmain` | `vergeqx1` | 9,759,120 |
+| Testnet | `vergetestspq` | `vergeqxtest1` | 1 |
+| Regtest | `vergespqreg3` | `vergeqxreg1` | 1 by default |
+
+On testnet, start Verge-Qt with `verge-qt -testnet` or the daemon with `verged -testnet`. StealthPQ is already enabled there. No additional feature flag is needed.
+
+Both wallets need StealthPQ support, ML-KEM-768 and ML-DSA-44. Sync both nodes on the same network. The receiving wallet needs spendable XVG for a one-time network fee per registration. The fee depends on the transaction size and fee rate. Copying or reusing a code costs nothing. The sender pays the usual transaction fee for each payment.
+
+> [!IMPORTANT]
+> **Make a full wallet backup after each registration, before sharing the code.** A recovery phrase or an older backup alone cannot recover the profile's scan material. Keep the backup and wallet passphrase secure.
+
+## Receive and send in Verge-Qt
+
+1. In the receiving wallet, open **Receive → StealthPQ → Manage StealthPQ codes**. Choose **Register new code**, unlock the wallet if prompted, review the fee and confirm. Opening the manager does not create a transaction.
+2. Back up the wallet. When the registration shows **Ready**, select it and choose **Copy receiving code**. Share all 108 characters through an authenticated channel. The code is case-sensitive.
+3. In the paying wallet, paste the code into **Send → Pay To**, enter the amount and review the confirmation. Send to one StealthPQ code per transaction.
+4. Check the receiving wallet's transaction history. An encrypted wallet can recognize payments while locked. Unlock it to spend received XVG using the usual wallet controls.
+
+## Use verge-cli
+
+These examples use mainnet. Add `-testnet` or `-regtest` to every command for the corresponding network. Use the correct wallet on each node.
+
+**Receiver** — Register once. Save the returned `txid` and use a new, private absolute path for the backup.
+
+```sh
+verge-cli getnewstealthpqcode
+verge-cli backupwallet "/absolute/private/path/stealthpq-wallet.dat"
+verge-cli getstealthpqcode "REGISTRATION_TXID"
+```
+
+Poll the last command until `status` is `ready`. Share only the `code` value. To find a previous registration, call `liststealthpqcodes`. Repeating `getnewstealthpqcode` creates another registration and charges another fee.
+
+**Sender** — Replace the placeholder with the complete code. This example sends 10 XVG.
+
+```sh
+verge-cli sendtostealthpqaddress "RECEIVING_CODE" 10
+```
+
+The result is the payment transaction ID. Check `gettransaction` in the receiving wallet or use `listunspent` to see confirmed, unspent outputs. See the [RPC reference](../RPC.md#stealthpq-receiving-codes) for status handling and optional arguments.
+
+## How the payment works
+
+```mermaid
+sequenceDiagram
+    participant R as Receiving wallet
+    participant B as Verge blockchain
+    participant S as Sending wallet
+    R->>R: Create a scan key and a separate spending root
+    R->>B: Register an encrypted public profile
+    B-->>R: Confirm the registration at height H
+    R-->>S: Share the reusable code once
+    loop Each payment
+        S->>B: Read the registration block at H locally
+        S->>S: Verify the record and derive a fresh PQ destination
+        S->>B: Pay the destination and include an announcement
+        B-->>R: Deliver the transaction during sync
+        R->>R: Match the announcement to a positive PQ output
+    end
+    R->>R: Reconstruct the signing key when spending
+```
+
+### 1. Registration keeps the shared code short
+
+The wallet generates a scan key pair and a separate spending root. It publishes only encrypted public receiving material and keeps the secrets needed to scan and spend in the wallet. Before registration, the wallet checks that it can resolve the profile, recognize a locally generated payment and sign and verify a message for that destination.
+
+A confirmed registration gives the sender a block to look up. The 12-character prefix identifies the network. The remaining 96 characters encode 72 bytes using unpadded base64url.
+
+| Field | Bytes | Purpose |
+| --- | ---: | --- |
+| Block height | 4 | Locates the registration block, encoded little-endian |
+| Read key | 32 | Decrypts the public receiving profile |
+| SHA-256 commitment | 32 | Identifies the exact registration script within the block |
+| Checksum | 4 | First four bytes of SHA-256 over the prefix and the preceding 68 bytes |
+
+The checksum catches transcription errors. Verify the code with the recipient to protect against substitution.
+
+### 2. The sender creates a fresh destination
+
+The sender checks the network, checksum and registration height, then finds the committed script in the local active chain. AES-256-GCM authenticates the encrypted profile using the network as part of the associated data. The profile contains a 2,944-byte packed public vector and a 1,184-byte ML-KEM-768 public key.
+
+For each payment, ML-KEM encapsulation produces a fresh shared secret and a ciphertext. The wallet uses the secret to derive a public-key adjustment, combines it with the profile's public vector and pays the resulting ML-DSA-44 key hash. A zero-value announcement carries the ciphertext in the same transaction. The sender knows the resulting destination and adjustment. Spending also requires the recipient's secret key material.
+
+### 3. The wallet detects and spends the output
+
+The receiving wallet decapsulates the announcement using its scan key and reconstructs the expected public key. It credits a payment only when a positive output matches that key hash. The wallet saves the matching profile reference, ciphertext and public key. When spending, it derives the expanded signing key in memory using the spending root and the announcement. The normal PQ script rules verify the signature.
+
+## Relay and block compatibility
+
+| Data output | Version 1 tag | Payload | Script size |
+| --- | --- | --- | ---: |
+| Registration | `SPR` | 12-byte nonce, 4,128 encrypted bytes and 16-byte authentication tag | 4,186 bytes |
+| Payment announcement | `SPQ` | 1,088-byte ML-KEM ciphertext | 1,101 bytes |
+
+Each uses one zero-value `OP_RETURN` with data pushes of at most 520 bytes. After PQ activation, updated nodes with default standard relay policy allow these exact frame layouts. A payment announcement also requires a positive native PQ key-hash output. The ordinary 83-byte data limit and single-data-output rule remain in place. Nodes check the layout at relay time. Only a wallet with the necessary key material can authenticate the encrypted contents.
+
+The existing block and script rules handle both transactions. No new opcode, consensus change, transaction index or directory service is required. Relay still needs a path through peers to a block producer that accepts these transactions. Older strict peers may decline them. An explicit `-datacarriersize` limit overrides the default exception, including an explicit value of 83. Setting `-datacarrier=0` disables standard data relay.
+
+## Recovery and troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| StealthPQ is disabled | Check the network, sync progress and the activation height for regular PQ addresses. |
+| Registration is pending | Wait for confirmation. Check the registration transaction and peer relay before paying for another registration. |
+| Registration is conflicted or its block disconnected | Stop sharing the code. Check `getstealthpqcode` after reconfirmation. A change in registration height changes the code. |
+| Registration block unavailable | The sender needs that block on disk. Check sync and pruning, then use a node with the required block. |
+| Profile missing or invalid | Check the network and exact code. Ask the receiver for the current confirmed code. |
+| A receipt is missing after restore | Load a full backup made after registration, sync and run `rescanblockchain` from the registration height or earlier. The required blocks must be available. |
+
+For receipts from the earlier 5,527-character testnet format, retain the original backup and separate notice. The sender may still find a saved `stealthpq_notice` in `gettransaction`. Use the [historical recovery helper](../contrib/devtools/testnet_stealthpq.py) for those receipts. New payments carry their announcement on chain.
+
+## Privacy and key security
+
+- Anyone with the code can locate and read its registration. The registration transaction, funding inputs, announcement, payment amounts, destinations and later spends are public. A sender can link their own payment to the code. Timing, coin selection and spending several outputs together can reveal additional links.
+- A shared matrix makes spent StealthPQ public keys recognizable as a group. The code does not provide transaction anonymity.
+- To detect receipts while locked, the wallet stores the scan seed and read key outside spending-key encryption. Someone with a wallet database or backup can identify receipts. Protect every copy even when the wallet is encrypted.
+- StealthPQ uses a custom related-key construction with a shared matrix and additive secret vectors. It has no independent security audit or proof of key isolation. Exposure of one derived private key, especially together with a sender's adjustment, may compromise related keys. If you suspect exposure, stop using the profile and move funds to fresh, independently generated keys.
+
+## Verification
+
+The wallet suite checks the mainnet activation boundary, network-specific codes, profile authentication, distinct destinations, spending keys and standard relay limits. Verge-Qt tests cover activation, the receiving-code manager, pasting a code and confirming or cancelling a send. The two-node functional test covers registration, a chain reorganization, locked-wallet discovery, backup restoration, restart and spending. Run it against a local build using the following command.
+
+```sh
+python test/functional/wallet_stealthpq.py --mode=native
+```
+
+The [independent PQ address pool](../contrib/pq-address-pool/README.md) issues ordinary PQ invoice addresses. Its `--mode=pool` and `--mode=child-key` checks exercise a separate key model.

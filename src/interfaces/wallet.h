@@ -32,6 +32,8 @@ enum class OutputType;
 struct CRecipient;
 struct WalletPQMigration;
 
+namespace stealthpq { struct Registration; }
+
 namespace interfaces {
 
 class Handler;
@@ -308,6 +310,8 @@ public:
 
     //! Persist a new, network-gated PQ receiving key and address-book entry.
     virtual bool createPQReceiveAddress(const std::string& label, std::string& address, std::string& error) = 0;
+    virtual std::unique_ptr<PendingWalletTx> prepareStealthPQProfile(CAmount& fee, std::string& error) = 0;
+    virtual std::vector<stealthpq::Registration> listStealthPQCodes() const = 0;
 
     //! Get committed legacy-to-PQ transfers without copying unrelated transactions.
     virtual std::vector<WalletTx> getLegacyPQMigrationTxs() = 0;

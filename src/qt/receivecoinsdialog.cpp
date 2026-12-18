@@ -5,6 +5,8 @@
 
 #include <wallet/wallet.h>
 
+#include <chainparams.h>
+
 #include <qt/receivecoinsdialog.h>
 #include <qt/forms/ui_receivecoinsdialog.h>
 #include <qt/wallettheme.h>
@@ -17,6 +19,8 @@
 #include <qt/guiconstants.h>
 #include <qt/receiverequestdialog.h>
 #include <qt/recentrequeststablemodel.h>
+#include <qt/stealthpqreceiver.h>
+#include <wallet/stealthpq.h>
 #include <qt/walletmodel.h>
 
 #include <smsg/smessage.h>
@@ -24,6 +28,7 @@
 #include <algorithm>
 
 #include <QAction>
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCursor>
@@ -49,7 +54,7 @@
 #endif
 
 namespace {
-enum ReceiveAddressType { LEGACY_RECEIVE, STEALTH_RECEIVE, PQ_RECEIVE };
+enum ReceiveAddressType { LEGACY_RECEIVE, STEALTH_RECEIVE, PQ_RECEIVE, STEALTH_PQ_RECEIVE };
 
 bool ReceivingLabelExists(const AddressTableModel* model, const QString& label, const QString& exceptAddress = QString())
 {
@@ -219,6 +224,7 @@ ReceiveCoinsDialog::ReceiveCoinsDialog(const PlatformStyle *_platformStyle, QWid
     ui->reqAmount->setObjectName("ReceiveAmountField");
     ui->reqMessage->setObjectName("ReceiveTextField");
     ui->addressType->addItem(tr("Post-quantum (PQ)"), PQ_RECEIVE);
+    ui->addressType->addItem(tr("StealthPQ"), STEALTH_PQ_RECEIVE);
     ui->addressType->addItem(tr("Legacy"), LEGACY_RECEIVE);
     ui->addressType->addItem(tr("Stealth"), STEALTH_RECEIVE);
     ui->addressType->setCurrentIndex(ui->addressType->findData(LEGACY_RECEIVE));
@@ -331,17 +337,29 @@ void ReceiveCoinsDialog::setModel(WalletModel *_model)
 
 void ReceiveCoinsDialog::updatePQAvailability(const interfaces::WalletBalances& balances)
 {
-    const int pq_index = ui->addressType->findData(PQ_RECEIVE);
+    const bool receiving_codes = stealthpq::SupportsReceivingCodes(Params().NetworkIDString());
     auto* items = qobject_cast<QStandardItemModel*>(ui->addressType->model());
-    if (items && items->item(pq_index)) {
-        items->item(pq_index)->setEnabled(balances.pq_enabled);
-        items->item(pq_index)->setToolTip(balances.pq_enabled
-            ? tr("A new full wallet backup is required before sharing a PQ receiving address.")
-            : tr("Post-quantum receiving addresses are not active on this network."));
+    for (const int type : {PQ_RECEIVE, STEALTH_PQ_RECEIVE}) {
+        const int index = ui->addressType->findData(type);
+        if (items && items->item(index)) {
+            const bool stealth = type == STEALTH_PQ_RECEIVE;
+            items->item(index)->setEnabled(balances.pq_enabled && (!stealth || receiving_codes));
+            if (stealth && !receiving_codes) {
+                items->item(index)->setToolTip(tr("StealthPQ is unavailable on this network."));
+            } else if (!balances.pq_enabled) {
+                items->item(index)->setToolTip(tr("Post-quantum receiving addresses are not active on this network."));
+            } else {
+                items->item(index)->setToolTip(stealth
+                    ? tr("Create a reusable code that gives each payment a fresh PQ destination.")
+                    : tr("A new full wallet backup is required before sharing a PQ receiving address."));
+            }
+        }
     }
+    const int current_type = ui->addressType->currentData().toInt();
     if (balances.pq_enabled && !m_pq_available) {
-        ui->addressType->setCurrentIndex(pq_index);
-    } else if (!balances.pq_enabled && ui->addressType->currentData().toInt() == PQ_RECEIVE) {
+        ui->addressType->setCurrentIndex(ui->addressType->findData(PQ_RECEIVE));
+    } else if ((!balances.pq_enabled && (current_type == PQ_RECEIVE || current_type == STEALTH_PQ_RECEIVE)) ||
+               (current_type == STEALTH_PQ_RECEIVE && !receiving_codes)) {
         ui->addressType->setCurrentIndex(ui->addressType->findData(LEGACY_RECEIVE));
     }
     m_pq_available = balances.pq_enabled;
@@ -350,9 +368,27 @@ void ReceiveCoinsDialog::updatePQAvailability(const interfaces::WalletBalances& 
 
 void ReceiveCoinsDialog::updateAddressType()
 {
-    const bool legacy = ui->addressType->currentData().toInt() == LEGACY_RECEIVE;
+    const int type = ui->addressType->currentData().toInt();
+    const bool legacy = type == LEGACY_RECEIVE;
+    const bool receiving_code = type == STEALTH_PQ_RECEIVE;
     ui->allowMessaging->setEnabled(legacy);
     if (!legacy) ui->allowMessaging->setChecked(false);
+    ui->reqLabel->setEnabled(!receiving_code);
+    ui->reqAmount->QWidget::setEnabled(!receiving_code);
+    ui->reqMessage->setEnabled(!receiving_code);
+    ui->receiveButton->setText(receiving_code ? tr("Manage StealthPQ codes") : tr("Create receiving address"));
+}
+
+void ReceiveCoinsDialog::createStealthPQReceivingCode()
+{
+    const auto& network = Params().NetworkIDString();
+    const QString title = tr("StealthPQ receiving code");
+    if (!stealthpq::SupportsReceivingCodes(network) || !model->wallet().getBalances().pq_enabled) {
+        QMessageBox::warning(this, title, tr("StealthPQ requires active post-quantum payment rules."));
+        return;
+    }
+
+    stealthpq::ShowReceiver(this, *model);
 }
 
 ReceiveCoinsDialog::~ReceiveCoinsDialog()
@@ -397,6 +433,10 @@ void ReceiveCoinsDialog::on_receiveButton_clicked()
     QString address;
     QString label = ui->reqLabel->text();
     const int type = ui->addressType->currentData().toInt();
+    if (type == STEALTH_PQ_RECEIVE) {
+        createStealthPQReceivingCode();
+        return;
+    }
     if (type == PQ_RECEIVE) {
         QString error;
         address = model->getAddressTableModel()->addPQRow(label, error);
@@ -404,8 +444,8 @@ void ReceiveCoinsDialog::on_receiveButton_clicked()
             QMessageBox::warning(this, tr("PQ receiving address"), error);
             return;
         }
-        if (QMessageBox::question(this, tr("Back up new PQ receiving key"),
-            tr("Save a complete wallet backup before sharing this receiving address. A legacy seed alone does not recover PQ keys."),
+        const QString backup_message = tr("Save a complete wallet backup before sharing this receiving address. A legacy seed alone does not recover PQ keys.");
+        if (QMessageBox::question(this, tr("Back up new PQ receiving key"), backup_message,
             QMessageBox::Save | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Save) return;
         const QString filename = GUIUtil::getSaveFileName(this, tr("Back up wallet for PQ receiving address"),
             QStringLiteral("wallet-pq-backup.dat"), tr("Wallet Data (*.dat)"), nullptr);

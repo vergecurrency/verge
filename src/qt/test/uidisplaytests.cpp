@@ -12,6 +12,7 @@
 #include <qt/networkstyle.h>
 #include <qt/vergegui.h>
 #include <qt/sendcoinsdialog.h>
+#include <qt/sendcoinsentry.h>
 #include <qt/coincontroldialog.h>
 #include <qt/optionsdialog.h>
 #include <qt/transactiontablemodel.h>
@@ -32,6 +33,8 @@
 #include <qt/addressbookpage.h>
 #include <qt/receivecoinsdialog.h>
 #include <qt/receiverequestdialog.h>
+#include <wallet/stealthpq.h>
+#include <script/sign.h>
 #include <qt/recentrequeststablemodel.h>
 #include <qt/vergeamountfield.h>
 #include <qt/sendmessagesentry.h>
@@ -57,6 +60,7 @@
 #include <test/setup_common.h>
 #include <wallet/wallet.h>
 #include <wallet/coincontrol.h>
+#include <wallet/mnemonic.h>
 
 #include <QHeaderView>
 #include <QImage>
@@ -96,6 +100,7 @@
 #include <QVBoxLayout>
 #include <QStandardItemModel>
 
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <cmath>
@@ -641,7 +646,8 @@ void UIDisplayTests::pqReceiveFlow()
     const int pq = types->findText("Post-quantum (PQ)");
     const int legacy = types->findText("Legacy");
     const int stealth = types->findText("Stealth");
-    QVERIFY(pq >= 0 && legacy >= 0 && stealth >= 0);
+    const int stealth_pq = types->findText("StealthPQ");
+    QVERIFY(pq >= 0 && legacy >= 0 && stealth >= 0 && stealth_pq >= 0);
     QCOMPARE(types->currentIndex(), pq);
     QVERIFY(!messaging->isEnabled());
     types->setCurrentIndex(legacy);
@@ -656,22 +662,27 @@ void UIDisplayTests::pqReceiveFlow()
     ScopedPoSBondRulesHeight activation(std::numeric_limits<int>::max());
     std::string address, error;
     QVERIFY(!model.wallet().createPQReceiveAddress("inactive", address, error));
+    CAmount registration_fee = 0;
+    QVERIFY(!model.wallet().prepareStealthPQProfile(registration_fee, error));
     QVERIFY(address.empty());
     QVERIFY(!wallet->HasPQKeys());
     QMetaObject::invokeMethod(&page, "updatePQAvailability", Qt::DirectConnection,
         Q_ARG(interfaces::WalletBalances, model.wallet().getBalances()));
     QVERIFY(types->currentIndex() != pq);
     QVERIFY(!(types->model()->flags(types->model()->index(pq, 0)) & Qt::ItemIsEnabled));
+    QVERIFY(!(types->model()->flags(types->model()->index(stealth_pq, 0)) & Qt::ItemIsEnabled));
     activation.Set(1);
     QMetaObject::invokeMethod(&page, "updatePQAvailability", Qt::DirectConnection,
         Q_ARG(interfaces::WalletBalances, model.wallet().getBalances()));
     QCOMPARE(types->currentIndex(), pq);
     QVERIFY(types->model()->flags(types->model()->index(pq, 0)) & Qt::ItemIsEnabled);
+    QVERIFY(types->model()->flags(types->model()->index(stealth_pq, 0)) & Qt::ItemIsEnabled);
 
     const SecureString passphrase{"pq-receive-test"};
     QVERIFY(wallet->EncryptWallet(passphrase));
     QVERIFY(wallet->IsLocked());
     QVERIFY(!model.wallet().createPQReceiveAddress("locked", address, error));
+    QVERIFY(!model.wallet().prepareStealthPQProfile(registration_fee, error));
     QVERIFY(address.empty());
     QString reason;
     QVERIFY(model.getAddressTableModel()->addPQRow("cancel unlock", reason).isEmpty());
@@ -782,6 +793,29 @@ void UIDisplayTests::pqReceiveFlow()
 #endif
     requests[0]->close();
 
+    types->setCurrentIndex(stealth_pq);
+    QVERIFY(!messaging->isEnabled());
+    QVERIFY(!page.findChild<VERGEAmountField*>("ReceiveAmountField")->isEnabled());
+    auto* create_code = page.findChild<QPushButton*>("ReceivePrimaryButton");
+    QVERIFY(create_code);
+    QCOMPARE(create_code->text(), QString("Manage StealthPQ codes"));
+    bool saw_manager = false;
+    QTimer::singleShot(0, [&] {
+        auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!modal) return;
+        auto* code = modal->findChild<QPlainTextEdit*>("StealthPQReceivingCode");
+        auto* copy = modal->findChild<QPushButton*>("StealthPQCopy");
+        auto* create = modal->findChild<QPushButton*>("StealthPQRegister");
+        saw_manager = code && code->isReadOnly() && code->toPlainText().isEmpty() &&
+            copy && !copy->isEnabled() && create && create->isEnabled();
+        modal->reject();
+    });
+    create_code->click();
+    QVERIFY(saw_manager);
+    QVERIFY(model.wallet().listStealthPQCodes().empty());
+    QCOMPARE(history->rowCount({}), 1);
+    QVERIFY(wallet->IsLocked());
+
     for (int points : {10, 12, 16}) {
         QFont font = page.font();
         font.setPointSize(points);
@@ -794,6 +828,164 @@ void UIDisplayTests::pqReceiveFlow()
         const QString screenshots = qEnvironmentVariable("VERGE_QT_TEST_SCREENSHOTS");
         if (!screenshots.isEmpty()) QVERIFY(page.grab().save(screenshots + QString("/pq-receive-%1.png").arg(points)));
     }
+}
+
+void UIDisplayTests::stealthPQSendFlow()
+{
+    if (!pos::experimental::MLDSA44Available()) QSKIP("ML-DSA-44 is unavailable");
+    struct RestoreNetwork {
+        std::string network;
+        ~RestoreNetwork() { SelectParams(network); }
+    } restore{Params().NetworkIDString()};
+    TestChain100Setup chain;
+    for (int i = 0; i < 5; ++i) {
+        chain.CreateAndProcessBlock({}, GetScriptForRawPubKey(chain.coinbaseKey.GetPubKey()));
+    }
+    auto wallet = std::make_shared<CWallet>("stealthpq-sender", WalletDatabase::CreateMock());
+    bool first_run = false;
+    QVERIFY(wallet->LoadWallet(first_run) == DBErrors::LOAD_OK);
+    SecureString mnemonic;
+    std::string seed_error;
+    QVERIFY(wallet_mnemonic::CreateMnemonic(mnemonic));
+    QVERIFY2(wallet->SetPQHDSeed(mnemonic, 0, true, seed_error), seed_error.c_str());
+    {
+        LOCK2(cs_main, wallet->cs_wallet);
+        QVERIFY(wallet->AddKeyPubKey(chain.coinbaseKey, chain.coinbaseKey.GetPubKey()));
+        WalletRescanReserver reserver(wallet.get());
+        QVERIFY(reserver.reserve());
+        QVERIFY(wallet->ScanForWalletTransactions(chainActive.Genesis(), nullptr, reserver, true) == nullptr);
+    }
+    wallet->SetBroadcastTransactions(false);
+    // Publish an encrypted profile in a real block and check the registration boundary.
+    pos::experimental::MLDSA44Key root;
+    QVERIFY(root.MakeNewKey());
+    stealthpq::Profile profile;
+    CScript registration;
+    QVERIFY(stealthpq::CreateProfile("regtest", root, profile, registration));
+    const auto& coin = *chain.m_coinbase_txns.front();
+    CMutableTransaction setup;
+    setup.vin.emplace_back(coin.GetHash(), 0);
+    setup.vout.emplace_back(0, registration);
+    setup.vout.emplace_back(coin.vout[0].nValue - COIN, coin.vout[0].scriptPubKey);
+    QVERIFY(SignSignature(chain.keystore, coin, setup, 0, SIGHASH_ALL));
+    const int height = chainActive.Height() + 1;
+    chain.CreateAndProcessBlock({setup}, GetScriptForRawPubKey(chain.coinbaseKey.GetPubKey()));
+    QCOMPARE(chainActive.Height(), height);
+    ScopedPoSBondRulesHeight activation(height + 1);
+    QVERIFY(stealthpq::ReceivingCode(Params(), height, profile).empty());
+    activation.Set(height);
+    const auto test_code = QString::fromStdString(stealthpq::ReceivingCode(*CreateChainParams("test"), height, profile));
+    const auto main_code = QString::fromStdString(stealthpq::ReceivingCode(*CreateChainParams("main"), 9759120, profile));
+    const auto code = QString::fromStdString(stealthpq::ReceivingCode(Params(), height, profile));
+    QVERIFY(main_code.startsWith("vergespqmain"));
+    QVERIFY(test_code.startsWith("vergetestspq"));
+    QVERIFY(code.startsWith("vergespqreg3"));
+    QCOMPARE(code.size(), 108);
+    QVERIFY(!IsValidDestination(DecodeDestination(code.toStdString())));
+    std::unique_ptr<const PlatformStyle> style(PlatformStyle::instantiate("other"));
+    auto node = interfaces::MakeNode();
+    OptionsModel options(*node);
+    WalletModel model(interfaces::MakeWallet(wallet), *node, style.get(), &options);
+    QVERIFY(model.wallet().getBalance() > 5 * COIN);
+    SendCoinsDialog page(style.get());
+    page.setModel(&model);
+    auto* entry = page.findChild<SendCoinsEntry*>();
+    QVERIFY(entry);
+    auto* pay_to = entry->findChild<QLineEdit*>("SendEntryField");
+    QVERIFY(pay_to);
+    QVERIFY(pay_to->placeholderText().contains("StealthPQ"));
+    activation.Set(height + 2);
+    Q_EMIT model.balanceChanged(model.wallet().getBalances());
+    QVERIFY(!pay_to->placeholderText().contains("StealthPQ"));
+    QApplication::clipboard()->setText(code);
+    pay_to->paste();
+    QVERIFY(pay_to->text().isEmpty());
+    QVERIFY(QMetaObject::invokeMethod(entry, "on_pasteButton_clicked", Qt::DirectConnection));
+    QVERIFY(pay_to->text().isEmpty());
+    activation.Set(height);
+    Q_EMIT model.balanceChanged(model.wallet().getBalances());
+    QVERIFY(pay_to->placeholderText().contains("StealthPQ"));
+    entry->setAmount(5 * COIN);
+    for (const auto& wrong_network : {test_code, main_code}) {
+        QApplication::clipboard()->setText(wrong_network + '\n');
+        pay_to->paste();
+        QCOMPARE(pay_to->text(), wrong_network);
+        QVERIFY(!entry->validate(*node));
+        pay_to->clear();
+    }
+    QApplication::clipboard()->setText(code + '\n');
+    pay_to->paste();
+    QCOMPARE(pay_to->text(), code);
+    activation.Set(height + 2);
+    QVERIFY(!entry->validate(*node));
+    activation.Set(height);
+    QVERIFY(entry->validate(*node));
+    QVERIFY(model.wallet().getBalances().pq_enabled);
+
+    const size_t initial_transactions = wallet->mapWallet.size();
+    bool cancel = true;
+    bool saw_confirmation = false;
+    bool unexpected = false;
+    QString error;
+    const auto capture_error = [&](const QString&, const QString& message, unsigned int) {
+        if (!error.isEmpty()) error += '\n';
+        error += message;
+    };
+    QObject::connect(&model, &WalletModel::message, this, capture_error);
+    QObject::connect(&page, &SendCoinsDialog::message, this, capture_error);
+    QTimer dialogs;
+    QObject::connect(&dialogs, &QTimer::timeout, [&] {
+        auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (auto* confirmation = qobject_cast<SendConfirmationDialog*>(modal)) {
+            saw_confirmation = true;
+            unexpected = !confirmation->text().contains(code);
+            auto* choice = confirmation->button(cancel ? QMessageBox::Cancel : QMessageBox::Yes);
+            choice->setEnabled(true);
+            choice->click();
+        } else if (modal) {
+            unexpected = true;
+            modal->reject();
+        }
+    });
+    dialogs.start(10);
+    QVERIFY(QMetaObject::invokeMethod(&page, "on_sendButton_clicked", Qt::DirectConnection));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QVERIFY(!unexpected);
+    QVERIFY(saw_confirmation);
+    QCOMPARE(pay_to->text(), code);
+    QCOMPARE(wallet->mapWallet.size(), initial_transactions);
+    saw_confirmation = false;
+    uint256 sent;
+    QObject::connect(&page, &SendCoinsDialog::coinsSent, [&](const uint256& txid) { sent = txid; });
+    cancel = false;
+    QVERIFY(QMetaObject::invokeMethod(&page, "on_sendButton_clicked", Qt::DirectConnection));
+    dialogs.stop();
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QVERIFY(!unexpected);
+    QVERIFY(saw_confirmation);
+    QCOMPARE(wallet->mapWallet.size(), initial_transactions + 1);
+    const auto transaction = wallet->mapWallet.find(sent);
+    QVERIFY(transaction != wallet->mapWallet.end());
+    const auto& outputs = transaction->second.tx->vout;
+    stealthpq::Bytes ciphertext, pub;
+    QVERIFY(std::any_of(outputs.begin(), outputs.end(), [&](const CTxOut& output) {
+        return output.nValue == 0 && stealthpq::ReadAnnouncement(output.scriptPubKey, ciphertext);
+    }));
+    QVERIFY(stealthpq::Recognize(profile, ciphertext, pub));
+    stealthpq::Child child{setup.GetHash(), ciphertext, pub};
+    pos::experimental::MLDSA44Key signing_key;
+    QVERIFY(stealthpq::SpendingKey(profile, child, root, signing_key));
+    std::vector<unsigned char, secure_allocator<unsigned char>> seed;
+    QVERIFY(!signing_key.GetSeed(seed));
+    QVERIFY(seed.empty());
+    child.ciphertext[0] ^= 1;
+    QVERIFY(!stealthpq::SpendingKey(profile, child, root, signing_key));
+    QVERIFY(!signing_key.IsValid());
+
+    const auto expected = GetPQScript(pos::experimental::GetMLDSA44KeyId(pub));
+    QVERIFY(std::any_of(outputs.begin(), outputs.end(), [&](const CTxOut& output) {
+        return output.nValue == 5 * COIN && output.scriptPubKey == expected;
+    }));
 }
 
 void UIDisplayTests::pqMigrationAddresses()

@@ -7,6 +7,7 @@
 #include <wallet/wallet.h>
 #include <wallet/mnemonic.h>
 #include <script/pq.h>
+#include <script/stealthpq.h>
 #include <pos/pqcrypto.h>
 
 #include <checkpoints.h>
@@ -1769,6 +1770,10 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const CBlockI
 
         mapValue_t mapNarr;
         FindStealthTransactions(tx, mapNarr);
+        // Rescans use the historical block height, including across activation.
+        if (Params().GetConsensus().ArePQRulesActive(pIndex ? pIndex->nHeight : chainActive.Height() + 1)) {
+            ScanStealthPQ(tx);
+        }
         
         if (fExisted || IsMine(tx) || IsFromMe(tx))
         {
@@ -4801,6 +4806,198 @@ DBErrors CWallet::ZapWalletTx(std::vector<CWalletTx>& vWtx)
     return DBErrors::LOAD_OK;
 }
 
+
+bool CWallet::HavePQKey(const uint256& id) const
+{
+    LOCK(cs_KeyStore);
+    return m_spq_children.count(id) || CCryptoKeyStore::HavePQKey(id);
+}
+
+bool CWallet::GetPQPubKey(const uint256& id, std::vector<unsigned char>& pub) const
+{
+    LOCK(cs_KeyStore);
+    const auto child = m_spq_children.find(id);
+    if (child == m_spq_children.end()) return CCryptoKeyStore::GetPQPubKey(id, pub);
+    pub = child->second.public_key;
+    return true;
+}
+
+bool CWallet::GetPQKey(const uint256& id, pos::experimental::MLDSA44Key& key) const
+{
+    LOCK(cs_KeyStore);
+    const auto child = m_spq_children.find(id);
+    if (child == m_spq_children.end()) return CCryptoKeyStore::GetPQKey(id, key);
+    key.Reset();
+    const auto profile = m_spq_profiles.find(child->second.profile);
+    pos::experimental::MLDSA44Key root;
+    return profile != m_spq_profiles.end() && CCryptoKeyStore::GetPQKey(profile->second.root, root) &&
+        stealthpq::SpendingKey(profile->second, child->second, root, key);
+}
+
+bool CWallet::PrepareStealthPQProfile(stealthpq::Profile& profile, CTransactionRef& tx, CReserveKey& reserve,
+                                      CAmount& fee, std::string& error)
+{
+    LOCK2(cs_main, cs_wallet);
+    const auto& network = Params().NetworkIDString();
+    if (!stealthpq::SupportsReceivingCodes(network) || !Params().GetConsensus().ArePQRulesActive(chainActive.Height() + 1)) {
+        error = "StealthPQ requires active post-quantum payment rules";
+        return false;
+    }
+    if (IsLocked() || GetBalance() <= 0) {
+        error = "Unlock and fund this wallet to pay the StealthPQ setup fee";
+        return false;
+    }
+    pos::experimental::MLDSA44Key root;
+    CScript script;
+    if (!GeneratePQKey(profile.root) || !GetPQKey(profile.root, root) ||
+        !stealthpq::CreateProfile(network, root, profile, script)) {
+        error = "Cannot generate the StealthPQ profile or its spending key";
+        return false;
+    }
+    int change = -1;
+    CCoinControl control;
+    control.m_signal_bip125_rbf = false;
+    return CreateTransaction({{script, 0, false}}, tx, reserve, fee, change, error, control);
+}
+
+bool CWallet::SaveStealthPQProfile(const uint256& txid, const stealthpq::Profile& profile, std::string& error)
+{
+    LOCK2(cs_wallet, cs_KeyStore);
+    if (!stealthpq::ValidProfile(profile) || !CCryptoKeyStore::HavePQKey(profile.root) ||
+        !WalletBatch(*database).WriteStealthPQProfile(txid, profile)) {
+        error = "Cannot save the StealthPQ profile to this wallet";
+        return false;
+    }
+    m_spq_profiles.emplace(txid, profile);
+    return true;
+}
+
+bool CWallet::LoadStealthPQProfile(const uint256& txid, const stealthpq::Profile& profile)
+{
+    LOCK(cs_KeyStore);
+    return !txid.IsNull() && stealthpq::ValidProfile(profile) && m_spq_profiles.emplace(txid, profile).second;
+}
+
+bool CWallet::LoadStealthPQChild(const uint256& id, const stealthpq::Child& child)
+{
+    LOCK(cs_KeyStore);
+    return !child.profile.IsNull() && child.ciphertext.size() == stealthpq::CIPHERTEXT_SIZE &&
+        child.public_key.size() == pos::experimental::MLDSA44_PUBLIC_KEY_SIZE &&
+        pos::experimental::GetMLDSA44KeyId(child.public_key) == id && m_spq_children.emplace(id, child).second;
+}
+
+std::vector<stealthpq::Registration> CWallet::ListStealthPQCodes() const
+{
+    LOCK2(cs_main, cs_wallet);
+    LOCK(cs_KeyStore);
+    if (!Params().GetConsensus().ArePQRulesActive(chainActive.Height() + 1)) return {};
+    std::vector<stealthpq::Registration> result;
+    for (const auto& entry : m_spq_profiles) {
+        const auto it = mapWallet.find(entry.first);
+        if (it == mapWallet.end()) continue;
+        const CBlockIndex* index = nullptr;
+        const int depth = it->second.GetDepthInMainChain(index);
+        result.push_back({entry.first, depth, depth > 0 && index ?
+            stealthpq::ReceivingCode(Params(), index->nHeight, entry.second) : std::string{}});
+    }
+    return result;
+}
+
+void CWallet::ScanStealthPQ(const CTransaction& tx)
+{
+    AssertLockHeld(cs_wallet);
+    LOCK(cs_KeyStore);
+    if (m_spq_profiles.empty() || !stealthpq::SupportsReceivingCodes(Params().NetworkIDString())) return;
+    // Skip expensive decapsulation for announcements with no possible payment.
+    if (std::none_of(tx.vout.begin(), tx.vout.end(), [](const CTxOut& out) {
+            uint256 id;
+            return out.nValue > 0 && ExtractPQKeyId(out.scriptPubKey, id);
+        })) return;
+    for (const auto& out : tx.vout) {
+        stealthpq::Bytes ciphertext;
+        if (out.nValue != 0 || !stealthpq::ReadAnnouncement(out.scriptPubKey, ciphertext)) continue;
+        for (const auto& entry : m_spq_profiles) {
+            stealthpq::Bytes pub;
+            if (!stealthpq::Recognize(entry.second, ciphertext, pub)) continue;
+            const auto id = pos::experimental::GetMLDSA44KeyId(pub);
+            if (HavePQKey(id)) continue;
+            const auto script = GetPQScript(id);
+            if (std::none_of(tx.vout.begin(), tx.vout.end(), [&](const CTxOut& payment) {
+                    return payment.nValue > 0 && payment.scriptPubKey == script;
+                })) continue;
+            stealthpq::Child child{entry.first, ciphertext, std::move(pub)};
+            if (!WalletBatch(*database).WriteStealthPQChild(id, child)) {
+                LogPrintf("Cannot persist StealthPQ child for transaction %s. Rescan the wallet.\n", tx.GetHash().GetHex());
+            }
+            m_spq_children.emplace(id, std::move(child));
+        }
+    }
+}
+
+StealthPQReceiveStatus CWallet::CreateStealthPQAddress(const std::string& label, const uint256& request, uint256& id)
+{
+    LOCK2(cs_main, cs_wallet);
+    id.SetNull();
+    if (!request.IsNull() && GetStealthPQAddress(request, id)) return StealthPQReceiveStatus::OK;
+    if (!Params().GetConsensus().ArePQRulesActive(chainActive.Height() + 1)) return StealthPQReceiveStatus::INACTIVE;
+    if (IsLocked()) return StealthPQReceiveStatus::LOCKED;
+
+    uint256 key_id;
+    if (!GeneratePQKey(key_id)) return StealthPQReceiveStatus::SAVE_FAILED;
+
+    const CTxDestination destination = PQKeyHash(key_id);
+    const std::string address = EncodeDestination(destination);
+    WalletBatch batch(*database);
+    if (!batch.TxnBegin()) return StealthPQReceiveStatus::SAVE_FAILED;
+    if (!batch.WriteName(address, label) || !batch.WritePurpose(address, "receive") ||
+        (!request.IsNull() && !batch.WriteStealthPQAddress(request, key_id)) || !batch.TxnCommit(true)) {
+        batch.TxnAbort();
+        return StealthPQReceiveStatus::SAVE_FAILED;
+    }
+
+    auto& entry = mapAddressBook[destination];
+    entry.name = label;
+    entry.purpose = "receive";
+    if (!request.IsNull()) m_stealth_pq_requests.emplace(request, key_id);
+    id = key_id;
+    NotifyAddressBookChanged(this, destination, label, true, "receive", CT_NEW);
+    return StealthPQReceiveStatus::OK;
+}
+
+bool CWallet::GetStealthPQAddress(const uint256& request, uint256& id) const
+{
+    LOCK(cs_wallet);
+    const auto entry = m_stealth_pq_requests.find(request);
+    if (entry == m_stealth_pq_requests.end()) return false;
+    id = entry->second;
+    return true;
+}
+
+bool CWallet::LoadStealthPQAddress(const uint256& request, const uint256& id)
+{
+    AssertLockHeld(cs_wallet);
+    return !request.IsNull() && !id.IsNull() && m_stealth_pq_requests.emplace(request, id).second;
+}
+
+bool CWallet::CheckStealthPQAddresses() const
+{
+    LOCK2(cs_wallet, cs_KeyStore);
+    for (const auto& profile : m_spq_profiles) {
+        if (!CCryptoKeyStore::HavePQKey(profile.second.root)) return false;
+    }
+    for (const auto& child : m_spq_children) {
+        const auto profile = m_spq_profiles.find(child.second.profile);
+        stealthpq::Bytes pub;
+        if (profile == m_spq_profiles.end() || CCryptoKeyStore::HavePQKey(child.first) ||
+            !stealthpq::Recognize(profile->second, child.second.ciphertext, pub) || pub != child.second.public_key) return false;
+    }
+    std::set<uint256> assigned;
+    for (const auto& entry : m_stealth_pq_requests) {
+        const auto& id = entry.second;
+        if (!HavePQKey(id) || m_pq_receive_pool.count(id) || m_pq_internal_pool.count(id) || !assigned.insert(id).second) return false;
+    }
+    return true;
+}
 
 bool CWallet::SetAddressBook(const CTxDestination& address, const std::string& strName, const std::string& strPurpose)
 {

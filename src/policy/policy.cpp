@@ -8,6 +8,9 @@
 
 #include <policy/policy.h>
 #include <script/pq.h>
+#include <script/stealthpq.h>
+
+#include <algorithm>
 
 #include <consensus/validation.h>
 #include <validation.h>
@@ -85,6 +88,20 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, bool pq_acti
            whichType != TX_WITNESS_UNKNOWN;
 }
 
+// Only the default relay policy makes room for the two fixed StealthPQ frames.
+// An operator's explicit data-carrier limit (even 83) always takes precedence.
+static bool IsStealthPQData(const CTransaction& tx, const CTxOut& output)
+{
+    if (!fAcceptDatacarrier || nMaxDatacarrierBytes != MAX_OP_RETURN_RELAY ||
+        output.nValue != 0 || gArgs.IsArgSet("-datacarriersize")) return false;
+    if (stealthpq::ReadFrame(output.scriptPubKey, stealthpq::FrameType::RECORD)) return true;
+    if (!stealthpq::ReadFrame(output.scriptPubKey, stealthpq::FrameType::NOTICE)) return false;
+    return std::any_of(tx.vout.begin(), tx.vout.end(), [](const CTxOut& candidate) {
+        uint256 id;
+        return candidate.nValue > 0 && ExtractPQKeyId(candidate.scriptPubKey, id);
+    });
+}
+
 bool IsStandardTx(const CTransaction& tx, std::string& reason, bool pq_active)
 {
     if (tx.HasWitness()) {
@@ -133,9 +150,10 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, bool pq_active)
     }
 
     unsigned int nDataOut = 0;
-    txnouttype whichType;
     for (const CTxOut& txout : tx.vout) {
-        if (!::IsStandard(txout.scriptPubKey, whichType, pq_active)) {
+        txnouttype whichType = TX_NONSTANDARD;
+        if (!::IsStandard(txout.scriptPubKey, whichType, pq_active) &&
+            !(pq_active && whichType == TX_NULL_DATA && IsStealthPQData(tx, txout))) {
             reason = "scriptpubkey";
             return false;
         }

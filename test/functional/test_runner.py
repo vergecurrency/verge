@@ -102,6 +102,8 @@ BASE_SCRIPTS = [
     'wallet_pq_first.py',
     'wallet_pq_backup.py',
     'wallet_importmnemonic.py',
+    'wallet_stealthpq.py',
+    'wallet_stealthpq.py --mode=native',
     'rpc_fundrawtransaction.py',
     'p2p_compactblocks.py',
     'feature_segwit.py',
@@ -221,6 +223,7 @@ BASE_SCRIPTS = [
 ]
 
 EXTENDED_SCRIPTS = [
+    'wallet_stealthpq.py --mode=child-key',
     'feature_memory_usage.py',
     'feature_pos_soak.py',
     # These tests are not run by the travis build process.

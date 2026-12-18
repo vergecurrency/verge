@@ -85,6 +85,7 @@ private Q_SLOTS:
     void editSelectedLabel();
     void updatePQAvailability(const interfaces::WalletBalances& balances);
     void updateAddressType();
+    void createStealthPQReceivingCode();
 };
 
 #endif // VERGE_QT_RECEIVECOINSDIALOG_H

@@ -155,6 +155,21 @@ bool WalletBatch::ErasePQReceivePool(const uint256& id)
     return EraseIC(std::make_pair(std::string("pqrecvpool"), id));
 }
 
+bool WalletBatch::WriteStealthPQProfile(const uint256& txid, const stealthpq::Profile& profile)
+{
+    return WriteIC(std::make_pair(std::string("spqprofile"), txid), profile, false);
+}
+
+bool WalletBatch::WriteStealthPQChild(const uint256& id, const stealthpq::Child& child)
+{
+    return WriteIC(std::make_pair(std::string("spqchild"), id), child, false);
+}
+
+bool WalletBatch::WriteStealthPQAddress(const uint256& request, const uint256& id)
+{
+    return WriteIC(std::make_pair(std::string("stealthpqrequest"), request), id, false);
+}
+
 bool WalletBatch::WriteSmsgPQKey(const CKeyID& address, const std::vector<unsigned char>& public_key,
                                 const CKeyingMaterial& seed, const std::vector<unsigned char>& ciphertext)
 {
@@ -666,6 +681,38 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                 return false;
             }
         }
+        else if (strType == "spqprofile")
+        {
+            uint256 id;
+            stealthpq::Profile value;
+            ssKey >> id;
+            ssValue >> value;
+            if (!ssKey.empty() || !ssValue.empty() || !pwallet->LoadStealthPQProfile(id, value)) {
+                strErr = "Corrupt StealthPQ profile";
+                return false;
+            }
+        }
+        else if (strType == "spqchild")
+        {
+            uint256 id;
+            stealthpq::Child value;
+            ssKey >> id;
+            ssValue >> value;
+            if (!ssKey.empty() || !ssValue.empty() || !pwallet->LoadStealthPQChild(id, value)) {
+                strErr = "Corrupt StealthPQ child";
+                return false;
+            }
+        }
+        else if (strType == "stealthpqrequest")
+        {
+            uint256 request, id;
+            ssKey >> request;
+            ssValue >> id;
+            if (!ssKey.empty() || !ssValue.empty() || !pwallet->LoadStealthPQAddress(request, id)) {
+                strErr = "Corrupt StealthPQ payment request";
+                return false;
+            }
+        }
         else if (strType == "pqpool")
         {
             uint256 id;
@@ -928,7 +975,8 @@ bool WalletBatch::IsKeyType(const std::string& strType)
             strType == "pqkey" || strType == "cpqkey" || strType == "pqpolicy" || strType == "pqfirst" || strType == "pqpool" ||
             strType == "smsgpqkey" || strType == "csmsgpqkey" || strType == "smsgpqcontact" ||
             strType == "pqhdseed" || strType == "cpqhdseed" || strType == "pqhdactive" ||
-            strType == "pqhdkey" || strType == "pqrecvpool");
+            strType == "pqhdkey" || strType == "pqrecvpool" || strType == "stealthpqrequest" ||
+            strType == "spqprofile" || strType == "spqchild");
 }
 
 DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
@@ -1006,6 +1054,10 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
     // upgrading, we don't want to make it worse.
     if (result != DBErrors::LOAD_OK)
         return result;
+    if (!pwallet->CheckStealthPQAddresses()) {
+        LogPrintf("Inconsistent StealthPQ profiles, payment keys or PQ request assignments\n");
+        return DBErrors::CORRUPT;
+    }
     if (!pwallet->CheckPQHDState()) {
         LogPrintf("PQ HD wallet seed, counters or key metadata are inconsistent\n");
         return DBErrors::CORRUPT;

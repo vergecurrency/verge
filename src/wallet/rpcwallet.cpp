@@ -11,6 +11,7 @@
 #include <chainparamsbase.h>
 #include <consensus/validation.h>
 #include <core_io.h>
+#include <hash.h>
 #include <httpserver.h>
 #include <validation.h>
 #include <key_io.h>
@@ -44,6 +45,7 @@
 #include <wallet/feebumper.h>
 #include <wallet/rpcwallet.h>
 #include <wallet/staker.h>
+#include <wallet/stealthpq.h>
 #include <wallet/wallet.h>
 #include <wallet/mnemonic.h>
 #include <wallet/walletdb.h>
@@ -138,8 +140,9 @@ static void WalletTxToJSON(const CWalletTx& wtx, UniValue& entry)
     }
     entry.pushKV("bip125-replaceable", rbfStatus);
 
-    for (const std::pair<const std::string, std::string>& item : wtx.mapValue)
-        entry.pushKV(item.first, item.second);
+    for (const auto& item : wtx.mapValue) {
+        if (item.first != "stealthpq_ciphertext") entry.pushKV(item.first, item.second);
+    }
 }
 
 static std::string LabelFromValue(const UniValue& value)
@@ -522,7 +525,7 @@ static UniValue getaddressesbyaccount(const JSONRPCRequest& request)
     return ret;
 }
 
-static CTransactionRef SendMoney(CWallet * const pwallet, const CTxDestination &address, CAmount nValue, bool fSubtractFeeFromAmount, const CCoinControl& coin_control, mapValue_t mapValue, std::string fromAccount)
+static CTransactionRef SendMoney(CWallet * const pwallet, const CTxDestination &address, CAmount nValue, bool fSubtractFeeFromAmount, const CCoinControl& coin_control, mapValue_t mapValue, std::string fromAccount, const CScript& announcement = {})
 {
     CAmount curBalance = pwallet->GetBalance();
 
@@ -551,21 +554,26 @@ static CTransactionRef SendMoney(CWallet * const pwallet, const CTxDestination &
     int nChangePosRet = -1;
     CRecipient recipient = {scriptPubKey, nValue, fSubtractFeeFromAmount};
     vecSend.push_back(recipient);
+    if (!announcement.empty()) vecSend.push_back({announcement, 0, false});
     CTransactionRef tx;
     if (!pwallet->CreateTransaction(vecSend, tx, reservekey, nFeeRequired, nChangePosRet, strError, coin_control)) {
         if (!fSubtractFeeFromAmount && nValue + nFeeRequired > curBalance)
             strError = strprintf("Error: This transaction requires a transaction fee of at least %s", FormatMoney(nFeeRequired));
         throw JSONRPCError(RPC_WALLET_ERROR, strError);
     }
+    if (!announcement.empty() && pwallet->GetBroadcastTransactions() && !stealthpq::CheckRelay(tx, strError)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, strError);
+    }
     CValidationState state;
-    if (!pwallet->CommitTransaction(tx, std::move(mapValue), {} /* orderForm */, std::move(fromAccount), reservekey, g_connman.get(), state)) {
+    if (!pwallet->CommitTransaction(tx, std::move(mapValue), {} /* orderForm */, std::move(fromAccount), reservekey, g_connman.get(), state) ||
+        (!announcement.empty() && !state.IsValid())) {
         strError = strprintf("Error: The transaction was rejected! Reason given: %s", FormatStateMessage(state));
         throw JSONRPCError(RPC_WALLET_ERROR, strError);
     }
     return tx;
 }
 
-static UniValue sendtoaddress(const JSONRPCRequest& request)
+static UniValue SendToAddress(const JSONRPCRequest& request, bool stealth_pq)
 {
     std::shared_ptr<CWallet> const wallet = GetWalletForJSONRPCRequest(request);
     CWallet* const pwallet = wallet.get();
@@ -574,7 +582,13 @@ static UniValue sendtoaddress(const JSONRPCRequest& request)
         return NullUniValue;
     }
 
-    if (request.fHelp || request.params.size() < 2 || request.params.size() > 8)
+    if (request.fHelp || request.params.size() < 2 || request.params.size() > 8) {
+        if (stealth_pq) throw std::runtime_error(
+            "sendtostealthpqaddress \"address\" amount ( \"comment\" \"comment_to\" subtractfeefromamount replaceable conf_target \"estimate_mode\" )\n"
+            "Pay a confirmed StealthPQ code to a fresh PQ destination. Returns the transaction ID.\n"
+            "The wallet includes an on-chain announcement for automatic discovery by the recipient.\n"
+            "Amounts, optional wallet comments and fee controls follow sendtoaddress.\n"
+            + HelpRequiringPassphrase(pwallet));
         throw std::runtime_error(
             "sendtoaddress \"address\" amount ( \"comment\" \"comment_to\" subtractfeefromamount replaceable conf_target \"estimate_mode\")\n"
             "\nSend an amount to a given address.\n"
@@ -603,6 +617,7 @@ static UniValue sendtoaddress(const JSONRPCRequest& request)
             + HelpExampleCli("sendtoaddress", "\"DHe3mTNQztY1wWokdtMprdeCKNoMxyThoV\" 0.1 \"\" \"\" true")
             + HelpExampleRpc("sendtoaddress", "\"DHe3mTNQztY1wWokdtMprdeCKNoMxyThoV\", 0.1, \"donation\", \"seans outpost\"")
         );
+    }
 
     // Make sure the results are valid at least up to the most recent block
     // the user could have gotten from another RPC command prior to now
@@ -610,8 +625,21 @@ static UniValue sendtoaddress(const JSONRPCRequest& request)
 
     LOCK2(cs_main, pwallet->cs_wallet);
 
-    CTxDestination dest = DecodeDestination(request.params[0].get_str());
-    if (!IsValidDestination(dest)) {
+    const std::string& address = request.params[0].get_str();
+    const bool receiving_code = stealth_pq && stealthpq::HasReceivingCodePrefix(address);
+    const auto& network = Params().NetworkIDString();
+    CTxDestination dest;
+    if (!receiving_code) dest = DecodeDestination(address);
+    if (stealth_pq) {
+        if (receiving_code && !stealthpq::SupportsReceivingCodes(network)) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "StealthPQ is unavailable on this network");
+        }
+        if (!receiving_code) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Expected a StealthPQ receiving code. Use sendtoaddress for ordinary PQ addresses.");
+        if (!Params().GetConsensus().ArePQRulesActive(chainActive.Height() + 1)) {
+            throw JSONRPCError(RPC_MISC_ERROR, "Post-quantum addresses are not active on this network");
+        }
+    }
+    if (!receiving_code && !IsValidDestination(dest)) {
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid address");
     }
 
@@ -654,8 +682,26 @@ static UniValue sendtoaddress(const JSONRPCRequest& request)
 
     EnsureWalletIsUnlocked(pwallet);
 
-    CTransactionRef tx = SendMoney(pwallet, dest, nAmount, fSubtractFeeFromAmount, coin_control, std::move(mapValue), {} /* fromAccount */);
+    stealthpq::Payment payment;
+    if (receiving_code) {
+        std::string error;
+        if (!stealthpq::PreparePayment(network, address, payment, error)) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, error);
+        }
+        dest = PQKeyHash(payment.key_id);
+    }
+    CTransactionRef tx = SendMoney(pwallet, dest, nAmount, fSubtractFeeFromAmount, coin_control, std::move(mapValue), {}, payment.announcement);
     return tx->GetHash().GetHex();
+}
+
+static UniValue sendtoaddress(const JSONRPCRequest& request)
+{
+    return SendToAddress(request, false);
+}
+
+static UniValue sendtostealthpqaddress(const JSONRPCRequest& request)
+{
+    return SendToAddress(request, true);
 }
 
 UniValue getnewstealthaddress(const JSONRPCRequest& request){
@@ -2518,7 +2564,7 @@ static UniValue gettransaction(const JSONRPCRequest& request)
             "    }\n"
             "    ,...\n"
             "  ],\n"
-            "  \"hex\" : \"data\"         (string) Raw data for transaction\n"
+            "  \"hex\" : \"data\",        (string) Raw data for transaction\n"
             "}\n"
 
             "\nExamples:\n"
@@ -2558,6 +2604,17 @@ static UniValue gettransaction(const JSONRPCRequest& request)
         entry.pushKV("fee", ValueFromAmount(nFee));
 
     WalletTxToJSON(wtx, entry);
+
+    // Preserve recovery of historical test payments whose announcement was stored
+    // only in the sending wallet. New payments carry it in the transaction.
+    const auto old_notice = wtx.mapValue.find("stealthpq_ciphertext");
+    if (old_notice != wtx.mapValue.end()) {
+        UniValue notice(UniValue::VOBJ);
+        notice.pushKV("txid", wtx.GetHash().GetHex());
+        notice.pushKV("network", Params().NetworkIDString());
+        notice.pushKV("ciphertext", old_notice->second);
+        entry.pushKV("stealthpq_notice", notice);
+    }
 
     UniValue details(UniValue::VARR);
     ListTransactions(pwallet, wtx, "*", 0, false, details, filter);
@@ -5164,6 +5221,116 @@ static UniValue getnewpqaddress(const JSONRPCRequest& request)
     return EncodeDestination(dest);
 }
 
+static uint256 PQRequestId(const UniValue& value)
+{
+    const std::string id = value.get_str();
+    if (id.empty() || id.size() > 128 ||
+        id.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.:-") != std::string::npos) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Use an opaque request ID of 1-128 ASCII letters, digits or _.:-");
+    }
+    return Hash(id.begin(), id.end());
+}
+
+static UniValue getnewstealthpqcode(const JSONRPCRequest& request)
+{
+    const auto wallet = GetWalletForJSONRPCRequest(request);
+    if (!EnsureWalletIsAvailable(wallet.get(), request.fHelp)) return NullUniValue;
+    if (request.fHelp || !request.params.empty()) throw std::runtime_error(
+        "getnewstealthpqcode\n"
+        "Register an encrypted StealthPQ profile for a one-time network fee once PQ payments are active.\n"
+        "Returns txid and fee. Make a full wallet backup after registration. A seed phrase alone cannot restore the profile.\n"
+        "Call getstealthpqcode with the txid after confirmation.\n"
+        + HelpRequiringPassphrase(wallet.get()));
+    wallet->BlockUntilSyncedToCurrentChain();
+    LOCK2(cs_main, wallet->cs_wallet);
+    EnsureWalletIsUnlocked(wallet.get());
+    if (!wallet->GetBroadcastTransactions() || !g_connman) {
+        throw JSONRPCError(RPC_CLIENT_P2P_DISABLED, "StealthPQ registration requires transaction broadcasting");
+    }
+    CReserveKey reserve(wallet.get());
+    stealthpq::Profile profile;
+    CTransactionRef tx;
+    CAmount fee = 0;
+    std::string error;
+    if (!wallet->PrepareStealthPQProfile(profile, tx, reserve, fee, error) ||
+        !stealthpq::CheckRelay(tx, error) ||
+        !wallet->SaveStealthPQProfile(tx->GetHash(), profile, error)) throw JSONRPCError(RPC_WALLET_ERROR, error);
+    CValidationState state;
+    if (!wallet->CommitTransaction(tx, {}, {}, {}, reserve, g_connman.get(), state) || !state.IsValid()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "StealthPQ registration rejected: " + FormatStateMessage(state));
+    }
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("txid", tx->GetHash().GetHex());
+    result.pushKV("fee", ValueFromAmount(fee));
+    result.pushKV("status", "pending");
+    return result;
+}
+
+static UniValue liststealthpqcodes(const JSONRPCRequest& request)
+{
+    const auto wallet = GetWalletForJSONRPCRequest(request);
+    if (!EnsureWalletIsAvailable(wallet.get(), request.fHelp)) return NullUniValue;
+    const bool single = request.strMethod == "getstealthpqcode";
+    if (request.fHelp || request.params.size() != (single ? 1U : 0U)) throw std::runtime_error(single ?
+        "getstealthpqcode \"txid\"\nReturn the registration status and, after confirmation, its reusable code.\n" :
+        "liststealthpqcodes\nReturn this wallet's registrations and confirmed receiving codes.\n");
+    wallet->BlockUntilSyncedToCurrentChain();
+    const uint256 txid = single ? ParseHashV(request.params[0], "txid") : uint256{};
+    UniValue result(UniValue::VARR);
+    for (const auto& registration : wallet->ListStealthPQCodes()) {
+        if (single && registration.txid != txid) continue;
+        UniValue item(UniValue::VOBJ);
+        item.pushKV("txid", registration.txid.GetHex());
+        item.pushKV("confirmations", registration.confirmations);
+        item.pushKV("status", registration.confirmations < 0 ? "conflicted" : registration.code.empty() ? "pending" : "ready");
+        if (!registration.code.empty()) item.pushKV("code", registration.code);
+        if (single) return item;
+        result.push_back(item);
+    }
+    if (single) throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown StealthPQ registration transaction");
+    return result;
+}
+
+static UniValue getnewpqrequestaddress(const JSONRPCRequest& request)
+{
+    const auto wallet = GetWalletForJSONRPCRequest(request);
+    if (!EnsureWalletIsAvailable(wallet.get(), request.fHelp)) return NullUniValue;
+    if (request.fHelp || request.params.size() > 2) throw std::runtime_error(
+        "getnewpqrequestaddress ( \"label\" \"request_id\" )\n"
+        "Issue a single-key PQ receiving address to share privately for one payment request.\n"
+        "Retry with the same optional opaque request ID to get the existing address. Omitting it issues a new address.\n"
+        "Back up the complete wallet to preserve the receiving keys and request assignments.\n");
+
+    const std::string label = request.params[0].isNull() ? "" : LabelFromValue(request.params[0]);
+    const uint256 request_id = request.params[1].isNull() ? uint256() : PQRequestId(request.params[1]);
+    uint256 id;
+    switch (wallet->CreateStealthPQAddress(label, request_id, id)) {
+    case StealthPQReceiveStatus::OK:
+        return EncodeDestination(PQKeyHash(id));
+    case StealthPQReceiveStatus::INACTIVE:
+        throw JSONRPCError(RPC_MISC_ERROR, "Post-quantum addresses are not active on this network");
+    case StealthPQReceiveStatus::LOCKED:
+        throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Unlock the wallet before creating a PQ request address");
+    case StealthPQReceiveStatus::SAVE_FAILED:
+        break;
+    }
+    throw JSONRPCError(RPC_WALLET_ERROR, "Unable to save the PQ payment request");
+}
+
+static UniValue getpqrequestaddress(const JSONRPCRequest& request)
+{
+    const auto wallet = GetWalletForJSONRPCRequest(request);
+    if (!EnsureWalletIsAvailable(wallet.get(), request.fHelp)) return NullUniValue;
+    if (request.fHelp || request.params.size() != 1) throw std::runtime_error(
+        "getpqrequestaddress \"request_id\"\n"
+        "Return the one-time PQ address previously issued by this wallet for the given request ID.\n");
+    uint256 id;
+    if (!wallet->GetStealthPQAddress(PQRequestId(request.params[0]), id)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "No PQ address is assigned to that request ID");
+    }
+    return EncodeDestination(PQKeyHash(id));
+}
+
 static UniValue addpqmultisigaddress(const JSONRPCRequest& request)
 {
     const auto wallet = GetWalletForJSONRPCRequest(request);
@@ -5699,6 +5866,11 @@ static const CRPCCommand commands[] =
     { "wallet",             "getbalance",                       &getbalance,                    {"account|dummy","minconf","include_watchonly"} },
     { "wallet",             "getnewaddress",                    &getnewaddress,                 {"label|account","address_type"} },
     { "wallet",             "getnewpqaddress",                  &getnewpqaddress,               {"label"} },
+    { "wallet",             "getnewstealthpqcode",              &getnewstealthpqcode,           {} },
+    { "wallet",             "getstealthpqcode",                 &liststealthpqcodes,            {"txid"} },
+    { "wallet",             "liststealthpqcodes",               &liststealthpqcodes,            {} },
+    { "wallet",             "getnewpqrequestaddress",           &getnewpqrequestaddress,        {"label","request_id"} },
+    { "wallet",             "getpqrequestaddress",              &getpqrequestaddress,           {"request_id"} },
     { "wallet",             "createmnemonic",                   &createmnemonic,                {} },
     { "wallet",             "getpqhdseed",                      &getpqhdseed,                   {"seed_id"} },
     { "wallet",             "setpqhdseed",                      &setpqhdseed,                   {"mnemonic","options"} },
@@ -5735,6 +5907,7 @@ static const CRPCCommand commands[] =
     { "wallet",             "sendfrom",                         &sendfrom,                      {"fromaccount","toaddress","amount","minconf","comment","comment_to"} },
     { "wallet",             "sendmany",                         &sendmany,                      {"fromaccount|dummy","amounts","minconf","comment","subtractfeefrom","replaceable","conf_target","estimate_mode"} },
     { "wallet",             "sendtoaddress",                    &sendtoaddress,                 {"address","amount","comment","comment_to","subtractfeefromamount","replaceable","conf_target","estimate_mode"} },
+    { "wallet",             "sendtostealthpqaddress",            &sendtostealthpqaddress,        {"address","amount","comment","comment_to","subtractfeefromamount","replaceable","conf_target","estimate_mode"} },
     { "wallet",             "sendtostealthaddress",             &sendtostealthaddress,          {"address","amount","narration","comment","comment_to"} },
     { "wallet",             "settxfee",                         &settxfee,                      {"amount"} },
     { "staking",            "setstaking",                       &setstaking,                    {"enabled","reserve"} },

@@ -234,6 +234,7 @@ VERGE_QT_H = \
   qt/qvalidatedtextedit.h \
   qt/qvaluecombobox.h \
   qt/receivecoinsdialog.h \
+  qt/stealthpqreceiver.h \
   qt/receiverequestdialog.h \
   qt/recentrequeststablemodel.h \
   qt/rpcconsole.h \
@@ -452,6 +453,7 @@ VERGE_QT_WALLET_CPP = \
   qt/sendmessagesdialog.cpp \
   qt/sendmessagesentry.cpp \
   qt/signverifymessagedialog.cpp \
+  qt/stealthpqreceiver.cpp \
   qt/tradepage.cpp \
   qt/transactiondesc.cpp \
   qt/transactiondescdialog.cpp \

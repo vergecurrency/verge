@@ -238,6 +238,7 @@ VERGE_CORE_H = \
   script/sigcache.h \
   script/sign.h \
   script/pq.h \
+  script/stealthpq.h \
   script/standard.h \
   shutdown.h \
   streams.h \
@@ -375,6 +376,8 @@ libverge_wallet_a_SOURCES = \
   wallet/rpcdump.cpp \
   wallet/rpcwallet.cpp \
   wallet/staker.cpp \
+  wallet/stealthpq.cpp \
+  wallet/stealthpq.h \
   wallet/wallet.cpp \
   wallet/walletdb.cpp \
   wallet/walletutil.cpp \
