@@ -1,6 +1,6 @@
 # StealthPQ
 
-Give a payer one reusable receiving code. They paste it into **Pay To** and send XVG. Each send creates a fresh native PQ destination. Your wallet recognizes incoming payments as it syncs, even if it was offline when the sender paid. You never need to exchange a payment file.
+Give a payer one reusable receiving code. They paste it into **Pay To** and send XVG. Each send creates a fresh native PQ destination. Your wallet recognizes incoming payments as it syncs, even if it was offline when the sender paid.
 
 ```mermaid
 flowchart LR
@@ -127,8 +127,6 @@ The existing block and script rules handle both transactions. No new opcode, con
 | Profile missing or invalid | Check the network and exact code. Ask the receiver for the current confirmed code. |
 | A receipt is missing after restore | Load a full backup made after registration, sync and run `rescanblockchain` from the registration height or earlier. The required blocks must be available. |
 
-For receipts from the earlier 5,527-character testnet format, retain the original backup and separate notice. The sender may still find a saved `stealthpq_notice` in `gettransaction`. Use the [historical recovery helper](../contrib/devtools/testnet_stealthpq.py) for those receipts. New payments carry their announcement on chain.
-
 ## Privacy and key security
 
 - Anyone with the code can locate and read its registration. The registration transaction, funding inputs, announcement, payment amounts, destinations and later spends are public. A sender can link their own payment to the code. Timing, coin selection and spending several outputs together can reveal additional links.
@@ -143,5 +141,3 @@ The wallet suite checks the mainnet activation boundary, network-specific codes,
 ```sh
 python test/functional/wallet_stealthpq.py --mode=native
 ```
-
-The [independent PQ address pool](../contrib/pq-address-pool/README.md) issues ordinary PQ invoice addresses. Its `--mode=pool` and `--mode=child-key` checks exercise a separate key model.

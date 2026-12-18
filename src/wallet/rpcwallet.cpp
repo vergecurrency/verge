@@ -2605,8 +2605,7 @@ static UniValue gettransaction(const JSONRPCRequest& request)
 
     WalletTxToJSON(wtx, entry);
 
-    // Preserve recovery of historical test payments whose announcement was stored
-    // only in the sending wallet. New payments carry it in the transaction.
+    // Include the transaction ID and network with any wallet-stored ciphertext.
     const auto old_notice = wtx.mapValue.find("stealthpq_ciphertext");
     if (old_notice != wtx.mapValue.end()) {
         UniValue notice(UniValue::VOBJ);

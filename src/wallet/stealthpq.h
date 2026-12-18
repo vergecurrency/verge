@@ -19,7 +19,7 @@ namespace stealthpq {
 constexpr size_t MAX_CODE_LENGTH = 108;
 using Bytes = std::vector<unsigned char>;
 
-// Like a legacy stealth scan secret, this permits recognition while locked.
+// The scan seed lets a locked wallet recognize incoming payments.
 // Only the encrypted wallet keystore can supply the separate spending root.
 struct Profile {
     uint256 root;

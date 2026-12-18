@@ -15,7 +15,8 @@ transaction history remain public. Give each payer only their assigned address.
 
 To issue a request from the spending wallet directly, use the
 [one-time PQ payment RPCs](../../RPC.md#one-time-pq-payment-requests).
-The [reusable StealthPQ code](../../doc/pq-stealth-addresses.md) is a separate testnet experiment.
+To share one code that gives each payment a fresh PQ destination, see
+[StealthPQ receiving codes](../../doc/pq-stealth-addresses.md).
 
 ## Set up and provision
 

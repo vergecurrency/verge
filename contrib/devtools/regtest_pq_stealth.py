@@ -3,10 +3,9 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or https://www.opensource.org/licenses/mit-license.php.
 
-"""Run the experimental StealthPQ notice scheme against two stock Verge daemons.
+"""Check PQ payment detection, recovery and spending on two regtest nodes.
 
-The experimental key distribution and plaintext backups are for disposable
-test keys only.
+Use disposable test keys only. This tool writes plaintext backups.
 """
 
 import argparse

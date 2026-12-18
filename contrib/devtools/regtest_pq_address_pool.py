@@ -87,7 +87,7 @@ def exercise(executable, folder, producer, observer):
     issuer_file.write_text(json.dumps(pool_addresses(executable, backup_file, genesis_hash)), encoding="ascii")
     timestamp, destination = activate_pos(folder, producer, observer)
 
-    # The issuer and payer use public addresses. No payment notice is produced.
+    # The issuer and payer use only public addresses.
     inventory = json.loads(issuer_file.read_text(encoding="ascii"))
     assert len(set(inventory)) == POOL_SIZE
     for address, amount in zip(inventory, (100, 200), strict=True):

@@ -2,7 +2,7 @@
 # Copyright (c) 2026 The Verge Core developers
 # Distributed under the MIT software license, see the accompanying file COPYING.
 
-"""Recover historical file-based StealthPQ test payments. New payments use wallet RPCs."""
+"""Inspect or spend PQ test outputs on testnet or regtest."""
 
 import argparse
 import json
@@ -106,10 +106,10 @@ def main():
         result = lookup(args, executable, network, matrix)
         print(json.dumps(result))
     except subprocess.CalledProcessError as error:
-        print(f"StealthPQ experiment: {error.output.strip()}", file=sys.stderr)
+        print(f"PQ test utility: {error.output.strip()}", file=sys.stderr)
         return 1
     except (ValueError, OSError, KeyError, RuntimeError, JSONRPCException) as error:
-        print(f"StealthPQ experiment: {error}", file=sys.stderr)
+        print(f"PQ test utility: {error}", file=sys.stderr)
         return 1
     return 0
 
