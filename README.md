@@ -123,7 +123,7 @@ On a trusted local console, `getwalletinfo` shows nonsecret PQ seed status. `get
 
 [StealthPQ](doc/pq-stealth-addresses.md) lets you share one reusable code and receive each payment at a fresh PQ address. Mainnet codes begin with **`vergespqmain`**. The wallet enables StealthPQ alongside regular PQ addresses when bonding opens at block **9,759,120**.
 
-In Verge-Qt, open **Receive → StealthPQ → Manage StealthPQ codes**. Register once for a network fee, **make a full wallet backup**, then share the code after confirmation. The sender pastes it into **Pay To** or uses [`sendtostealthpqaddress`](RPC.md#stealthpq-receiving-codes). Your wallet finds payments automatically, including when catching up after time offline.
+In Verge-Qt, open **Receive → StealthPQ → Manage StealthPQ codes**. Register once for a network fee, **make a full wallet backup**, then share the code after confirmation. The sender pastes it into **Pay To** or uses [`sendtostealthpqaddress`](RPC.md#stealthpq-receiving-codes). Your wallet finds payments automatically. If your wallet is encrypted, unlock it once after startup to catch up on StealthPQ payments.
 
 The reusable code stays off chain. Amounts and individual destinations remain public. Read the [privacy and key security guidance](doc/pq-stealth-addresses.md#privacy-and-key-security) before use. The wallet, Qt and multi-node test suites cover activation, payment discovery, recovery and spending.
 

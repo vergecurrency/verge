@@ -7,10 +7,12 @@
 #include <chainparamsbase.h>
 #include <consensus/validation.h>
 #include <crypto/common.h>
+#include <crypto/hmac_sha256.h>
 #include <crypto/sha256.h>
 #include <pos/pqcrypto.h>
 #include <random.h>
 #include <script/stealthpq.h>
+#include <streams.h>
 #include <support/cleanse.h>
 #include <util/strencodings.h>
 #include <validation.h>
@@ -132,10 +134,10 @@ void InverseNTT(Polynomial& values)
     for (int& value : values) value = Reduce(int64_t{value} * INVERSE_N);
 }
 
-bool ExpandPrivate(const Seed& seed, const char* domain, PrivateMaterial& material)
+bool ExpandPrivate(const Seed& seed, const std::string& domain, PrivateMaterial& material)
 {
     auto& expansion = material.expansion;
-    if (!Shake(EVP_shake256(), domain, std::strlen(domain), expansion.data(), 64,
+    if (!Shake(EVP_shake256(), domain.data(), domain.size(), expansion.data(), 64,
                seed.data(), seed.size())) return false;
     for (size_t i = 0; i < material.polynomials.size(); ++i) {
         expansion[64] = i; // The polynomial number is a two-byte little-endian suffix.
@@ -165,23 +167,74 @@ bool MatrixPolynomial(const std::array<unsigned char, 34>& seed, Polynomial& pol
     return coefficient == N;
 }
 
-bool DerivePublicVector(const Seed& seed, const char* domain, PublicVector& result, std::array<unsigned char, 34>& matrix_seed)
+struct SharedMatrix {
+    std::array<unsigned char, 34> seed{};
+    std::array<PublicVector, 4> rows{};
+    bool valid{false};
+
+    explicit SharedMatrix(const std::string& domain)
+    {
+        if (!Shake(EVP_shake256(), domain.data(), domain.size(), seed.data(), 32)) return;
+        for (size_t row = 0; row < rows.size(); ++row) {
+            seed[33] = row;
+            for (size_t col = 0; col < rows[row].size(); ++col) {
+                seed[32] = col;
+                if (!MatrixPolynomial(seed, rows[row][col])) return;
+            }
+        }
+        valid = true;
+    }
+};
+
+struct Derivation {
+    SharedMatrix matrix;
+    std::string master;
+    std::string tweak;
+    std::string nonce;
+
+    explicit Derivation(const std::string& prefix)
+        : Derivation(prefix + " shared matrix", prefix + " master", prefix + " payment tweak", prefix + " child nonce") {}
+
+    Derivation(const std::string& matrix_domain, const std::string& master_domain,
+               const std::string& tweak_domain, const std::string& nonce_domain)
+        : matrix(matrix_domain), master(master_domain), tweak(tweak_domain), nonce(nonce_domain) {}
+};
+
+const Derivation* GetDerivation(const std::string& network, DerivationFormat format)
 {
-    static const char matrix_domain[] = "Verge experimental regtest shared matrix";
+    // These labels are frozen inputs. Preserve the original bytes for existing payments.
+    if (format == DerivationFormat::PRERELEASE && CodePrefix(network)) {
+        static const Derivation domains("Verge experimental regtest shared matrix", "Verge regtest master",
+                                        "Verge regtest payment tweak", "Verge regtest child nonce");
+        return &domains;
+    }
+    if (format != DerivationFormat::NETWORK_SCOPED) return nullptr;
+    if (network == CBaseChainParams::MAIN) {
+        static const Derivation domains("Verge StealthPQ mainnet");
+        return &domains;
+    }
+    if (network == CBaseChainParams::TESTNET) {
+        static const Derivation domains("Verge StealthPQ testnet");
+        return &domains;
+    }
+    if (network == CBaseChainParams::REGTEST) {
+        static const Derivation domains("Verge StealthPQ regtest");
+        return &domains;
+    }
+    return nullptr;
+}
+
+bool DerivePublicVector(const Seed& seed, const SharedMatrix& matrix, const std::string& domain, PublicVector& result)
+{
     PrivateMaterial material;
-    if (!ExpandPrivate(seed, domain, material) ||
-        !Shake(EVP_shake256(), matrix_domain, sizeof(matrix_domain) - 1, matrix_seed.data(), 32)) return false;
+    if (!matrix.valid || !ExpandPrivate(seed, domain, material)) return false;
 
     for (size_t col = 0; col < result.size(); ++col) ForwardNTT(material.polynomials[col]);
     for (size_t row = 0; row < result.size(); ++row) {
         auto& product = result[row];
-        matrix_seed[33] = row;
         for (size_t col = 0; col < result.size(); ++col) {
-            matrix_seed[32] = col;
-            Polynomial matrix{};
-            if (!MatrixPolynomial(matrix_seed, matrix)) return false;
             for (int i = 0; i < N; ++i) {
-                product[i] = Reduce(product[i] + int64_t{matrix[i]} * material.polynomials[col][i]);
+                product[i] = Reduce(product[i] + int64_t{matrix.rows[row][col][i]} * material.polynomials[col][i]);
             }
         }
         InverseNTT(product);
@@ -231,9 +284,10 @@ KeyPtr ScanKey(const Bytes& seed)
 bool Decapsulate(const Profile& profile, const Bytes& ciphertext, Secret& shared)
 {
     if (ciphertext.size() != CIPHERTEXT_SIZE) return false;
-    auto key = ScanKey(profile.scan_seed);
+    const auto temporary_key = profile.scan_key ? KeyPtr(nullptr, EVP_PKEY_free) : ScanKey(profile.scan_seed);
+    auto* key = profile.scan_key ? profile.scan_key.get() : temporary_key.get();
     if (!key) return false;
-    KeyContext ctx(EVP_PKEY_CTX_new_from_pkey(nullptr, key.get(), nullptr), EVP_PKEY_CTX_free);
+    KeyContext ctx(EVP_PKEY_CTX_new_from_pkey(nullptr, key, nullptr), EVP_PKEY_CTX_free);
     size_t size = shared.value.size();
     return ctx && EVP_PKEY_decapsulate_init(ctx.get(), nullptr) == 1 &&
         EVP_PKEY_decapsulate(ctx.get(), shared.value.data(), &size, ciphertext.data(), ciphertext.size()) == 1 &&
@@ -255,30 +309,36 @@ uint256 Commitment(const CScript& script)
     return hash;
 }
 
-// The record only encrypts public receiving material. Its key is part of the code.
-bool CryptRecord(const std::string& network, const uint256& key, bool encrypt, Bytes& record, Bytes& plain)
+bool CryptEnvelope(const std::string& aad, const unsigned char* key, bool encrypt,
+                   Bytes& record, unsigned char* plain, int plain_size)
 {
     if (encrypt) {
-        if (plain.size() != PROFILE_SIZE) return false;
-        record.resize(NONCE_SIZE + PROFILE_SIZE + TAG_SIZE);
+        record.resize(NONCE_SIZE + plain_size + TAG_SIZE);
         GetStrongRandBytes(record.data(), NONCE_SIZE);
-    } else {
-        if (record.size() != NONCE_SIZE + PROFILE_SIZE + TAG_SIZE) return false;
-        plain.resize(PROFILE_SIZE);
     }
-    const std::string aad = "Verge " + network + " SPQ record v1";
     std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
     auto* cipher = record.data() + NONCE_SIZE;
-    auto* tag = cipher + PROFILE_SIZE;
+    auto* tag = cipher + plain_size;
     int size = 0;
     unsigned char tail[EVP_MAX_BLOCK_LENGTH];
-    if (!ctx || EVP_CipherInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, key.begin(), record.data(), encrypt) != 1 ||
+    if (!ctx || EVP_CipherInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, key, record.data(), encrypt) != 1 ||
         EVP_CipherUpdate(ctx.get(), nullptr, &size, reinterpret_cast<const unsigned char*>(aad.data()), aad.size()) != 1 ||
-        EVP_CipherUpdate(ctx.get(), encrypt ? cipher : plain.data(), &size,
-                         encrypt ? plain.data() : cipher, PROFILE_SIZE) != 1 || size != PROFILE_SIZE ||
+        EVP_CipherUpdate(ctx.get(), encrypt ? cipher : plain, &size,
+                         encrypt ? plain : cipher, plain_size) != 1 || size != plain_size ||
         (!encrypt && EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, TAG_SIZE, tag) != 1) ||
         EVP_CipherFinal_ex(ctx.get(), tail, &size) != 1 || size != 0) return false;
     return !encrypt || EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_GET_TAG, TAG_SIZE, tag) == 1;
+}
+
+// The registration encrypts public receiving material. Its key is part of the code.
+bool CryptRecord(const std::string& network, DerivationFormat format, const uint256& key,
+                 bool encrypt, Bytes& record, Bytes& plain)
+{
+    if (encrypt ? plain.size() != PROFILE_SIZE : record.size() != NONCE_SIZE + PROFILE_SIZE + TAG_SIZE) return false;
+    if (!encrypt) plain.resize(PROFILE_SIZE);
+    const auto aad = format == DerivationFormat::PRERELEASE ? "Verge " + network + " SPQ record v1" :
+                                                             "Verge StealthPQ " + network + " registration";
+    return CryptEnvelope(aad, key.begin(), encrypt, record, plain.data(), PROFILE_SIZE);
 }
 
 template<typename Buffer, typename Vector>
@@ -378,11 +438,10 @@ bool Encapsulate(ScanPublicKey& public_key, Bytes& ciphertext, Seed& shared)
         ciphertext_size == ciphertext.size() && shared_size == shared.size();
 }
 
-bool ChildPublic(const Bytes& packed, const Secret& shared, Bytes& pub, PublicVector* low = nullptr)
+bool ChildPublic(const Derivation& domains, const Bytes& packed, const Secret& shared, Bytes& pub, PublicVector* low = nullptr)
 {
     PublicVector master{}, tweak{};
-    std::array<unsigned char, 34> matrix{};
-    if (!Unpack(packed, master) || !DerivePublicVector(shared.value, "Verge regtest payment tweak", tweak, matrix)) return false;
+    if (!Unpack(packed, master) || !DerivePublicVector(shared.value, domains.matrix, domains.tweak, tweak)) return false;
     for (size_t row = 0; row < master.size(); ++row) {
         for (int i = 0; i < N; ++i) {
             const int t = Reduce(master[row][i] + tweak[row][i]);
@@ -392,7 +451,11 @@ bool ChildPublic(const Bytes& packed, const Secret& shared, Bytes& pub, PublicVe
         }
     }
     memory_cleanse(tweak.data(), sizeof(tweak));
-    pub.assign(matrix.begin(), matrix.begin() + 32);
+    // ML-DSA public keys encode the matrix seed first. All StealthPQ children
+    // derived with the same matrix share this public prefix. The packed vector
+    // distinguishes their keys.
+    const auto& matrix_seed = domains.matrix.seed;
+    pub.assign(matrix_seed.begin(), matrix_seed.begin() + 32);
     AppendPacked(pub, master, 10);
     return true;
 }
@@ -414,17 +477,55 @@ bool ValidProfile(const Profile& profile)
 {
     PublicVector master{};
     return !profile.root.IsNull() && !profile.read_key.IsNull() && !profile.commitment.IsNull() &&
+        (profile.derivation == DerivationFormat::PRERELEASE || profile.derivation == DerivationFormat::NETWORK_SCOPED) &&
         profile.scan_seed.size() == 64 && Unpack(profile.master, master);
 }
 
-bool CreateProfile(const std::string& network, const pos::experimental::MLDSA44Key& root, Profile& profile, CScript& script)
+bool CacheScanKey(Profile& profile)
+{
+    if (!profile.scan_key) profile.scan_key = ScanKey(profile.scan_seed);
+    return bool(profile.scan_key);
+}
+
+bool ValidChild(const uint256& id, const Child& child)
+{
+    return !child.profile.IsNull() && child.ciphertext.size() == CIPHERTEXT_SIZE &&
+        child.public_key.size() == pos::experimental::MLDSA44_PUBLIC_KEY_SIZE &&
+        pos::experimental::GetMLDSA44KeyId(child.public_key) == id;
+}
+
+std::vector<unsigned char, secure_allocator<unsigned char>> WalletViewKey(
+    const std::vector<unsigned char, secure_allocator<unsigned char>>& master)
+{
+    constexpr char domain[] = "Verge StealthPQ wallet view key v1";
+    std::vector<unsigned char, secure_allocator<unsigned char>> key(CHMAC_SHA256::OUTPUT_SIZE);
+    CHMAC_SHA256(master.data(), master.size()).Write(
+        reinterpret_cast<const unsigned char*>(domain), sizeof(domain) - 1).Finalize(key.data());
+    return key;
+}
+
+bool CryptWalletRecord(const unsigned char* key, const uint256& id, bool profile, bool encrypt,
+                       Bytes& record, CDataStream& plain)
+{
+    constexpr size_t overhead = NONCE_SIZE + TAG_SIZE;
+    if (!encrypt) {
+        if (record.size() <= overhead || record.size() > 4096) return false;
+        plain.resize(record.size() - overhead);
+    }
+    const auto aad = std::string(profile ? "Verge StealthPQ wallet profile v1 " : "Verge StealthPQ wallet child v1 ") + id.GetHex();
+    return CryptEnvelope(aad, key, encrypt, record, reinterpret_cast<unsigned char*>(plain.data()), plain.size());
+}
+
+bool CreateProfile(const std::string& network, const pos::experimental::MLDSA44Key& root, Profile& profile, CScript& script,
+                   DerivationFormat format)
 {
     Secret master;
     PublicVector vector{};
-    std::array<unsigned char, 34> matrix{};
     Bytes root_pub;
-    if (!CodePrefix(network) || !root.GetPublicKey(root_pub) || !MasterSeed(root, master) ||
-        !DerivePublicVector(master.value, "Verge regtest master", vector, matrix)) return false;
+    const auto* domains = GetDerivation(network, format);
+    if (!domains || !root.GetPublicKey(root_pub) || !MasterSeed(root, master) ||
+        !DerivePublicVector(master.value, domains->matrix, domains->master, vector)) return false;
+    profile.derivation = format;
     profile.root = pos::experimental::GetMLDSA44KeyId(root_pub);
     profile.master.clear();
     AppendPacked(profile.master, vector, 23);
@@ -432,15 +533,16 @@ bool CreateProfile(const std::string& network, const pos::experimental::MLDSA44K
     // ML-KEM uses two independent 32-byte seeds. GetStrongRandBytes has a 32-byte limit.
     GetStrongRandBytes(profile.scan_seed.data(), 32);
     GetStrongRandBytes(profile.scan_seed.data() + 32, 32);
-    auto scan = ScanKey(profile.scan_seed);
+    profile.scan_key.reset();
+    if (!CacheScanKey(profile)) return false;
     ScanPublicKey pub{};
     size_t size = pub.size();
-    if (!scan || EVP_PKEY_get_octet_string_param(scan.get(), OSSL_PKEY_PARAM_PUB_KEY, pub.data(), pub.size(), &size) != 1 ||
+    if (EVP_PKEY_get_octet_string_param(profile.scan_key.get(), OSSL_PKEY_PARAM_PUB_KEY, pub.data(), pub.size(), &size) != 1 ||
         size != pub.size()) return false;
     Bytes plain(profile.master), record;
     plain.insert(plain.end(), pub.begin(), pub.end());
     GetStrongRandBytes(profile.read_key.begin(), 32);
-    if (!CryptRecord(network, profile.read_key, true, record, plain)) return false;
+    if (!CryptRecord(network, format, profile.read_key, true, record, plain)) return false;
     script = Frame(FrameType::RECORD, record);
     profile.commitment = Commitment(script);
 
@@ -454,9 +556,9 @@ bool CreateProfile(const std::string& network, const pos::experimental::MLDSA44K
     Bytes signature;
     return CreatePayment(network, {0, profile.read_key, profile.commitment}, script, payment) &&
         ReadAnnouncement(payment.announcement, child.ciphertext) &&
-        Recognize(profile, child.ciphertext, child.public_key) &&
+        Recognize(network, profile, child.ciphertext, child.public_key) &&
         pos::experimental::GetMLDSA44KeyId(child.public_key) == payment.key_id &&
-        SpendingKey(profile, child, root, key) && key.Sign(message, context, signature) &&
+        SpendingKey(network, profile, child, root, key) && key.Sign(message, context, signature) &&
         pos::experimental::VerifyMLDSA44(child.public_key, message, context, signature);
 }
 
@@ -489,14 +591,21 @@ bool DecodeRecipient(const CChainParams& params, const std::string& code, Recipi
 bool CreatePayment(const std::string& network, const Recipient& recipient, const CScript& script, Payment& payment)
 {
     Bytes record, plain;
-    if (!ReadFrame(script, FrameType::RECORD, &record) || Commitment(script) != recipient.commitment ||
-        !CryptRecord(network, recipient.read_key, false, record, plain) || plain.size() != PROFILE_SIZE) return false;
+    if (!CodePrefix(network) || !ReadFrame(script, FrameType::RECORD, &record) || Commitment(script) != recipient.commitment) return false;
+    // The authentication tag selects the derivation without changing the record size.
+    auto format = DerivationFormat::NETWORK_SCOPED;
+    if (!CryptRecord(network, format, recipient.read_key, false, record, plain)) {
+        format = DerivationFormat::PRERELEASE;
+        if (!CryptRecord(network, format, recipient.read_key, false, record, plain)) return false;
+    }
+    const auto* domains = GetDerivation(network, format);
+    if (!domains) return false;
     ScanPublicKey scan{};
     std::copy(plain.begin() + PACKED_VECTOR_SIZE, plain.end(), scan.begin());
     plain.resize(PACKED_VECTOR_SIZE);
     Bytes ciphertext(CIPHERTEXT_SIZE), pub;
     Secret shared;
-    if (!Encapsulate(scan, ciphertext, shared.value) || !ChildPublic(plain, shared, pub)) return false;
+    if (!Encapsulate(scan, ciphertext, shared.value) || !ChildPublic(*domains, plain, shared, pub)) return false;
     payment = {pos::experimental::GetMLDSA44KeyId(pub), Frame(FrameType::NOTICE, ciphertext)};
     return true;
 }
@@ -547,13 +656,14 @@ bool ReadAnnouncement(const CScript& script, Bytes& ciphertext)
     return ReadFrame(script, FrameType::NOTICE, &ciphertext);
 }
 
-bool Recognize(const Profile& profile, const Bytes& ciphertext, Bytes& public_key)
+bool Recognize(const std::string& network, const Profile& profile, const Bytes& ciphertext, Bytes& public_key)
 {
+    const auto* domains = GetDerivation(network, profile.derivation);
     Secret shared;
-    return Decapsulate(profile, ciphertext, shared) && ChildPublic(profile.master, shared, public_key);
+    return domains && Decapsulate(profile, ciphertext, shared) && ChildPublic(*domains, profile.master, shared, public_key);
 }
 
-bool SpendingKey(const Profile& profile, const Child& child, const pos::experimental::MLDSA44Key& root,
+bool SpendingKey(const std::string& network, const Profile& profile, const Child& child, const pos::experimental::MLDSA44Key& root,
                  pos::experimental::MLDSA44Key& key)
 {
     key.Reset();
@@ -561,11 +671,12 @@ bool SpendingKey(const Profile& profile, const Child& child, const pos::experime
     PrivateMaterial base, tweak;
     PublicVector low{};
     Bytes pub;
-    if (!root.GetPublicKey(pub) || pos::experimental::GetMLDSA44KeyId(pub) != profile.root ||
+    const auto* domains = GetDerivation(network, profile.derivation);
+    if (!domains || !root.GetPublicKey(pub) || pos::experimental::GetMLDSA44KeyId(pub) != profile.root ||
         !MasterSeed(root, master) || !Decapsulate(profile, child.ciphertext, shared) ||
-        !ChildPublic(profile.master, shared, pub, &low) || pub != child.public_key ||
-        !ExpandPrivate(master.value, "Verge regtest master", base) ||
-        !ExpandPrivate(shared.value, "Verge regtest payment tweak", tweak)) return false;
+        !ChildPublic(*domains, profile.master, shared, pub, &low) || pub != child.public_key ||
+        !ExpandPrivate(master.value, domains->master, base) ||
+        !ExpandPrivate(shared.value, domains->tweak, tweak)) return false;
 
     // Two ternary vectors sum to coefficients in [-2, 2]. Pack the expanded
     // ML-DSA-44 key in memory only, never as a wallet seed.
@@ -573,8 +684,7 @@ bool SpendingKey(const Profile& profile, const Child& child, const pos::experime
         for (int i = 0; i < N; ++i) base.polynomials[row][i] = 2 - base.polynomials[row][i] - tweak.polynomials[row][i];
     }
     using SecureBytes = std::vector<unsigned char, secure_allocator<unsigned char>>;
-    constexpr char domain[] = "Verge regtest child nonce";
-    SecureBytes nonce(domain, domain + sizeof(domain) - 1);
+    SecureBytes nonce(domains->nonce.begin(), domains->nonce.end());
     nonce.insert(nonce.end(), master.value.begin(), master.value.end());
     nonce.insert(nonce.end(), shared.value.begin(), shared.value.end());
     SecureBytes expanded(128);

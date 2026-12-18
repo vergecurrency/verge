@@ -296,6 +296,7 @@ class StealthPQTest(VergeTestFramework):
         receiver.walletpassphrase(WALLET_PASSWORD, 600)
         result = receiver.cli.getnewstealthpqcode()
         assert result["fee"] > 0
+        assert_equal(result["status"], "pending")
         txid = result["txid"]
         pending = receiver.getstealthpqcode(txid)
         assert_equal(pending["status"], "pending")
@@ -309,7 +310,7 @@ class StealthPQTest(VergeTestFramework):
         registration_block = receiver.getbestblockhash()
         receiver.invalidateblock(registration_block)
         disconnected = receiver.getstealthpqcode(txid)
-        assert_equal(disconnected["status"], "pending")
+        assert disconnected["status"] in ("pending", "unbroadcast")
         assert "code" not in disconnected
         assert_equal(receiver.liststealthpqcodes(), [disconnected])
         receiver.reconsiderblock(registration_block)
@@ -347,6 +348,10 @@ class StealthPQTest(VergeTestFramework):
         restored_dir = Path(receiver.datadir) / "regtest" / "wallets" / "restored"
         restored_dir.mkdir()
         receiver.backupwallet(str(restored_dir / "wallet.dat"))
+        backup = (restored_dir / "wallet.dat").read_bytes()
+        assert b"\x0bcspqprofile" in backup
+        assert b"\x0aspqprofile" not in backup
+        assert payload[4:36] not in backup
         receiver.walletlock()
 
         self.log.info("Pay the same code twice through verge-cli and check automatic discovery")
@@ -369,16 +374,28 @@ class StealthPQTest(VergeTestFramework):
             assert_equal(len(bytes.fromhex(notices[0]["scriptPubKey"]["hex"])), 1101)
             assert_equal(producer.getaddressinfo(address)["ismine"], False)
 
-        self.log.info("Restore a pre-payment wallet backup, rescan and spend both children")
+        self.log.info("Restore a pre-payment backup, unlock to catch up, and spend both children")
         # Berkeley DB cannot open two copies of the same database concurrently.
         restored_args = strict + ["-datacarrier=0", "-wallet=" + restored_dir.name]
         self.restart_node(1, restored_args)
         receiver.setmocktime(timestamp)
         connect_nodes_bi(self.nodes, 0, 1)
         restored = receiver.get_wallet_rpc(restored_dir.name)
-        restored.rescanblockchain(1500)
-        assert_equal(restored.getstealthpqcode(txid)["code"], code)
+        assert_equal(received(restored), [])
+        locked = restored.getstealthpqcode(txid)
+        assert_equal(locked["status"], "locked")
+        assert "code" not in locked
+        assert_raises_rpc_error(-13, "Unlock the wallet once after startup", restored.rescanblockchain, 1500)
+        assert_raises_rpc_error(-14, "passphrase entered was incorrect", restored.walletpassphrase, "wrong", 600)
+        assert_equal(received(restored), [])
+        restored.walletpassphrase(WALLET_PASSWORD, 600)
+        assert_equal(restored.getstealthpqcode(txid), dict(ready, confirmations=2))
         assert_equal(received(restored), coins)
+        restored.backupwallet(str(folder / "received.dat"))
+        backup = (folder / "received.dat").read_bytes()
+        assert b"\x09cspqchild" in backup
+        assert b"\x08spqchild" not in backup
+        assert payload[4:36] not in backup
         raw = producer.createrawtransaction([{"txid": c[0], "vout": c[1]} for c in coins], {destination: 299})
         assert_equal(producer.signrawtransactionwithwallet(raw)["complete"], False)
         # Restart again to exercise the persisted child records without a rescan.
@@ -387,7 +404,9 @@ class StealthPQTest(VergeTestFramework):
         connect_nodes_bi(self.nodes, 0, 1)
         restored = receiver.get_wallet_rpc(restored_dir.name)
         assert_equal(received(restored), coins)
+        assert_equal(restored.getstealthpqcode(txid)["status"], "locked")
         restored.walletpassphrase(WALLET_PASSWORD, 600)
+        assert_equal(restored.getstealthpqcode(txid), dict(ready, confirmations=2))
         assert_raises_rpc_error(-4, "Local node rejected", restored.sendtostealthpqaddress, code, 1)
         assert_equal(receiver.getrawmempool(), [])
         assert_equal(received(restored), coins)

@@ -229,7 +229,7 @@ do not resolve receiving codes.
 
 | Method | Parameters | Result |
 | --- | --- | --- |
-| `getnewstealthpqcode` | None | Broadcasts a registration. Returns `txid`, `fee` in XVG and `status` set to `pending`. Each call pays a new network fee. |
+| `getnewstealthpqcode` | None | Saves a registration and attempts to broadcast it. Returns `txid`, `fee` in XVG and `status` of `pending` or `unbroadcast`. A saved `unbroadcast` registration is eligible for wallet rebroadcast. |
 | `getstealthpqcode` | Registration `txid` | Returns `txid`, `confirmations`, `status` and, when ready, `code`. |
 | `liststealthpqcodes` | None | Returns an array of registration records for the selected wallet. |
 | `sendtostealthpqaddress` | `address` (receiving code), `amount` in XVG, then optional `sendtoaddress` arguments | Sends to a fresh PQ destination, includes an announcement and returns the payment txid. |
@@ -248,12 +248,13 @@ verge-cli getstealthpqcode "REGISTRATION_TXID"
 verge-cli sendtostealthpqaddress "RECEIVING_CODE" 10
 ```
 
-Poll `getstealthpqcode` until `ready`. Share only the returned `code`. A
-`pending` or `conflicted` registration has no shareable code. After a reorg,
+Poll `getstealthpqcode` until `ready`. Share only the returned `code`. A `locked`
+status means you need to unlock the wallet once after startup. After a reorg,
 check the registration again. Reconfirmation at a new height changes the code.
 
-The sender needs the registration block on disk. The receiving wallet detects
-the payment while syncing, including while locked. Use `gettransaction` or
+The sender needs the registration block on disk. Unlock an encrypted receiving
+wallet once after startup to catch up on payments. It continues scanning through
+later locks in the same session. Use `gettransaction` or
 `listunspent` to inspect receipts. The [StealthPQ guide](doc/pq-stealth-addresses.md)
 covers relay policy, recovery, privacy and key security.
 

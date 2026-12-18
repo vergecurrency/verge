@@ -165,6 +165,34 @@ bool WalletBatch::WriteStealthPQChild(const uint256& id, const stealthpq::Child&
     return WriteIC(std::make_pair(std::string("spqchild"), id), child, false);
 }
 
+bool WalletBatch::WriteCryptedStealthPQRecord(const uint256& id, bool profile,
+                                             const std::vector<unsigned char>& record, bool erase_plaintext)
+{
+    const auto key = std::make_pair(std::string(profile ? "cspqprofile" : "cspqchild"), id);
+    if (!WriteIC(key, record, false)) return false;
+    return !erase_plaintext || EraseIC(std::make_pair(std::string(profile ? "spqprofile" : "spqchild"), id));
+}
+
+bool WalletBatch::ReadStealthPQScanPoint(CBlockLocator& locator)
+{
+    return m_batch.Read(std::string("spqscanpoint"), locator);
+}
+
+bool WalletBatch::WriteStealthPQScanPoint(const CBlockLocator& locator)
+{
+    return WriteIC(std::string("spqscanpoint"), locator);
+}
+
+bool WalletBatch::NeedsStealthPQRewrite()
+{
+    return m_batch.Exists(std::string("spqrewrite"));
+}
+
+bool WalletBatch::SetStealthPQRewrite(bool needed)
+{
+    return needed ? WriteIC(std::string("spqrewrite"), uint8_t{1}) : EraseIC(std::string("spqrewrite"));
+}
+
 bool WalletBatch::WriteStealthPQAddress(const uint256& request, const uint256& id)
 {
     return WriteIC(std::make_pair(std::string("stealthpqrequest"), request), id, false);
@@ -703,6 +731,26 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                 return false;
             }
         }
+        else if (strType == "cspqprofile" || strType == "cspqchild")
+        {
+            uint256 id;
+            ssKey >> id;
+            const size_t size = ReadCompactSize(ssValue);
+            if (!ssKey.empty() || size <= 28 || size > 4096 || ssValue.size() != size) {
+                strErr = "Invalid encrypted StealthPQ record";
+                return false;
+            }
+            stealthpq::Bytes record(size);
+            ssValue.read(reinterpret_cast<char*>(record.data()), size);
+            if (!pwallet->LoadCryptedStealthPQRecord(id, strType == "cspqprofile", std::move(record))) {
+                strErr = "Corrupt encrypted StealthPQ record";
+                return false;
+            }
+        }
+        else if (strType == "spqscanpoint" || strType == "spqrewrite")
+        {
+            // Read on demand. These records are not needed to recover keys.
+        }
         else if (strType == "stealthpqrequest")
         {
             uint256 request, id;
@@ -976,7 +1024,8 @@ bool WalletBatch::IsKeyType(const std::string& strType)
             strType == "smsgpqkey" || strType == "csmsgpqkey" || strType == "smsgpqcontact" ||
             strType == "pqhdseed" || strType == "cpqhdseed" || strType == "pqhdactive" ||
             strType == "pqhdkey" || strType == "pqrecvpool" || strType == "stealthpqrequest" ||
-            strType == "spqprofile" || strType == "spqchild");
+            strType == "spqprofile" || strType == "spqchild" ||
+            strType == "cspqprofile" || strType == "cspqchild");
 }
 
 DBErrors WalletBatch::LoadWallet(CWallet* pwallet)

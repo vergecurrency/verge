@@ -127,21 +127,55 @@ BOOST_FIXTURE_TEST_CASE(stealthpq_mainnet_activation_and_payment, RegTestingSetu
 
     stealthpq::Child child;
     BOOST_REQUIRE(stealthpq::ReadAnnouncement(first.announcement, child.ciphertext));
-    BOOST_REQUIRE(stealthpq::Recognize(profile, child.ciphertext, child.public_key));
+    BOOST_REQUIRE(stealthpq::Recognize("main", profile, child.ciphertext, child.public_key));
     BOOST_CHECK(pos::experimental::GetMLDSA44KeyId(child.public_key) == first.key_id);
-    BOOST_CHECK(!stealthpq::SpendingKey(profile, child, unrelated, key));
+    BOOST_CHECK(!stealthpq::SpendingKey("main", profile, child, unrelated, key));
     BOOST_CHECK(!key.IsValid());
-    BOOST_REQUIRE(stealthpq::SpendingKey(profile, child, root, key));
+    BOOST_CHECK(!stealthpq::SpendingKey("test", profile, child, root, key));
+    BOOST_REQUIRE(stealthpq::SpendingKey("main", profile, child, root, key));
     const stealthpq::Bytes message{1, 2, 3};
     const auto& context = pos::experimental::PQTransactionContext();
     stealthpq::Bytes signature;
     BOOST_REQUIRE(key.Sign(message, context, signature));
     BOOST_CHECK(pos::experimental::VerifyMLDSA44(child.public_key, message, context, signature));
     BOOST_REQUIRE(stealthpq::ReadAnnouncement(second.announcement, child.ciphertext));
-    BOOST_CHECK(!stealthpq::SpendingKey(profile, child, root, key));
+    BOOST_CHECK(!stealthpq::SpendingKey("main", profile, child, root, key));
     BOOST_CHECK(!key.IsValid());
-    BOOST_REQUIRE(stealthpq::Recognize(profile, child.ciphertext, child.public_key));
+    BOOST_REQUIRE(stealthpq::Recognize("main", profile, child.ciphertext, child.public_key));
     BOOST_CHECK(!pos::experimental::VerifyMLDSA44(child.public_key, message, context, signature));
+}
+
+BOOST_FIXTURE_TEST_CASE(stealthpq_network_derivation, RegTestingSetup)
+{
+    if (!pos::experimental::MLDSA44Available()) return;
+    pos::experimental::MLDSA44Key root;
+    BOOST_REQUIRE(root.MakeNewKey());
+    const std::pair<const char*, const char*> matrix_seeds[] = {
+        {"main", "b7324853934332ecc3e76f288a5097f9861d9938e1695584f6eb76dadc15d917"},
+        {"test", "07bde912095dc5345e0695aa8352e76763cbd213792b25525c40fcef0869693e"},
+        {"regtest", "bb657d89ba185825d49e0e38669070d93727c0689889f376183ad2dc78e612ad"},
+    };
+    for (const auto& item : matrix_seeds) {
+        BOOST_TEST_CONTEXT(item.first) {
+            stealthpq::Profile profile;
+            CScript record;
+            BOOST_REQUIRE(stealthpq::CreateProfile(item.first, root, profile, record));
+            CDataStream data(SER_DISK, CLIENT_VERSION);
+            data << profile;
+            stealthpq::Profile restored;
+            data >> restored;
+            BOOST_CHECK(data.empty());
+            BOOST_CHECK(restored.derivation == stealthpq::DerivationFormat::NETWORK_SCOPED);
+
+            stealthpq::Payment payment;
+            BOOST_REQUIRE(stealthpq::CreatePayment(item.first, {1, profile.read_key, profile.commitment}, record, payment));
+            stealthpq::Bytes ciphertext, public_key;
+            BOOST_REQUIRE(stealthpq::ReadAnnouncement(payment.announcement, ciphertext));
+            BOOST_REQUIRE(stealthpq::Recognize(item.first, restored, ciphertext, public_key));
+            BOOST_CHECK(pos::experimental::GetMLDSA44KeyId(public_key) == payment.key_id);
+            BOOST_CHECK_EQUAL(HexStr(public_key.begin(), public_key.begin() + 32), item.second);
+        }
+    }
 }
 
 BOOST_FIXTURE_TEST_CASE(stealthpq_failed_write_rescan_and_restart, TestChain100Setup)
@@ -158,11 +192,12 @@ BOOST_FIXTURE_TEST_CASE(stealthpq_failed_write_rescan_and_restart, TestChain100S
         stealthpq::Profile profile;
         pos::experimental::MLDSA44Key root;
         CScript record;
-        std::string error;
         BOOST_REQUIRE(wallet.GeneratePQKey(profile.root));
         BOOST_REQUIRE(wallet.GetPQKey(profile.root, root));
         BOOST_REQUIRE(stealthpq::CreateProfile("regtest", root, profile, record));
-        BOOST_REQUIRE(wallet.SaveStealthPQProfile(uint256S("ab"), profile, error));
+        const auto profile_id = uint256S("ab");
+        BOOST_REQUIRE(WalletBatch(wallet.GetDBHandle()).WriteStealthPQProfile(profile_id, profile));
+        BOOST_REQUIRE(wallet.LoadStealthPQProfile(profile_id, profile));
         const stealthpq::Recipient recipient{1, profile.read_key, profile.commitment};
         BOOST_REQUIRE(stealthpq::CreatePayment("regtest", recipient, record, payment));
 
@@ -228,6 +263,145 @@ BOOST_FIXTURE_TEST_CASE(stealthpq_failed_write_rescan_and_restart, TestChain100S
         BOOST_REQUIRE(wallet->GetPQKey(payment.key_id, spending));
         BOOST_CHECK(spending.IsValid());
         wallet->GetDBHandle().Flush(true);
+    }
+    ReleaseDirectoryLocks();
+}
+
+BOOST_FIXTURE_TEST_CASE(stealthpq_encrypts_existing_wallet_records, TestChain100Setup)
+{
+    if (!pos::experimental::MLDSA44Available()) return;
+    const SecureString passphrase{"stealthpq-test-passphrase"};
+    const auto profile_id = uint256S("ab");
+
+    for (const bool encrypted : {false, true}) {
+        const auto path = GetDataDir() / (encrypted ? "stealthpq-upgrade.dat" : "stealthpq-encrypt.dat");
+        const auto profile_key = std::make_pair(std::string("spqprofile"), profile_id);
+        const auto crypted_profile_key = std::make_pair(std::string("cspqprofile"), profile_id);
+        stealthpq::Profile profile;
+        stealthpq::Child child;
+        uint256 child_id;
+        bool first_run;
+        {
+            CWallet wallet("stealthpq-encryption", WalletDatabase::Create(path));
+            BOOST_REQUIRE(wallet.LoadWallet(first_run) == DBErrors::LOAD_OK);
+            BOOST_REQUIRE(wallet.GeneratePQKey(profile.root));
+            pos::experimental::MLDSA44Key root;
+            CScript record;
+            BOOST_REQUIRE(wallet.GetPQKey(profile.root, root));
+            BOOST_REQUIRE(stealthpq::CreateProfile("regtest", root, profile, record, stealthpq::DerivationFormat::PRERELEASE));
+            stealthpq::Payment payment;
+            BOOST_REQUIRE(stealthpq::CreatePayment("regtest", {1, profile.read_key, profile.commitment}, record, payment));
+            child_id = payment.key_id;
+            child.profile = profile_id;
+            BOOST_REQUIRE(stealthpq::ReadAnnouncement(payment.announcement, child.ciphertext));
+            BOOST_REQUIRE(stealthpq::Recognize("regtest", profile, child.ciphertext, child.public_key));
+            BOOST_CHECK_EQUAL(HexStr(child.public_key.begin(), child.public_key.begin() + 32),
+                              "049672d009b4ec52351890f1ce938110fa974a0b6fffabee2b8f88abc76f650a");
+            if (encrypted) BOOST_REQUIRE(wallet.EncryptWallet(passphrase));
+
+            // Write the old on-disk layout, including the layout used by existing encrypted wallets.
+            {
+                WalletBatch batch(wallet.GetDBHandle());
+                BOOST_REQUIRE(batch.WriteStealthPQProfile(profile_id, profile));
+                BOOST_REQUIRE(batch.WriteStealthPQChild(child_id, child));
+            }
+            wallet.GetDBHandle().Flush(false);
+        }
+
+        const auto child_key = std::make_pair(std::string("spqchild"), child_id);
+        const auto crypted_child_key = std::make_pair(std::string("cspqchild"), child_id);
+        {
+            CWallet wallet("stealthpq-encryption", WalletDatabase::Create(path));
+            BOOST_REQUIRE(wallet.LoadWallet(first_run) == DBErrors::LOAD_OK);
+            BOOST_CHECK(wallet.HavePQKey(child_id));
+            if (encrypted) {
+                BOOST_CHECK(wallet.StealthPQScanNeedsUnlock());
+                BOOST_CHECK(!wallet.Unlock(SecureString{"wrong"}));
+                BOOST_CHECK(BerkeleyBatch(wallet.GetDBHandle()).Exists(profile_key));
+            } else {
+                BOOST_REQUIRE(wallet.EncryptWallet(passphrase));
+            }
+            BOOST_REQUIRE(wallet.Unlock(passphrase));
+            BOOST_CHECK(!wallet.StealthPQScanNeedsUnlock());
+            BOOST_CHECK_EQUAL(wallet.GetVersion(), FEATURE_STEALTHPQ_ENCRYPTED);
+            {
+                BerkeleyBatch batch(wallet.GetDBHandle());
+                BOOST_CHECK(!batch.Exists(profile_key));
+                BOOST_CHECK(!batch.Exists(child_key));
+                stealthpq::Bytes record;
+                BOOST_REQUIRE(batch.Read(crypted_profile_key, record));
+                BOOST_CHECK(std::search(record.begin(), record.end(), profile.scan_seed.begin(), profile.scan_seed.end()) == record.end());
+                BOOST_CHECK(std::search(record.begin(), record.end(), profile.read_key.begin(), profile.read_key.end()) == record.end());
+                BOOST_CHECK(batch.Exists(crypted_child_key));
+            }
+            wallet.GetDBHandle().Flush(false);
+        }
+        {
+            CWallet wallet("stealthpq-encryption", WalletDatabase::Create(path));
+            BOOST_REQUIRE(wallet.LoadWallet(first_run) == DBErrors::LOAD_OK);
+            BOOST_CHECK(wallet.HavePQKey(child_id));
+            BOOST_CHECK(wallet.StealthPQScanNeedsUnlock());
+            BOOST_REQUIRE(wallet.Unlock(passphrase));
+            pos::experimental::MLDSA44Key key;
+            BOOST_REQUIRE(wallet.GetPQKey(child_id, key));
+            BOOST_CHECK(key.IsValid());
+            wallet.GetDBHandle().Flush(true);
+        }
+    }
+    ReleaseDirectoryLocks();
+}
+
+BOOST_FIXTURE_TEST_CASE(stealthpq_registration_persisted_with_transaction, TestChain100Setup)
+{
+    if (!pos::experimental::MLDSA44Available()) return;
+    const auto path = GetDataDir() / "stealthpq-registration.dat";
+    bool first_run;
+    uint256 id;
+    {
+        CWallet wallet("stealthpq-registration", WalletDatabase::Create(path));
+        BOOST_REQUIRE(wallet.LoadWallet(first_run) == DBErrors::LOAD_OK);
+        wallet.SetBroadcastTransactions(true);
+        stealthpq::Profile profile;
+        pos::experimental::MLDSA44Key root;
+        CScript record;
+        BOOST_REQUIRE(wallet.GeneratePQKey(profile.root));
+        BOOST_REQUIRE(wallet.GetPQKey(profile.root, root));
+        BOOST_REQUIRE(stealthpq::CreateProfile("regtest", root, profile, record));
+        const auto& funding = m_coinbase_txns.back();
+        BOOST_REQUIRE(wallet.AddToWallet(CWalletTx(&wallet, funding)));
+        CMutableTransaction tx;
+        tx.vin.emplace_back(funding->GetHash(), 0);
+        tx.vout.emplace_back(0, record);
+        const auto registration = MakeTransactionRef(tx);
+        id = registration->GetHash();
+
+        // A failed profile write must leave the transaction untouched.
+        const auto db_key = std::make_pair(std::string("spqprofile"), id);
+        BOOST_REQUIRE(BerkeleyBatch(wallet.GetDBHandle()).Write(db_key, uint8_t{0}, false));
+        CReserveKey reserve(&wallet);
+        CValidationState failed;
+        BOOST_CHECK(!wallet.CommitTransaction(registration, {}, {}, {}, reserve, nullptr, failed, &profile));
+        BOOST_CHECK(!wallet.GetWalletTx(id));
+        BOOST_CHECK(!BerkeleyBatch(wallet.GetDBHandle()).Exists(std::make_pair(std::string("tx"), id)));
+        BOOST_REQUIRE(BerkeleyBatch(wallet.GetDBHandle()).Erase(db_key));
+
+        // A rejection after the durable commit leaves a matching pair for retry.
+        CValidationState rejected;
+        BOOST_REQUIRE(wallet.CommitTransaction(registration, {}, {}, {}, reserve, nullptr, rejected, &profile));
+        BOOST_REQUIRE(wallet.GetWalletTx(id));
+        BOOST_CHECK(!wallet.GetWalletTx(id)->InMempool());
+        BOOST_CHECK(BerkeleyBatch(wallet.GetDBHandle()).Exists(db_key));
+        wallet.GetDBHandle().Flush(false);
+    }
+    {
+        CWallet wallet("stealthpq-registration", WalletDatabase::Create(path));
+        BOOST_REQUIRE(wallet.LoadWallet(first_run) == DBErrors::LOAD_OK);
+        BOOST_CHECK(wallet.GetWalletTx(id));
+        const auto registrations = wallet.ListStealthPQCodes();
+        BOOST_REQUIRE_EQUAL(registrations.size(), 1);
+        BOOST_CHECK(registrations.front().txid == id);
+        BOOST_CHECK(!registrations.front().broadcast);
+        wallet.GetDBHandle().Flush(true);
     }
     ReleaseDirectoryLocks();
 }

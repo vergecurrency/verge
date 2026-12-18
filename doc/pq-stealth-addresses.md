@@ -35,7 +35,7 @@ Both wallets need StealthPQ support, ML-KEM-768 and ML-DSA-44. Sync both nodes o
 1. In the receiving wallet, open **Receive → StealthPQ → Manage StealthPQ codes**. Choose **Register new code**, unlock the wallet if prompted, review the fee and confirm. Opening the manager does not create a transaction.
 2. Back up the wallet. When the registration shows **Ready**, select it and choose **Copy receiving code**. Share all 108 characters through an authenticated channel. The code is case-sensitive.
 3. In the paying wallet, paste the code into **Send → Pay To**, enter the amount and review the confirmation. The code must be the only recipient in that send.
-4. Check the receiving wallet's transaction history. An encrypted wallet can recognize payments while locked. Unlock it to spend received XVG using the usual wallet controls.
+4. Check the receiving wallet's transaction history. After starting an encrypted wallet, unlock it once to find any new StealthPQ payments. It continues recognizing payments after you lock it for the rest of that session. Unlock it to spend received XVG using the usual wallet controls.
 
 ## Use verge-cli
 
@@ -49,7 +49,7 @@ verge-cli backupwallet "/absolute/private/path/stealthpq-wallet.dat"
 verge-cli getstealthpqcode "REGISTRATION_TXID"
 ```
 
-Poll the last command until `status` is `ready`. Share only the `code` value. To find a previous registration, call `liststealthpqcodes`. Repeating `getnewstealthpqcode` creates another registration and charges another fee.
+Poll the last command until `status` is `ready`. Share only the `code` value. To find a previous registration, call `liststealthpqcodes`. An `unbroadcast` registration is saved in the wallet for rebroadcast. Repeating `getnewstealthpqcode` creates another registration and charges another fee.
 
 **Sender** — Replace the placeholder with the complete code. This example sends 10 XVG.
 
@@ -97,13 +97,13 @@ The checksum catches transcription errors. Verify the code with the recipient to
 
 ### 2. The sender creates a fresh destination
 
-The sender checks the network, checksum and registration height, then finds the committed script in the local active chain. AES-256-GCM authenticates the encrypted profile using the network as part of the associated data. The profile contains a 2,944-byte packed public vector and a 1,184-byte ML-KEM-768 public key.
+The sender checks the network, checksum and registration height, then finds the committed script in the local active chain. AES-256-GCM authenticates the encrypted profile and binds it to the network. The profile contains a 2,944-byte packed public vector and a 1,184-byte ML-KEM-768 public key.
 
 For each payment, ML-KEM encapsulation produces a fresh shared secret and a ciphertext. The wallet uses the secret to derive a public-key adjustment, combines it with the profile's public vector and pays the resulting ML-DSA-44 key hash. A zero-value announcement carries the ciphertext in the same transaction. The sender knows the resulting destination and adjustment. Spending also requires the recipient's secret key material.
 
 ### 3. The wallet detects and spends the output
 
-The receiving wallet decapsulates the announcement using its scan key and reconstructs the expected public key. It credits a payment only when a positive output matches that key hash. The wallet saves the matching profile reference, ciphertext and public key. When spending, it derives the expanded signing key in memory using the spending root and the announcement. The normal PQ script rules verify the signature.
+The receiving wallet decapsulates the announcement using its scan key and reconstructs the expected public key. It credits a payment only when a positive output matches that key hash. The wallet saves the matching profile reference, ciphertext and public key. When spending, it derives the expanded signing key in memory using the spending root and the announcement. The normal PQ script rules verify the signature. Mainnet, testnet and regtest each use separate derivation labels for the shared matrix, profile master vector, payment adjustment and child-key nonce. Those labels are fixed so receiving codes and spending keys remain usable across wallet upgrades.
 
 ## Relay and block compatibility
 
@@ -122,17 +122,19 @@ The existing block and script rules handle both transactions. No new opcode, con
 | --- | --- |
 | StealthPQ is disabled | Check the network, sync progress and the activation height for regular PQ addresses. |
 | Registration is pending | Wait for confirmation. Check the registration transaction and peer relay before paying for another registration. |
+| A confirmed registration says `locked` | Unlock the wallet once after startup to access its receiving code and catch up on StealthPQ payments. |
 | Registration is conflicted or its block disconnected | Stop sharing the code. Check `getstealthpqcode` after reconfirmation. A change in registration height changes the code. |
 | Registration block unavailable | The sender needs that block on disk. Check sync and pruning, then use a node with the required block. |
 | Profile missing or invalid | Check the network and exact code. Ask the receiver for the current confirmed code. |
 | The wallet could not save an incoming payment | Check free space and wallet storage permissions. Once storage is working, run `rescanblockchain` from the payment height or earlier. If the failure occurred during normal sync, restarting also retries confirmed payments from the last saved sync point. |
-| A receipt is missing after restore | Load a full backup made after registration, sync and run `rescanblockchain` from the registration height or earlier. The required blocks must be available. |
+| A receipt is missing after restore | Load a full backup made after registration, sync and unlock if the wallet is encrypted. If necessary, run `rescanblockchain` from the registration height or earlier. The required blocks must be available. |
 
 ## Privacy and key security
 
 - Anyone with the code can locate the registration and decrypt its public receiving profile. The code's read key opens only that profile. The recipient keeps the private scan key and the keys that authorize spending. The registration transaction, funding inputs, announcement, payment amounts, destinations and later spends are public. A sender can link their own payments to the code. Timing, coin selection and spending several outputs together can reveal additional links.
-- A shared matrix makes spent StealthPQ public keys recognizable as a group. The code does not provide transaction anonymity.
-- To detect receipts while locked, the wallet stores the scan seed and read key outside spending-key encryption. Someone with a wallet database or backup can identify receipts. Protect every copy even when the wallet is encrypted.
+- Within a network, a shared matrix makes spent StealthPQ public keys recognizable as a group. Transaction inputs and outputs are publicly visible.
+- Encrypted wallets protect the scan seed, read key and the records linking payments to a profile with AES-256-GCM. The wallet keeps its scanning material in memory after the first unlock so it can continue recognizing payments through later locks. Spending still requires an unlocked wallet. Existing encrypted wallets upgrade their StealthPQ records on first unlock. Once upgraded, the file requires a Verge version that supports encrypted StealthPQ records. Make a fresh backup after upgrading and protect older backups, which can still contain readable scanning material.
+- A new announcement with an unknown PQ destination can require one ML-KEM decapsulation per receiving profile. The wallet reuses its prepared scan keys and skips destinations it already recognizes.
 - StealthPQ derives related keys using a shared matrix and additive secret vectors. Exposure of one derived private key, especially together with a sender's adjustment, may compromise related keys. If you suspect exposure, stop using the profile and move funds to fresh, independently generated keys.
 
 ## Verification

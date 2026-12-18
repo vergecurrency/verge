@@ -295,6 +295,11 @@ public:
     bool ErasePQReceivePool(const uint256& id);
     bool WriteStealthPQProfile(const uint256& txid, const stealthpq::Profile& profile);
     bool WriteStealthPQChild(const uint256& id, const stealthpq::Child& child);
+    bool WriteCryptedStealthPQRecord(const uint256& id, bool profile, const std::vector<unsigned char>& record, bool erase_plaintext);
+    bool ReadStealthPQScanPoint(CBlockLocator& locator);
+    bool WriteStealthPQScanPoint(const CBlockLocator& locator);
+    bool NeedsStealthPQRewrite();
+    bool SetStealthPQRewrite(bool needed);
     bool WriteStealthPQAddress(const uint256& request, const uint256& id);
 
     bool WriteMinVersion(int nVersion);

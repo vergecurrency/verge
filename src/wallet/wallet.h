@@ -103,11 +103,12 @@ enum WalletFeature
     // Written only when a PQ key is persisted; older 27.0.0 betas must refuse it.
     FEATURE_PQ_KEYS = 27000100,
     FEATURE_SMSG_PQ_KEYS = 27000101,
-    FEATURE_PQ_HD = 27010001
+    FEATURE_PQ_HD = 27010001,
+    FEATURE_STEALTHPQ_ENCRYPTED = 27010101
 };
 
 // Wallet-format capabilities can advance in a backport without changing the wire or client version.
-static constexpr int MAX_SUPPORTED_WALLET_VERSION = CLIENT_VERSION > FEATURE_PQ_HD ? CLIENT_VERSION : int(FEATURE_PQ_HD);
+static constexpr int MAX_SUPPORTED_WALLET_VERSION = CLIENT_VERSION > FEATURE_STEALTHPQ_ENCRYPTED ? CLIENT_VERSION : int(FEATURE_STEALTHPQ_ENCRYPTED);
 
 enum class OutputType {
     LEGACY,
@@ -772,6 +773,14 @@ private:
     std::set<uint256> m_pq_receive_pool GUARDED_BY(cs_wallet);
     std::map<uint256, stealthpq::Profile> m_spq_profiles GUARDED_BY(cs_KeyStore);
     std::map<uint256, stealthpq::Child> m_spq_children GUARDED_BY(cs_KeyStore);
+    std::map<uint256, stealthpq::Bytes> m_spq_crypted_profiles GUARDED_BY(cs_KeyStore);
+    std::map<uint256, stealthpq::Bytes> m_spq_crypted_children GUARDED_BY(cs_KeyStore);
+    CKeyingMaterial m_spq_view_key GUARDED_BY(cs_KeyStore);
+    bool m_spq_scan_pending GUARDED_BY(cs_wallet){false};
+    bool EncryptStealthPQRecords(WalletBatch& batch, const CKeyingMaterial& view_key);
+    bool UnlockStealthPQ(const CKeyingMaterial& master);
+    void RewriteStealthPQRecords();
+    bool WriteStealthPQProfile(WalletBatch& batch, const uint256& txid, const stealthpq::Profile& profile);
     // Never advance the on-disk sync point past a confirmed payment we could not save.
     std::set<uint256> m_spq_failed_writes GUARDED_BY(cs_wallet);
     bool ScanStealthPQ(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
@@ -987,9 +996,11 @@ public:
     bool GetPQPubKey(const uint256& id, std::vector<unsigned char>& pub) const override;
     bool GetPQKey(const uint256& id, pos::experimental::MLDSA44Key& key) const override;
     bool PrepareStealthPQProfile(stealthpq::Profile& profile, CTransactionRef& tx, CReserveKey& reserve, CAmount& fee, std::string& error);
-    bool SaveStealthPQProfile(const uint256& txid, const stealthpq::Profile& profile, std::string& error);
     bool LoadStealthPQProfile(const uint256& txid, const stealthpq::Profile& profile);
     bool LoadStealthPQChild(const uint256& id, const stealthpq::Child& child);
+    bool LoadCryptedStealthPQRecord(const uint256& id, bool profile, stealthpq::Bytes record);
+    bool CatchUpStealthPQ();
+    bool StealthPQScanNeedsUnlock() const;
     std::vector<stealthpq::Registration> ListStealthPQCodes() const;
     bool GeneratePQKey(uint256& id, bool internal = false);
     StealthPQReceiveStatus CreateStealthPQAddress(const std::string& label, const uint256& request, uint256& id);
@@ -1088,7 +1099,7 @@ public:
     bool GetLabelDestination(CTxDestination &dest, const std::string& label, bool bForceNew = false);
 
     void MarkDirty();
-    bool AddToWallet(const CWalletTx& wtxIn, bool fFlushOnClose=true);
+    bool AddToWallet(const CWalletTx& wtxIn, bool fFlushOnClose=true, const stealthpq::Profile* profile=nullptr);
     bool LoadToWallet(const CWalletTx& wtxIn);
     void TransactionAddedToMempool(const CTransactionRef& tx) override;
     void BlockConnected(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex *pindex, const std::vector<CTransactionRef>& vtxConflicted) override;
@@ -1130,7 +1141,7 @@ public:
      */
     bool CreateTransaction(const std::vector<CRecipient>& vecSend, CTransactionRef& tx, CReserveKey& reservekey, CAmount& nFeeRet, int& nChangePosInOut,
                            std::string& strFailReason, const CCoinControl& coin_control, bool sign = true);
-    bool CommitTransaction(CTransactionRef tx, mapValue_t mapValue, std::vector<std::pair<std::string, std::string>> orderForm, std::string fromAccount, CReserveKey& reservekey, CConnman* connman, CValidationState& state);
+    bool CommitTransaction(CTransactionRef tx, mapValue_t mapValue, std::vector<std::pair<std::string, std::string>> orderForm, std::string fromAccount, CReserveKey& reservekey, CConnman* connman, CValidationState& state, const stealthpq::Profile* profile=nullptr);
 
     bool AddStealthAddress(CStealthAddress& sxAddr);
     bool UnlockStealthAddresses(const CKeyingMaterial& vMasterKeyIn);

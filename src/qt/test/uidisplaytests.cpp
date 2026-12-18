@@ -971,15 +971,15 @@ void UIDisplayTests::stealthPQSendFlow()
     QVERIFY(std::any_of(outputs.begin(), outputs.end(), [&](const CTxOut& output) {
         return output.nValue == 0 && stealthpq::ReadAnnouncement(output.scriptPubKey, ciphertext);
     }));
-    QVERIFY(stealthpq::Recognize(profile, ciphertext, pub));
+    QVERIFY(stealthpq::Recognize("regtest", profile, ciphertext, pub));
     stealthpq::Child child{setup.GetHash(), ciphertext, pub};
     pos::experimental::MLDSA44Key signing_key;
-    QVERIFY(stealthpq::SpendingKey(profile, child, root, signing_key));
+    QVERIFY(stealthpq::SpendingKey("regtest", profile, child, root, signing_key));
     std::vector<unsigned char, secure_allocator<unsigned char>> seed;
     QVERIFY(!signing_key.GetSeed(seed));
     QVERIFY(seed.empty());
     child.ciphertext[0] ^= 1;
-    QVERIFY(!stealthpq::SpendingKey(profile, child, root, signing_key));
+    QVERIFY(!stealthpq::SpendingKey("regtest", profile, child, root, signing_key));
     QVERIFY(!signing_key.IsValid());
 
     const auto expected = GetPQScript(pos::experimental::GetMLDSA44KeyId(pub));

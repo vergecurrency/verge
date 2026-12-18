@@ -2826,6 +2826,7 @@ static UniValue walletpassphrase(const JSONRPCRequest& request)
 
     pwallet->TopUpKeyPool();
 
+    pwallet->CatchUpStealthPQ();
     pwallet->nRelockTime = GetTime() + nSleepTime;
     RPCRunLater(strprintf("lockwallet(%s)", pwallet->GetName()), std::bind(LockWallet, pwallet), nSleepTime);
 
@@ -4107,6 +4108,9 @@ UniValue rescanblockchain(const JSONRPCRequest& request)
             );
     }
 
+    if (pwallet->StealthPQScanNeedsUnlock()) {
+        throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Unlock the wallet once after startup to rescan for StealthPQ payments.");
+    }
     WalletRescanReserver reserver(pwallet);
     if (!reserver.reserve()) {
         throw JSONRPCError(RPC_WALLET_ERROR, "Wallet is currently rescanning. Abort existing rescan or wait.");
@@ -5237,7 +5241,8 @@ static UniValue getnewstealthpqcode(const JSONRPCRequest& request)
     if (request.fHelp || !request.params.empty()) throw std::runtime_error(
         "getnewstealthpqcode\n"
         "Register an encrypted StealthPQ profile for a one-time network fee once PQ payments are active.\n"
-        "Returns txid and fee. Make a full wallet backup after registration. A seed phrase alone cannot restore the profile.\n"
+        "Returns txid, fee and status. An unbroadcast registration is saved for rebroadcast.\n"
+        "Make a full wallet backup after registration. A seed phrase alone cannot restore the profile.\n"
         "Call getstealthpqcode with the txid after confirmation.\n"
         + HelpRequiringPassphrase(wallet.get()));
     wallet->BlockUntilSyncedToCurrentChain();
@@ -5252,16 +5257,15 @@ static UniValue getnewstealthpqcode(const JSONRPCRequest& request)
     CAmount fee = 0;
     std::string error;
     if (!wallet->PrepareStealthPQProfile(profile, tx, reserve, fee, error) ||
-        !stealthpq::CheckRelay(tx, error) ||
-        !wallet->SaveStealthPQProfile(tx->GetHash(), profile, error)) throw JSONRPCError(RPC_WALLET_ERROR, error);
+        !stealthpq::CheckRelay(tx, error)) throw JSONRPCError(RPC_WALLET_ERROR, error);
     CValidationState state;
-    if (!wallet->CommitTransaction(tx, {}, {}, {}, reserve, g_connman.get(), state) || !state.IsValid()) {
-        throw JSONRPCError(RPC_WALLET_ERROR, "StealthPQ registration rejected: " + FormatStateMessage(state));
+    if (!wallet->CommitTransaction(tx, {}, {}, {}, reserve, g_connman.get(), state, &profile)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, state.GetRejectReason());
     }
     UniValue result(UniValue::VOBJ);
     result.pushKV("txid", tx->GetHash().GetHex());
     result.pushKV("fee", ValueFromAmount(fee));
-    result.pushKV("status", "pending");
+    result.pushKV("status", wallet->GetWalletTx(tx->GetHash())->InMempool() ? "pending" : "unbroadcast");
     return result;
 }
 
@@ -5281,7 +5285,12 @@ static UniValue liststealthpqcodes(const JSONRPCRequest& request)
         UniValue item(UniValue::VOBJ);
         item.pushKV("txid", registration.txid.GetHex());
         item.pushKV("confirmations", registration.confirmations);
-        item.pushKV("status", registration.confirmations < 0 ? "conflicted" : registration.code.empty() ? "pending" : "ready");
+        const char* status = "ready";
+        if (registration.abandoned) status = "abandoned";
+        else if (registration.confirmations < 0) status = "conflicted";
+        else if (registration.confirmations == 0) status = registration.broadcast ? "pending" : "unbroadcast";
+        else if (registration.locked) status = "locked";
+        item.pushKV("status", status);
         if (!registration.code.empty()) item.pushKV("code", registration.code);
         if (single) return item;
         result.push_back(item);

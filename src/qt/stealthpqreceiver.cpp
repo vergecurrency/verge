@@ -54,9 +54,12 @@ void ShowReceiver(QWidget* parent, WalletModel& model)
 
     const auto display = [&] {
         const auto text = profiles->currentData(Qt::UserRole + 1).toString();
+        const bool locked = profiles->currentData(Qt::UserRole + 2).toBool();
         if (code->toPlainText() != text) code->setPlainText(text);
-        copy->setEnabled(!text.isEmpty());
-        code->setPlaceholderText(profiles->count() ? QObject::tr("A confirmed registration is required.") :
+        copy->setText(locked ? QObject::tr("Unlock to view code") : QObject::tr("Copy receiving code"));
+        copy->setEnabled(locked || !text.isEmpty());
+        code->setPlaceholderText(locked ? QObject::tr("Unlock the wallet to view this receiving code.") :
+            profiles->count() ? QObject::tr("A confirmed registration is required.") :
             QObject::tr("This wallet has no registered codes."));
     };
     const auto refresh = [&](const QString& selected) {
@@ -64,10 +67,14 @@ void ShowReceiver(QWidget* parent, WalletModel& model)
         profiles->clear();
         for (const auto& entry : model.wallet().listStealthPQCodes()) {
             const QString id = QString::fromStdString(entry.txid.GetHex());
-            const auto status = entry.confirmations < 0 ? QObject::tr("Conflicted") :
-                entry.code.empty() ? QObject::tr("Waiting for confirmation") : QObject::tr("Ready");
+            QString status = QObject::tr("Ready");
+            if (entry.abandoned) status = QObject::tr("Abandoned");
+            else if (entry.confirmations < 0) status = QObject::tr("Conflicted");
+            else if (entry.confirmations == 0) status = entry.broadcast ? QObject::tr("Waiting for confirmation") : QObject::tr("Waiting to broadcast");
+            else if (entry.locked) status = QObject::tr("Unlock wallet to view");
             profiles->addItem(status + " - " + id.left(16), id);
             profiles->setItemData(profiles->count() - 1, QString::fromStdString(entry.code), Qt::UserRole + 1);
+            profiles->setItemData(profiles->count() - 1, entry.locked && entry.confirmations > 0, Qt::UserRole + 2);
         }
         const int index = profiles->findData(selected);
         if (index >= 0) profiles->setCurrentIndex(index);
@@ -75,7 +82,13 @@ void ShowReceiver(QWidget* parent, WalletModel& model)
     };
     QObject::connect(profiles, &QComboBox::currentTextChanged, &dialog, display);
     QObject::connect(copy, &QPushButton::clicked, &dialog, [&] {
-        refresh(profiles->currentData().toString());
+        const auto selected = profiles->currentData().toString();
+        if (profiles->currentData(Qt::UserRole + 2).toBool()) {
+            auto unlock = model.requestUnlock();
+            if (unlock.isValid()) refresh(selected);
+            return;
+        }
+        refresh(selected);
         if (!code->toPlainText().isEmpty()) QApplication::clipboard()->setText(code->toPlainText());
     });
     QObject::connect(create, &QPushButton::clicked, &dialog, [&] {

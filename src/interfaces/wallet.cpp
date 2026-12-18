@@ -85,10 +85,9 @@ public:
             return false;
         }
         if (stealth && m_wallet.GetBroadcastTransactions() && !stealthpq::CheckRelay(m_tx, reject_reason)) return false;
-        if (m_profile && !m_wallet.SaveStealthPQProfile(m_tx->GetHash(), *m_profile, reject_reason)) return false;
         CValidationState state;
-        if (!m_wallet.CommitTransaction(m_tx, std::move(value_map), std::move(order_form), std::move(from_account), m_key, g_connman.get(), state) ||
-            ((m_pq_migration || stealth) && !state.IsValid())) {
+        if (!m_wallet.CommitTransaction(m_tx, std::move(value_map), std::move(order_form), std::move(from_account), m_key, g_connman.get(), state, m_profile.get()) ||
+            ((m_pq_migration || (stealth && !m_profile)) && !state.IsValid())) {
             reject_reason = state.GetRejectReason();
             return false;
         }
@@ -187,7 +186,12 @@ public:
     }
     bool isCrypted() override { return m_wallet.IsCrypted(); }
     bool lock() override { return m_wallet.Lock(); }
-    bool unlock(const SecureString& wallet_passphrase) override { return m_wallet.Unlock(wallet_passphrase); }
+    bool unlock(const SecureString& wallet_passphrase) override
+    {
+        if (!m_wallet.Unlock(wallet_passphrase)) return false;
+        m_wallet.CatchUpStealthPQ();
+        return true;
+    }
     bool isLocked() override { return m_wallet.IsLocked(); }
     bool changeWalletPassphrase(const SecureString& old_wallet_passphrase,
         const SecureString& new_wallet_passphrase) override
