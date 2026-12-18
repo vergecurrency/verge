@@ -772,7 +772,9 @@ private:
     std::set<uint256> m_pq_receive_pool GUARDED_BY(cs_wallet);
     std::map<uint256, stealthpq::Profile> m_spq_profiles GUARDED_BY(cs_KeyStore);
     std::map<uint256, stealthpq::Child> m_spq_children GUARDED_BY(cs_KeyStore);
-    void ScanStealthPQ(const CTransaction& tx);
+    // Never advance the on-disk sync point past a confirmed payment we could not save.
+    std::set<uint256> m_spq_failed_writes GUARDED_BY(cs_wallet);
+    bool ScanStealthPQ(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     std::map<uint256, uint256> m_stealth_pq_requests GUARDED_BY(cs_wallet);
     bool GetPQHDAccountSeed(const uint256& id, CKeyingMaterial& account_seed) const;
     bool TopUpPQHDPool(uint32_t branch, size_t target);

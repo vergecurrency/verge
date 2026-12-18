@@ -27,6 +27,7 @@
 #include <policy/policy.h>
 #include <rpc/server.h>
 #include <script/pq.h>
+#include <script/sign.h>
 #include <script/stealthpq.h>
 #include <wallet/stealthpq.h>
 #include <smsg/pqcrypto.h>
@@ -141,6 +142,94 @@ BOOST_FIXTURE_TEST_CASE(stealthpq_mainnet_activation_and_payment, RegTestingSetu
     BOOST_CHECK(!key.IsValid());
     BOOST_REQUIRE(stealthpq::Recognize(profile, child.ciphertext, child.public_key));
     BOOST_CHECK(!pos::experimental::VerifyMLDSA44(child.public_key, message, context, signature));
+}
+
+BOOST_FIXTURE_TEST_CASE(stealthpq_failed_write_rescan_and_restart, TestChain100Setup)
+{
+    if (!pos::experimental::MLDSA44Available()) return;
+    const fs::path path = GetDataDir() / "stealthpq-retry.dat";
+    const fs::path recovery = GetDataDir() / "stealthpq-recovery";
+    stealthpq::Payment payment;
+    uint256 txid;
+    bool first_run;
+    {
+        CWallet wallet("stealthpq-retry", WalletDatabase::Create(path));
+        BOOST_REQUIRE(wallet.LoadWallet(first_run) == DBErrors::LOAD_OK);
+        stealthpq::Profile profile;
+        pos::experimental::MLDSA44Key root;
+        CScript record;
+        std::string error;
+        BOOST_REQUIRE(wallet.GeneratePQKey(profile.root));
+        BOOST_REQUIRE(wallet.GetPQKey(profile.root, root));
+        BOOST_REQUIRE(stealthpq::CreateProfile("regtest", root, profile, record));
+        BOOST_REQUIRE(wallet.SaveStealthPQProfile(uint256S("ab"), profile, error));
+        const stealthpq::Recipient recipient{1, profile.read_key, profile.commitment};
+        BOOST_REQUIRE(stealthpq::CreatePayment("regtest", recipient, record, payment));
+
+        const auto& funding = *m_coinbase_txns.front();
+        CMutableTransaction tx;
+        tx.vin.emplace_back(funding.GetHash(), 0);
+        tx.vout.emplace_back(funding.vout[0].nValue - COIN, GetPQScript(payment.key_id));
+        tx.vout.emplace_back(0, payment.announcement);
+        BOOST_REQUIRE(SignSignature(keystore, funding, tx, 0, SIGHASH_ALL));
+        txid = tx.GetHash();
+        CBlockIndex* const before = chainActive.Tip();
+        wallet.ChainStateFlushed(chainActive.GetLocator());
+        const CBlock block = CreateAndProcessBlock({tx}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
+        CBlockIndex* const tip = chainActive.Tip();
+        BOOST_REQUIRE(tip->GetBlockHash() == block.GetHash());
+
+        // Occupy the no-overwrite DB key after load to force a real write failure.
+        // Remove the test record before reopening the database.
+        const auto key = std::make_pair(std::string("spqchild"), payment.key_id);
+        BOOST_REQUIRE(BerkeleyBatch(wallet.GetDBHandle()).Write(key, uint8_t{0}, false));
+        wallet.TransactionAddedToMempool(block.vtx.at(1));
+        BOOST_CHECK(!wallet.HavePQKey(payment.key_id));
+        wallet.BlockConnected(std::make_shared<const CBlock>(block), tip, {});
+        BOOST_CHECK(!wallet.HavePQKey(payment.key_id));
+        BOOST_CHECK(!wallet.GetWalletTx(tx.GetHash()));
+        WalletRescanReserver reserver(&wallet);
+        BOOST_REQUIRE(reserver.reserve());
+        BOOST_CHECK(wallet.ScanForWalletTransactions(tip, tip, reserver) == tip);
+        wallet.ChainStateFlushed(chainActive.GetLocator());
+        CBlockLocator locator;
+        BOOST_REQUIRE(WalletBatch(wallet.GetDBHandle()).ReadBestBlock(locator));
+        BOOST_CHECK(locator.vHave == chainActive.GetLocator(before).vHave);
+
+        // Save the pre-retry state to exercise startup recovery independently.
+        BOOST_REQUIRE(BerkeleyBatch(wallet.GetDBHandle()).Erase(key));
+        BOOST_REQUIRE(fs::create_directory(recovery));
+        BOOST_REQUIRE(wallet.GetDBHandle().Backup((recovery / "wallet.dat").string()));
+
+        // Retry in the same process. Only a durable child can make the output ours.
+        BOOST_REQUIRE(wallet.ScanForWalletTransactions(tip, tip, reserver) == nullptr);
+        BOOST_CHECK(wallet.HavePQKey(payment.key_id));
+        BOOST_CHECK(wallet.GetWalletTx(tx.GetHash()));
+        wallet.ChainStateFlushed(chainActive.GetLocator());
+        BOOST_REQUIRE(WalletBatch(wallet.GetDBHandle()).ReadBestBlock(locator));
+        BOOST_CHECK(locator.vHave == chainActive.GetLocator().vHave);
+        wallet.GetDBHandle().Flush(false);
+    }
+    {
+        CWallet wallet("stealthpq-retry", WalletDatabase::Create(path));
+        BOOST_REQUIRE(wallet.LoadWallet(first_run) == DBErrors::LOAD_OK);
+        pos::experimental::MLDSA44Key spending;
+        BOOST_REQUIRE(wallet.GetPQKey(payment.key_id, spending));
+        BOOST_CHECK(spending.IsValid());
+        wallet.GetDBHandle().Flush(true);
+    }
+    {
+        // Startup must find the payment from the saved locator without -rescan.
+        auto wallet = CWallet::CreateWalletFromFile("stealthpq-recovery", recovery);
+        BOOST_REQUIRE(wallet);
+        UnregisterValidationInterface(wallet.get());
+        BOOST_CHECK(wallet->GetWalletTx(txid));
+        pos::experimental::MLDSA44Key spending;
+        BOOST_REQUIRE(wallet->GetPQKey(payment.key_id, spending));
+        BOOST_CHECK(spending.IsValid());
+        wallet->GetDBHandle().Flush(true);
+    }
+    ReleaseDirectoryLocks();
 }
 
 BOOST_FIXTURE_TEST_CASE(stealthpq_standard_relay_frames, RegTestingSetup)

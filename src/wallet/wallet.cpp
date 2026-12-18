@@ -33,6 +33,7 @@
 #include <stealth.h>
 #include <timedata.h>
 #include <txmempool.h>
+#include <ui_interface.h>
 #include <util/moneystr.h>
 #include <wallet/fees.h>
 #include <wallet/walletutil.h>
@@ -1120,6 +1121,8 @@ bool CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase,
 
 void CWallet::ChainStateFlushed(const CBlockLocator& loc)
 {
+    LOCK(cs_wallet);
+    if (!m_spq_failed_writes.empty()) return;
     WalletBatch batch(*database);
     batch.WriteBestBlock(loc);
 }
@@ -1766,13 +1769,25 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const CBlockI
         }
 
         bool fExisted = mapWallet.count(tx.GetHash()) != 0;
-        if (fExisted && !fUpdate) return false;
+        if (fExisted && !fUpdate && !m_spq_failed_writes.count(tx.GetHash())) return false;
 
         mapValue_t mapNarr;
         FindStealthTransactions(tx, mapNarr);
         // Rescans use the historical block height, including across activation.
         if (Params().GetConsensus().ArePQRulesActive(pIndex ? pIndex->nHeight : chainActive.Height() + 1)) {
-            ScanStealthPQ(tx);
+            if (!ScanStealthPQ(tx)) {
+                LogPrintf("Cannot save StealthPQ payment in transaction %s. Check wallet storage and rescan.\n", tx.GetHash().GetHex());
+                if (m_spq_failed_writes.empty() && !uiInterface.ThreadSafeMessageBox.empty()) {
+                    uiInterface.ThreadSafeMessageBox(
+                        _("Could not save an incoming StealthPQ payment. Check wallet storage and rescan from the payment block or earlier."),
+                        "", CClientUIInterface::ICON_WARNING);
+                }
+                // A mempool payment gets another scan on confirmation. Only
+                // confirmed failures need to pin the wallet's recovery point.
+                if (pIndex) m_spq_failed_writes.insert(tx.GetHash());
+            } else if (pIndex && !m_spq_failed_writes.empty()) {
+                m_spq_failed_writes.erase(tx.GetHash());
+            }
         }
         
         if (fExisted || IsMine(tx) || IsFromMe(tx))
@@ -2001,6 +2016,7 @@ void CWallet::BlockDisconnected(const std::shared_ptr<const CBlock>& pblock) {
     LOCK2(cs_main, cs_wallet);
 
     for (const CTransactionRef& ptx : pblock->vtx) {
+        m_spq_failed_writes.erase(ptx->GetHash());
         SyncTransaction(ptx);
     }
 }
@@ -2477,8 +2493,8 @@ int64_t CWallet::RescanFromTime(int64_t startTime, const WalletRescanReserver& r
  * exist in the wallet will be updated.
  *
  * Returns null if scan was successful. Otherwise, if a complete rescan was not
- * possible (due to pruning or corruption), returns pointer to the most recent
- * block that could not be scanned.
+ * possible (due to pruning, corruption or a wallet write failure), returns a
+ * pointer to the most recent block that could not be scanned.
  *
  * If pindexStop is not a nullptr, the scan will stop at the block-index
  * defined by pindexStop
@@ -2540,6 +2556,7 @@ CBlockIndex* CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, CBlock
                 }
                 for (size_t posInBlock = 0; posInBlock < block.vtx.size(); ++posInBlock) {
                     AddToWalletIfInvolvingMe(block.vtx[posInBlock], pindex, posInBlock, fUpdate);
+                    if (m_spq_failed_writes.count(block.vtx[posInBlock]->GetHash())) ret = pindex;
                 }
             } else {
                 ret = pindex;
@@ -4903,16 +4920,17 @@ std::vector<stealthpq::Registration> CWallet::ListStealthPQCodes() const
     return result;
 }
 
-void CWallet::ScanStealthPQ(const CTransaction& tx)
+bool CWallet::ScanStealthPQ(const CTransaction& tx)
 {
     AssertLockHeld(cs_wallet);
     LOCK(cs_KeyStore);
-    if (m_spq_profiles.empty() || !stealthpq::SupportsReceivingCodes(Params().NetworkIDString())) return;
+    if (m_spq_profiles.empty() || !stealthpq::SupportsReceivingCodes(Params().NetworkIDString())) return true;
     // Skip expensive decapsulation for announcements with no possible payment.
     if (std::none_of(tx.vout.begin(), tx.vout.end(), [](const CTxOut& out) {
             uint256 id;
             return out.nValue > 0 && ExtractPQKeyId(out.scriptPubKey, id);
-        })) return;
+        })) return true;
+    bool saved = true;
     for (const auto& out : tx.vout) {
         stealthpq::Bytes ciphertext;
         if (out.nValue != 0 || !stealthpq::ReadAnnouncement(out.scriptPubKey, ciphertext)) continue;
@@ -4926,12 +4944,16 @@ void CWallet::ScanStealthPQ(const CTransaction& tx)
                     return payment.nValue > 0 && payment.scriptPubKey == script;
                 })) continue;
             stealthpq::Child child{entry.first, ciphertext, std::move(pub)};
-            if (!WalletBatch(*database).WriteStealthPQChild(id, child)) {
-                LogPrintf("Cannot persist StealthPQ child for transaction %s. Rescan the wallet.\n", tx.GetHash().GetHex());
+            WalletBatch batch(*database);
+            if (!batch.TxnBegin() || !batch.WriteStealthPQChild(id, child) || !batch.TxnCommit(true)) {
+                batch.TxnAbort();
+                saved = false;
+                continue;
             }
             m_spq_children.emplace(id, std::move(child));
         }
     }
+    return saved;
 }
 
 StealthPQReceiveStatus CWallet::CreateStealthPQAddress(const std::string& label, const uint256& request, uint256& id)
@@ -6090,6 +6112,11 @@ std::shared_ptr<CWallet> CWallet::CreateWalletFromFile(const std::string& name, 
                 return nullptr;
             }
             walletInstance->ScanForWalletTransactions(pindexRescan, nullptr, reserver, true);
+            LOCK(walletInstance->cs_wallet);
+            if (!walletInstance->m_spq_failed_writes.empty()) {
+                InitError(_("Could not save incoming StealthPQ payments during wallet recovery. Check wallet storage and restart."));
+                return nullptr;
+            }
         }
         LogPrintf(" rescan      %15dms\n", GetTimeMillis() - nStart);
         walletInstance->ChainStateFlushed(chainActive.GetLocator());

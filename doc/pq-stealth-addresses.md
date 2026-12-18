@@ -125,6 +125,7 @@ The existing block and script rules handle both transactions. No new opcode, con
 | Registration is conflicted or its block disconnected | Stop sharing the code. Check `getstealthpqcode` after reconfirmation. A change in registration height changes the code. |
 | Registration block unavailable | The sender needs that block on disk. Check sync and pruning, then use a node with the required block. |
 | Profile missing or invalid | Check the network and exact code. Ask the receiver for the current confirmed code. |
+| The wallet could not save an incoming payment | Check free space and wallet storage permissions. Once storage is working, run `rescanblockchain` from the payment height or earlier. If the failure occurred during normal sync, restarting also retries confirmed payments from the last saved sync point. |
 | A receipt is missing after restore | Load a full backup made after registration, sync and run `rescanblockchain` from the registration height or earlier. The required blocks must be available. |
 
 ## Privacy and key security
@@ -132,11 +133,11 @@ The existing block and script rules handle both transactions. No new opcode, con
 - Anyone with the code can locate and read its registration. The registration transaction, funding inputs, announcement, payment amounts, destinations and later spends are public. A sender can link their own payment to the code. Timing, coin selection and spending several outputs together can reveal additional links.
 - A shared matrix makes spent StealthPQ public keys recognizable as a group. The code does not provide transaction anonymity.
 - To detect receipts while locked, the wallet stores the scan seed and read key outside spending-key encryption. Someone with a wallet database or backup can identify receipts. Protect every copy even when the wallet is encrypted.
-- StealthPQ uses a custom related-key construction with a shared matrix and additive secret vectors. It has no independent security audit or proof of key isolation. Exposure of one derived private key, especially together with a sender's adjustment, may compromise related keys. If you suspect exposure, stop using the profile and move funds to fresh, independently generated keys.
+- StealthPQ derives related keys using a shared matrix and additive secret vectors. Exposure of one derived private key, especially together with a sender's adjustment, may compromise related keys. If you suspect exposure, stop using the profile and move funds to fresh, independently generated keys.
 
 ## Verification
 
-The wallet suite checks the mainnet activation boundary, network-specific codes, profile authentication, distinct destinations, spending keys and standard relay limits. Verge-Qt tests cover activation, the receiving-code manager, pasting a code and confirming or cancelling a send. The two-node functional test covers registration, a chain reorganization, locked-wallet discovery, backup restoration, restart and spending. Run it against a local build using the following command.
+The wallet suite checks the mainnet activation boundary, network-specific codes, profile authentication, distinct destinations, spending keys and standard relay limits. It also forces a database write failure and verifies that both a rescan and a restart recover the payment and its spending key. Verge-Qt tests cover activation, the receiving-code manager, pasting a code and confirming or cancelling a send. The two-node functional test covers registration, a chain reorganization, locked-wallet discovery, backup restoration, restart and spending. Run it against a local build using the following command.
 
 ```sh
 python test/functional/wallet_stealthpq.py --mode=native

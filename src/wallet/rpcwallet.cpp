@@ -4159,7 +4159,7 @@ UniValue rescanblockchain(const JSONRPCRequest& request)
         stopBlock = pindexStop ? pindexStop : pChainTip;
     }
     else {
-        throw JSONRPCError(RPC_MISC_ERROR, "Rescan failed. Potentially corrupted data files.");
+        throw JSONRPCError(RPC_MISC_ERROR, "Rescan failed. Check the debug log for block read or wallet write errors.");
     }
     UniValue response(UniValue::VOBJ);
     response.pushKV("start_height", pindexStart->nHeight);

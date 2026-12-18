@@ -14,9 +14,43 @@ from test_framework.util import assert_equal, assert_raises_rpc_error
 
 class PoSInfoTest(VergeTestFramework):
     def set_test_params(self):
-        self.num_nodes = 1
+        self.num_nodes = 2
         self.setup_clean_chain = True
-        self.extra_args = [["-without-tor", "-posactivationheight=1500"]]
+        self.extra_args = [["-without-tor", "-posactivationheight=1500"],
+                           ["-without-tor", "-posactivationheight=721"]]
+
+    def setup_network(self):
+        # Keep the empty-stake chain separate from the normal activation test.
+        self.setup_nodes()
+
+    def check_empty_snapshot(self):
+        node = self.nodes[1]
+        node.setstaking(False)
+        mining = node.getnewaddress("mining", "legacy")
+        # The initial snapshot is taken two 120-slot epochs before height 721.
+        for count in [100] * 4 + [80]:
+            node.generatetoaddress(count, mining)
+        stats = node.getposnetworkstats()
+        assert_equal(stats["eligible_snapshot"]["available"], False)
+        assert_equal(stats["health"]["status"], "ok")
+        snapshot_block = node.generatetoaddress(1, mining)[0]
+        stats = node.getposnetworkstats()
+        assert_equal(stats["eligible_snapshot"]["available"], True)
+        assert_equal(stats["eligible_snapshot"]["bonds"], 0)
+        assert_equal(stats["health"]["flags"], ["empty_snapshot"])
+        assert_equal(stats["health"]["status"], "warning")
+        node.invalidateblock(snapshot_block)
+        assert_equal(node.getposnetworkstats()["health"]["flags"], [])
+        node.reconsiderblock(snapshot_block)
+        for count in [100, 100, 39]:
+            node.generatetoaddress(count, mining)
+        assert_equal(node.getblockcount(), 720)
+        tip_time = node.getblockheader(node.getbestblockhash())["time"]
+        node.setmocktime(tip_time + 600)
+        stats = node.getposnetworkstats()
+        assert_equal(stats["next_block_proof"], "pos")
+        assert_equal(stats["health"]["status"], "warning")
+        assert_equal(set(stats["health"]["flags"]), {"empty_snapshot", "stale_tip"})
 
     def check_counts(self, bonds, rewards, withdrawals):
         self.check_pq_contract()
@@ -146,6 +180,8 @@ class PoSInfoTest(VergeTestFramework):
         return finalized
 
     def run_test(self):
+        self.log.info("An empty initial snapshot warns before activation and while waiting for PoS")
+        self.check_empty_snapshot()
         node = self.nodes[0]
         node.setstaking(False)
         pow_info = node.getblockchaininfo()
@@ -203,8 +239,18 @@ class PoSInfoTest(VergeTestFramework):
         assert_equal(stats["rules"]["next_block_max_bytes"], 8000000)
         self.check_pq_contract()  # Last PoW tip describes the first PQPoS candidate.
         assert_equal(stats["bonds"]["eligible"]["count"], 2)
-        self.timestamp = node.getblockheader(node.getbestblockhash())["time"] // 30 * 30
+        tip_time = node.getblockheader(node.getbestblockhash())["time"]
+        deadline = tip_time + stats["health"]["thresholds"]["stale_tip_seconds"]
+        node.setmocktime(deadline)
+        assert_equal(node.getposnetworkstats()["health"]["flags"], [])
+        node.setmocktime(deadline + 1)
+        assert_equal(node.getposnetworkstats()["health"]["flags"], ["stale_tip"])
+        self.timestamp = deadline // 30 * 30
         first_pos = self.stake()
+        first_stats = node.getposnetworkstats()
+        assert_equal(first_stats["health"]["status"], "ok")
+        # The delay deliberately skipped the first six slots of epoch zero.
+        assert_equal(first_stats["production"]["missed_slots"], 6)
         self.check_block(first_pos)
         assert_equal(node.getposinfo()["active"], True)
         assert_equal(self.check_finality_protection(), {})
@@ -227,7 +273,7 @@ class PoSInfoTest(VergeTestFramework):
         assert_equal(later["bestblockhash"], stats["bestblockhash"])
         assert_equal(later["bonds"], stats["bonds"])
         assert_equal(later["production"]["tip_slot_lag"], 4)
-        assert_equal(later["production"]["missed_slots"], 3)
+        assert_equal(later["production"]["missed_slots"], first_stats["production"]["missed_slots"] + 3)
         node.setmocktime(self.timestamp + 121 * 30)
         later = node.getposnetworkstats()
         assert_equal(later["production"]["clock_epoch"], 1)

@@ -219,6 +219,49 @@ BOOST_AUTO_TEST_CASE(track_bonds_snapshots_and_undo)
     BOOST_CHECK(state.FindBond(bond_outpoint) == nullptr);
 }
 
+BOOST_AUTO_TEST_CASE(spent_bond_undo_restores_state_and_allows_replay)
+{
+    auto params = Params().GetConsensus();
+    params.nPoSBondRulesHeight = 1;
+    params.nPoSActivationHeight = 1000;
+    pos::State state;
+    CMutableTransaction create;
+    create.vin.emplace_back(COutPoint(uint256S("10"), 0));
+    create.vout.emplace_back(params.nPoSMinStake, pos::GetBondScript(MakeBond()));
+    const COutPoint outpoint(create.GetHash(), 0);
+    const CBlock parent = MakeBlock({MakeCoinbase(), MakeTransactionRef(create)});
+    pos::StateUndo creation;
+    BOOST_REQUIRE(state.ApplyBlock(parent, 1, false, 0, 0, params, creation));
+    BOOST_REQUIRE(state.FindBond(outpoint) != nullptr);
+    const uint256 before = SerializeHash(state);
+
+    CMutableTransaction spend;
+    spend.vin.emplace_back(outpoint);
+    spend.vout.emplace_back(params.nPoSMinStake, CScript() << OP_TRUE);
+    CBlock block = MakeBlock({MakeCoinbase(), MakeTransactionRef(spend)});
+    block.hashPrevBlock = parent.GetHash();
+    pos::StateUndo undo;
+    BOOST_REQUIRE(state.ApplyBlock(block, 2, false, 0, 0, params, undo));
+    BOOST_CHECK(state.FindBond(outpoint) == nullptr);
+    BOOST_REQUIRE_EQUAL(undo.removed_bonds.size(), 1U);
+    BOOST_REQUIRE_EQUAL(undo.added_retired_bonds.size(), 1U);
+    BOOST_CHECK(undo.added_retired_bonds.front() == outpoint);
+    const uint256 after = SerializeHash(state);
+
+    // A persisted disconnect must also remove the retirement marker. Leaving
+    // it behind would prevent the same bond from being spent on reconnect.
+    CDataStream journal(SER_DISK, CLIENT_VERSION);
+    journal << undo;
+    pos::StateUndo restored;
+    journal >> restored;
+    BOOST_REQUIRE(state.UndoBlock(restored));
+    BOOST_CHECK(state.FindBond(outpoint) != nullptr);
+    BOOST_CHECK(SerializeHash(state) == before);
+    pos::StateUndo replay;
+    BOOST_REQUIRE(state.ApplyBlock(block, 2, false, 0, 0, params, replay));
+    BOOST_CHECK(SerializeHash(state) == after);
+}
+
 BOOST_AUTO_TEST_CASE(mainnet_initial_snapshot_exact_maturity_cutoff_and_replay)
 {
     const auto main = CreateChainParams(CBaseChainParams::MAIN);

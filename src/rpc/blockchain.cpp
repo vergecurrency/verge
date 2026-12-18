@@ -2313,8 +2313,16 @@ static void AddPoSNetworkHealth(UniValue& result, const CBlockIndex* tip,
     if (syncing) {
         flags.push_back("initial_sync");
     } else {
-        if (params.IsPoSActive(tip->nHeight) && now - tip->nTime > stale_seconds) flags.push_back("stale_tip");
-        if (params.IsPoSActive(tip->nHeight + 1) && !result["eligible_snapshot"]["available"].get_bool()) flags.push_back("missing_snapshot");
+        // The last PoW tip can itself go stale while waiting for the first PoS block.
+        const bool next_pos = params.IsPoSActive(tip->nHeight + 1);
+        if (next_pos && now - tip->nTime > stale_seconds) flags.push_back("stale_tip");
+        const UniValue& snapshot = result["eligible_snapshot"];
+        if (!snapshot["available"].get_bool()) {
+            if (next_pos) flags.push_back("missing_snapshot");
+        } else if (snapshot["bonds"].get_int64() == 0) {
+            // The initial snapshot is known before activation. Warn as soon as it is empty.
+            flags.push_back("empty_snapshot");
+        }
         if (!production["clock_behind_tip"].isNull() && production["clock_behind_tip"].get_bool()) flags.push_back("clock_behind_tip");
         const UniValue& lag = result["finality"]["wallclock_lag_epochs"];
         if (!lag.isNull() && lag.get_int64() > 3) flags.push_back("finality_delayed");
@@ -2344,6 +2352,7 @@ static UniValue getposnetworkstats(const JSONRPCRequest& request)
             "Bond lifecycle groups are disjoint counts and XVG amounts. Unbonding UTXO totals and mempool transactions are not included.\n"
             "Voting reports latest stored support for individual source/target checkpoint links, not online stake.\n"
             "Production separates the chain-tip epoch from the wall-clock epoch; missed slots exclude the open slot.\n"
+            "Health flags include empty_snapshot as soon as the stake snapshot is empty and stale_tip while waiting for the first or subsequent PoS blocks.\n"
             "Results include network, height, bestblockhash, state_block_hash, rules, bonds, eligible_snapshot, voting, finality and production.\n"
             "Chain-derived aggregates are cached for one tip. Collectors must store history and roll back unfinalized reorganizations.\n"
             + HelpExampleCli("getposnetworkstats", "")

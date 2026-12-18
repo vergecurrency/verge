@@ -547,10 +547,14 @@ require an observed switch to a different branch. The current `getchaintips`
 inventory is not a historical replacement rate.
 
 `health` reports `scope: "local_observer"`, status (`ok`, `syncing`, `warning`),
-and reason-coded flags: `initial_sync`, `stale_tip`, `missing_snapshot`,
-`clock_behind_tip`, `finality_delayed`, `low_checkpoint_participation`, and
-`utxo_index_unavailable`. The response includes display thresholds: a stale
-tip after six slot intervals, finality lag above three epochs, and a half-epoch
+and reason-coded flags including `initial_sync`, `stale_tip`, `missing_snapshot`,
+`empty_snapshot`, `clock_behind_tip`, `finality_delayed`, `low_checkpoint_participation`, and
+`utxo_index_unavailable`. An available stake snapshot with no bonds triggers
+`empty_snapshot` as soon as the snapshot is taken, including before activation.
+If the next block requires PoS and the snapshot is unavailable, the flag is
+`missing_snapshot`. A tip older than six slot intervals triggers `stale_tip`
+starting with the last PoW block, so a delayed first PoS block is visible.
+Other thresholds include finality lag above three epochs and a half-epoch
 grace period before reporting low current-checkpoint support. Initial sync
 suppresses normal chain-health alarms. These monitoring thresholds are not
 consensus rules or proof that every observer sees the same network condition.
