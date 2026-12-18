@@ -23,6 +23,9 @@ namespace stealthpq {
 
 constexpr size_t MAX_CODE_LENGTH = 108;
 using Bytes = std::vector<unsigned char>;
+using ScanSeed = std::vector<unsigned char, secure_allocator<unsigned char>>;
+
+enum class ScanStatus { NO_PROFILES, UNLOCK_REQUIRED, INCOMPLETE, CURRENT };
 
 enum class DerivationFormat : uint8_t {
     PRERELEASE = 0,
@@ -35,7 +38,7 @@ struct Profile {
     uint256 root;
     uint256 read_key;
     uint256 commitment;
-    Bytes scan_seed;
+    ScanSeed scan_seed;
     Bytes master;
     DerivationFormat derivation{DerivationFormat::NETWORK_SCOPED};
     std::shared_ptr<evp_pkey_st> scan_key; // Derived in memory, never serialized.

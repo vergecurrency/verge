@@ -284,10 +284,10 @@ public:
     }
 
     template <typename K>
-    bool Exists(const K& key)
+    bool Exists(const K& key, bool on_error = false)
     {
         if (!pdb)
-            return false;
+            return on_error;
 
         // Key
         CDataStream ssKey(SER_DISK, CLIENT_VERSION);
@@ -300,7 +300,8 @@ public:
 
         // Clear memory
         memory_cleanse(datKey.get_data(), datKey.get_size());
-        return (ret == 0);
+        if (ret == DB_NOTFOUND) return false;
+        return ret == 0 || on_error;
     }
 
     Dbc* GetCursor()

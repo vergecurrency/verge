@@ -2700,6 +2700,9 @@ static UniValue backupwallet(const JSONRPCRequest& request)
 
     std::string strDest = request.params[0].get_str();
     if (!pwallet->BackupWallet(strDest)) {
+        if (pwallet->StealthPQBackupBlocked()) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "StealthPQ encryption cleanup is incomplete. Check wallet storage and unlock the wallet before retrying the backup.");
+        }
         throw JSONRPCError(RPC_WALLET_ERROR, "Error: Wallet backup failed!");
     }
 
@@ -2778,6 +2781,7 @@ static UniValue walletpassphrase(const JSONRPCRequest& request)
             "\nNote:\n"
             "Issuing the walletpassphrase command while the wallet is already unlocked will set a new unlock\n"
             "time that overrides the old one.\n"
+            "Returns null on success, or a warning object if the wallet unlocked but StealthPQ scanning is incomplete.\n"
             "\nExamples:\n"
             "\nUnlock the wallet for 60 seconds\n"
             + HelpExampleCli("walletpassphrase", "\"my pass phrase\" 60") +
@@ -2826,10 +2830,15 @@ static UniValue walletpassphrase(const JSONRPCRequest& request)
 
     pwallet->TopUpKeyPool();
 
-    pwallet->CatchUpStealthPQ();
+    const bool scan_complete = pwallet->CatchUpStealthPQ();
     pwallet->nRelockTime = GetTime() + nSleepTime;
     RPCRunLater(strprintf("lockwallet(%s)", pwallet->GetName()), std::bind(LockWallet, pwallet), nSleepTime);
 
+    if (!scan_complete) {
+        UniValue result(UniValue::VOBJ);
+        result.pushKV("warning", "Wallet unlocked, but the StealthPQ scan is incomplete. Check wallet storage and block availability, then unlock again. Some payments may be missing.");
+        return result;
+    }
     return NullUniValue;
 }
 
@@ -3217,6 +3226,7 @@ static UniValue getwalletinfo(const JSONRPCRequest& request)
             "{\n"
             "  \"walletname\": xxxxx,             (string) the wallet name\n"
             "  \"walletversion\": xxxxx,          (numeric) the wallet version\n"
+            "  \"stealthpq_scan_status\": \"...\", (string) no_profiles, unlock_required, incomplete or current\n"
             "  \"pq_internal_keypool_size\": n,   (numeric) unused pre-generated PQ internal keys\n"
             "  \"pq_backed_up_internal_keys\": n, (numeric) internal keys covered by a successful full backup\n"
             "  \"pq_backup_required\": bool,      (boolean) a new full backup is needed before automatic PQ key use\n"
@@ -3249,6 +3259,12 @@ static UniValue getwalletinfo(const JSONRPCRequest& request)
     size_t kpExternalSize = pwallet->KeypoolCountExternalKeys();
     obj.pushKV("walletname", pwallet->GetName());
     obj.pushKV("walletversion", pwallet->GetVersion());
+    switch (pwallet->GetStealthPQScanStatus()) {
+    case stealthpq::ScanStatus::NO_PROFILES: obj.pushKV("stealthpq_scan_status", "no_profiles"); break;
+    case stealthpq::ScanStatus::UNLOCK_REQUIRED: obj.pushKV("stealthpq_scan_status", "unlock_required"); break;
+    case stealthpq::ScanStatus::INCOMPLETE: obj.pushKV("stealthpq_scan_status", "incomplete"); break;
+    case stealthpq::ScanStatus::CURRENT: obj.pushKV("stealthpq_scan_status", "current"); break;
+    }
     obj.pushKV("balance",       ValueFromAmount(pwallet->GetBalance()));
     obj.pushKV("unconfirmed_balance", ValueFromAmount(pwallet->GetUnconfirmedBalance()));
     obj.pushKV("immature_balance",    ValueFromAmount(pwallet->GetImmatureBalance()));

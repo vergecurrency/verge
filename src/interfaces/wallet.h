@@ -32,7 +32,7 @@ enum class OutputType;
 struct CRecipient;
 struct WalletPQMigration;
 
-namespace stealthpq { struct Registration; }
+namespace stealthpq { struct Registration; enum class ScanStatus; }
 
 namespace interfaces {
 
@@ -315,6 +315,7 @@ public:
 
     //! Get committed legacy-to-PQ transfers without copying unrelated transactions.
     virtual std::vector<WalletTx> getLegacyPQMigrationTxs() = 0;
+    virtual stealthpq::ScanStatus getStealthPQScanStatus() const = 0;
 };
 
 //! Tracking object returned by CreateTransaction and passed to CommitTransaction.

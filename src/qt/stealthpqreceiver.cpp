@@ -39,6 +39,10 @@ void ShowReceiver(QWidget* parent, WalletModel& model)
         "Back up this wallet after each registration. A seed phrase alone cannot restore these payments."), &dialog);
     instructions->setWordWrap(true);
     layout->addWidget(instructions);
+    auto* scan_warning = new QLabel(&dialog);
+    scan_warning->setObjectName("StealthPQScanWarning");
+    scan_warning->setWordWrap(true);
+    layout->addWidget(scan_warning);
     auto* profiles = new QComboBox(&dialog);
     layout->addWidget(profiles);
     auto* code = new QPlainTextEdit(&dialog);
@@ -63,6 +67,11 @@ void ShowReceiver(QWidget* parent, WalletModel& model)
             QObject::tr("This wallet has no registered codes."));
     };
     const auto refresh = [&](const QString& selected) {
+        const auto scan = model.wallet().getStealthPQScanStatus();
+        const bool needs_unlock = scan == stealthpq::ScanStatus::UNLOCK_REQUIRED;
+        scan_warning->setText(needs_unlock ? QObject::tr("Unlock the wallet to scan for incoming StealthPQ payments.") :
+            QObject::tr("StealthPQ scan incomplete. Some payments may be missing. Check wallet storage and block availability, then unlock again or rescan."));
+        scan_warning->setVisible(needs_unlock || scan == stealthpq::ScanStatus::INCOMPLETE);
         const QSignalBlocker blocker(profiles);
         profiles->clear();
         for (const auto& entry : model.wallet().listStealthPQCodes()) {

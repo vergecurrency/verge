@@ -772,18 +772,21 @@ private:
     std::map<uint256, wallet_mnemonic::HDKeyMetadata> m_pq_hd_keys GUARDED_BY(cs_wallet);
     std::set<uint256> m_pq_receive_pool GUARDED_BY(cs_wallet);
     std::map<uint256, stealthpq::Profile> m_spq_profiles GUARDED_BY(cs_KeyStore);
-    std::map<uint256, stealthpq::Child> m_spq_children GUARDED_BY(cs_KeyStore);
+    using StealthPQChildren = std::map<uint256, stealthpq::Child>;
+    StealthPQChildren m_spq_children GUARDED_BY(cs_KeyStore);
     std::map<uint256, stealthpq::Bytes> m_spq_crypted_profiles GUARDED_BY(cs_KeyStore);
     std::map<uint256, stealthpq::Bytes> m_spq_crypted_children GUARDED_BY(cs_KeyStore);
     CKeyingMaterial m_spq_view_key GUARDED_BY(cs_KeyStore);
     bool m_spq_scan_pending GUARDED_BY(cs_wallet){false};
     bool EncryptStealthPQRecords(WalletBatch& batch, const CKeyingMaterial& view_key);
     bool UnlockStealthPQ(const CKeyingMaterial& master);
-    void RewriteStealthPQRecords();
+    void RewriteStealthPQRecords(bool force = false);
     bool WriteStealthPQProfile(WalletBatch& batch, const uint256& txid, const stealthpq::Profile& profile);
-    // Never advance the on-disk sync point past a confirmed payment we could not save.
-    std::set<uint256> m_spq_failed_writes GUARDED_BY(cs_wallet);
-    bool ScanStealthPQ(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    // Keep both recovery cursors behind any confirmed transaction we could not scan or save.
+    std::set<uint256> m_spq_failed_scans GUARDED_BY(cs_wallet);
+    bool ScanStealthPQ(const CTransaction& tx, StealthPQChildren& receipts, bool& known) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool WriteStealthPQChildren(WalletBatch& batch, const StealthPQChildren& receipts) EXCLUSIVE_LOCKS_REQUIRED(cs_KeyStore);
+    bool AddToWalletImpl(const CWalletTx& wtx, bool flush, const stealthpq::Profile* profile, const StealthPQChildren* receipts);
     std::map<uint256, uint256> m_stealth_pq_requests GUARDED_BY(cs_wallet);
     bool GetPQHDAccountSeed(const uint256& id, CKeyingMaterial& account_seed) const;
     bool TopUpPQHDPool(uint32_t branch, size_t target);
@@ -1000,7 +1003,9 @@ public:
     bool LoadStealthPQChild(const uint256& id, const stealthpq::Child& child);
     bool LoadCryptedStealthPQRecord(const uint256& id, bool profile, stealthpq::Bytes record);
     bool CatchUpStealthPQ();
+    stealthpq::ScanStatus GetStealthPQScanStatus() const;
     bool StealthPQScanNeedsUnlock() const;
+    bool StealthPQBackupBlocked() const;
     std::vector<stealthpq::Registration> ListStealthPQCodes() const;
     bool GeneratePQKey(uint256& id, bool internal = false);
     StealthPQReceiveStatus CreateStealthPQAddress(const std::string& label, const uint256& request, uint256& id);

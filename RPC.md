@@ -254,9 +254,23 @@ check the registration again. Reconfirmation at a new height changes the code.
 
 The sender needs the registration block on disk. Unlock an encrypted receiving
 wallet once after startup to catch up on payments. It continues scanning through
-later locks in the same session. Use `gettransaction` or
-`listunspent` to inspect receipts. The [StealthPQ guide](doc/pq-stealth-addresses.md)
-covers relay policy, recovery, privacy and key security.
+later locks in the same session. Use `gettransaction` or `listunspent` to inspect receipts.
+
+Check `getwalletinfo.stealthpq_scan_status` before relying on the receiving balance.
+
+| Status | Meaning |
+| --- | --- |
+| `no_profiles` | This wallet has no StealthPQ receiving profiles. |
+| `unlock_required` | Unlock once after startup to begin scanning. |
+| `incomplete` | Some payments may be missing. Check wallet storage, cryptographic support and block availability. Retry the unlock or rescan from before the first missed payment. |
+| `current` | StealthPQ has no pending catch-up or recorded scan failures. Check node synchronization and transaction confirmations separately. |
+
+`walletpassphrase` normally returns `null`. If unlocking succeeds but catch-up
+fails, it returns an object with a `warning` field. The wallet remains unlocked
+for the requested timeout. `backupwallet` refuses to copy a wallet that still
+needs StealthPQ encryption cleanup. Unlock again to retry cleanup, then make a
+new backup. The [StealthPQ guide](doc/pq-stealth-addresses.md) covers recovery,
+privacy and key security.
 
 For ordinary PQ invoice addresses issued by `getnewpqrequestaddress` or retrieved
 by `getpqrequestaddress`, use `sendtoaddress`.

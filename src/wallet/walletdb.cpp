@@ -49,9 +49,9 @@ bool WalletBatch::ErasePurpose(const std::string& strAddress)
     return EraseIC(std::make_pair(std::string("purpose"), strAddress));
 }
 
-bool WalletBatch::WriteTx(const CWalletTx& wtx)
+bool WalletBatch::WriteTx(const CWalletTx& wtx, bool overwrite)
 {
-    return WriteIC(std::make_pair(std::string("tx"), wtx.GetHash()), wtx);
+    return WriteIC(std::make_pair(std::string("tx"), wtx.GetHash()), wtx, overwrite);
 }
 
 bool WalletBatch::EraseTx(uint256 hash)
@@ -185,7 +185,8 @@ bool WalletBatch::WriteStealthPQScanPoint(const CBlockLocator& locator)
 
 bool WalletBatch::NeedsStealthPQRewrite()
 {
-    return m_batch.Exists(std::string("spqrewrite"));
+    // Allow a backup only when we can positively establish marker absence.
+    return m_batch.Exists(std::string("spqrewrite"), /*on_error=*/true);
 }
 
 bool WalletBatch::SetStealthPQRewrite(bool needed)

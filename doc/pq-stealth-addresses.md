@@ -127,6 +127,8 @@ The existing block and script rules handle both transactions. No new opcode, con
 | Registration block unavailable | The sender needs that block on disk. Check sync and pruning, then use a node with the required block. |
 | Profile missing or invalid | Check the network and exact code. Ask the receiver for the current confirmed code. |
 | The wallet could not save an incoming payment | Check free space and wallet storage permissions. Once storage is working, run `rescanblockchain` from the payment height or earlier. If the failure occurred during normal sync, restarting also retries confirmed payments from the last saved sync point. |
+| The code manager reports an incomplete scan | Some payments may be missing. Check storage, cryptographic support and block availability, then unlock again or rescan from before the affected payment. Check `getwalletinfo` for [StealthPQ scan status](../RPC.md#stealthpq-receiving-codes). |
+| Backup is blocked for encryption cleanup | Check available disk space and wallet storage, then unlock to retry cleanup. Wait for `backupwallet` to succeed before sharing a code. |
 | A receipt is missing after restore | Load a full backup made after registration, sync and unlock if the wallet is encrypted. If necessary, run `rescanblockchain` from the registration height or earlier. The required blocks must be available. |
 
 ## Privacy and key security
@@ -139,7 +141,7 @@ The existing block and script rules handle both transactions. No new opcode, con
 
 ## Verification
 
-The wallet suite checks the mainnet activation boundary, network-specific codes, profile authentication, distinct destinations, spending keys and standard relay limits. It also forces a database write failure and verifies that both a rescan and a restart recover the payment and its spending key. Verge-Qt tests cover activation, the receiving-code manager, pasting a code and confirming or cancelling a send. The two-node functional test covers registration, a chain reorganization, locked-wallet discovery, backup restoration, restart and spending. Run it against a local build using the following command.
+The wallet suite checks the mainnet activation boundary, network-specific codes, profile authentication, distinct destinations, spending keys and standard relay limits. It also covers scan failures, interrupted encryption cleanup and failed writes to either the receipt or transaction record. It checks that a rescan or restart recovers the payment and its spending key. Verge-Qt tests cover activation, the receiving-code manager, pasting a code and confirming or cancelling a send. The two-node functional test covers registration, a chain reorganization, locked-wallet discovery, backup restoration, restart and spending. Run it against a local build using the following command.
 
 ```sh
 python test/functional/wallet_stealthpq.py --mode=native

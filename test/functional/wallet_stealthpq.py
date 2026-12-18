@@ -273,6 +273,7 @@ class StealthPQTest(VergeTestFramework):
         self.start_node(1, strict + ["-datacarriersize=83"])
         connect_nodes_bi(self.nodes, 0, 1)
         timestamp, destination = activate_pos(folder, producer, receiver)
+        assert_equal(receiver.getwalletinfo()["stealthpq_scan_status"], "no_profiles")
         assert_raises_rpc_error(-13, "walletpassphrase", receiver.getnewstealthpqcode)
         receiver.walletpassphrase(WALLET_PASSWORD, 600)
 
@@ -353,6 +354,7 @@ class StealthPQTest(VergeTestFramework):
         assert b"\x0aspqprofile" not in backup
         assert payload[4:36] not in backup
         receiver.walletlock()
+        assert_equal(receiver.getwalletinfo()["stealthpq_scan_status"], "current")
 
         self.log.info("Pay the same code twice through verge-cli and check automatic discovery")
         payments = [producer.cli.sendtostealthpqaddress(address=code, amount=amount) for amount in (100, 200)]
@@ -382,13 +384,16 @@ class StealthPQTest(VergeTestFramework):
         connect_nodes_bi(self.nodes, 0, 1)
         restored = receiver.get_wallet_rpc(restored_dir.name)
         assert_equal(received(restored), [])
+        assert_equal(restored.getwalletinfo()["stealthpq_scan_status"], "unlock_required")
         locked = restored.getstealthpqcode(txid)
         assert_equal(locked["status"], "locked")
         assert "code" not in locked
         assert_raises_rpc_error(-13, "Unlock the wallet once after startup", restored.rescanblockchain, 1500)
         assert_raises_rpc_error(-14, "passphrase entered was incorrect", restored.walletpassphrase, "wrong", 600)
         assert_equal(received(restored), [])
-        restored.walletpassphrase(WALLET_PASSWORD, 600)
+        assert_equal(restored.getwalletinfo()["stealthpq_scan_status"], "unlock_required")
+        assert_equal(restored.walletpassphrase(WALLET_PASSWORD, 600), None)
+        assert_equal(restored.getwalletinfo()["stealthpq_scan_status"], "current")
         assert_equal(restored.getstealthpqcode(txid), dict(ready, confirmations=2))
         assert_equal(received(restored), coins)
         restored.backupwallet(str(folder / "received.dat"))

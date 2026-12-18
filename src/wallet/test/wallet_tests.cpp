@@ -6,7 +6,11 @@
 #include <wallet/wallet.h>
 
 #include <algorithm>
+#include <fstream>
+#include <iterator>
 #include <limits>
+#include <type_traits>
+#include <openssl/evp.h>
 #include <memory>
 #include <set>
 #include <stdint.h>
@@ -48,6 +52,8 @@ BOOST_FIXTURE_TEST_SUITE(wallet_tests, WalletTestingSetup)
 
 BOOST_FIXTURE_TEST_CASE(stealthpq_mainnet_activation_and_payment, RegTestingSetup)
 {
+    static_assert(std::is_same<decltype(stealthpq::Profile::scan_seed)::allocator_type,
+                               secure_allocator<unsigned char>>::value, "StealthPQ scan seeds must use cleansing storage");
     const auto mainnet = CreateChainParams("main");
     const auto testnet = CreateChainParams("test");
     const int height = mainnet->GetConsensus().nPoSBondRulesHeight;
@@ -214,6 +220,39 @@ BOOST_FIXTURE_TEST_CASE(stealthpq_failed_write_rescan_and_restart, TestChain100S
         CBlockIndex* const tip = chainActive.Tip();
         BOOST_REQUIRE(tip->GetBlockHash() == block.GetHash());
 
+        // An unrelated valid profile has no match. A provider failure must
+        // instead stop both cursors, even when this is the only transaction.
+        for (bool unavailable : {false, true}) {
+            const auto name = unavailable ? "stealthpq-provider.dat" : "stealthpq-unrelated.dat";
+            CWallet probe(name, WalletDatabase::Create(GetDataDir() / name));
+            BOOST_REQUIRE(probe.LoadWallet(first_run) == DBErrors::LOAD_OK);
+            auto view = profile;
+            view.scan_key.reset();
+            if (unavailable) {
+                // A key with no decapsulation operation simulates a failing
+                // provider without modifying global OpenSSL configuration.
+                view.scan_key.reset(EVP_PKEY_new(), EVP_PKEY_free);
+                BOOST_REQUIRE(view.scan_key);
+            } else {
+                view.scan_seed[0] ^= 1;
+                BOOST_REQUIRE(stealthpq::CacheScanKey(view));
+            }
+            BOOST_REQUIRE(probe.LoadStealthPQProfile(profile_id, view));
+            probe.ChainStateFlushed(chainActive.GetLocator(before));
+            probe.BlockConnected(std::make_shared<const CBlock>(block), tip, {});
+            probe.ChainStateFlushed(chainActive.GetLocator());
+            BOOST_CHECK(!probe.HavePQKey(payment.key_id));
+            BOOST_CHECK(!probe.GetWalletTx(txid));
+            BOOST_CHECK(probe.GetStealthPQScanStatus() == (unavailable ? stealthpq::ScanStatus::INCOMPLETE : stealthpq::ScanStatus::CURRENT));
+            CBlockLocator point;
+            const auto expected = chainActive.GetLocator(unavailable ? before : tip);
+            BOOST_REQUIRE(WalletBatch(probe.GetDBHandle()).ReadBestBlock(point));
+            BOOST_CHECK(point.vHave == expected.vHave);
+            BOOST_REQUIRE(WalletBatch(probe.GetDBHandle()).ReadStealthPQScanPoint(point));
+            BOOST_CHECK(point.vHave == expected.vHave);
+            probe.GetDBHandle().Flush(true);
+        }
+
         // Occupy the no-overwrite DB key after load to force a real write failure.
         // Remove the test record before reopening the database.
         const auto key = std::make_pair(std::string("spqchild"), payment.key_id);
@@ -233,6 +272,22 @@ BOOST_FIXTURE_TEST_CASE(stealthpq_failed_write_rescan_and_restart, TestChain100S
 
         // Save the pre-retry state to exercise startup recovery independently.
         BOOST_REQUIRE(BerkeleyBatch(wallet.GetDBHandle()).Erase(key));
+
+        // Force the transaction write to fail *after* staging the child.
+        // Neither record may be published, and the order number stays unused.
+        const auto tx_key = std::make_pair(std::string("tx"), txid);
+        const auto order = wallet.nOrderPosNext;
+        BOOST_REQUIRE(BerkeleyBatch(wallet.GetDBHandle()).Write(tx_key, uint8_t{0}, false));
+        BOOST_CHECK(wallet.ScanForWalletTransactions(tip, tip, reserver) == tip);
+        BOOST_CHECK(!BerkeleyBatch(wallet.GetDBHandle()).Exists(key));
+        BOOST_CHECK(!wallet.HavePQKey(payment.key_id));
+        BOOST_CHECK(!wallet.GetWalletTx(txid));
+        BOOST_CHECK_EQUAL(wallet.nOrderPosNext, order);
+        BOOST_CHECK(wallet.GetStealthPQScanStatus() == stealthpq::ScanStatus::INCOMPLETE);
+        wallet.ChainStateFlushed(chainActive.GetLocator());
+        BOOST_REQUIRE(WalletBatch(wallet.GetDBHandle()).ReadStealthPQScanPoint(locator));
+        BOOST_CHECK(locator.vHave == chainActive.GetLocator(before).vHave);
+        BOOST_REQUIRE(BerkeleyBatch(wallet.GetDBHandle()).Erase(tx_key));
         BOOST_REQUIRE(fs::create_directory(recovery));
         BOOST_REQUIRE(wallet.GetDBHandle().Backup((recovery / "wallet.dat").string()));
 
@@ -240,6 +295,9 @@ BOOST_FIXTURE_TEST_CASE(stealthpq_failed_write_rescan_and_restart, TestChain100S
         BOOST_REQUIRE(wallet.ScanForWalletTransactions(tip, tip, reserver) == nullptr);
         BOOST_CHECK(wallet.HavePQKey(payment.key_id));
         BOOST_CHECK(wallet.GetWalletTx(tx.GetHash()));
+        BOOST_CHECK(wallet.GetStealthPQScanStatus() == stealthpq::ScanStatus::CURRENT);
+        BOOST_CHECK(BerkeleyBatch(wallet.GetDBHandle()).Exists(key));
+        BOOST_CHECK(BerkeleyBatch(wallet.GetDBHandle()).Exists(tx_key));
         wallet.ChainStateFlushed(chainActive.GetLocator());
         BOOST_REQUIRE(WalletBatch(wallet.GetDBHandle()).ReadBestBlock(locator));
         BOOST_CHECK(locator.vHave == chainActive.GetLocator().vHave);
@@ -270,11 +328,15 @@ BOOST_FIXTURE_TEST_CASE(stealthpq_failed_write_rescan_and_restart, TestChain100S
 BOOST_FIXTURE_TEST_CASE(stealthpq_encrypts_existing_wallet_records, TestChain100Setup)
 {
     if (!pos::experimental::MLDSA44Available()) return;
+    // A failed database lookup cannot establish that cleanup has finished.
+    auto unavailable = WalletDatabase::CreateDummy();
+    BOOST_CHECK(WalletBatch(*unavailable).NeedsStealthPQRewrite());
     const SecureString passphrase{"stealthpq-test-passphrase"};
     const auto profile_id = uint256S("ab");
 
     for (const bool encrypted : {false, true}) {
         const auto path = GetDataDir() / (encrypted ? "stealthpq-upgrade.dat" : "stealthpq-encrypt.dat");
+        const auto backup_path = GetDataDir() / (encrypted ? "upgrade-backup.dat" : "encrypt-backup.dat");
         const auto profile_key = std::make_pair(std::string("spqprofile"), profile_id);
         const auto crypted_profile_key = std::make_pair(std::string("cspqprofile"), profile_id);
         stealthpq::Profile profile;
@@ -317,6 +379,8 @@ BOOST_FIXTURE_TEST_CASE(stealthpq_encrypts_existing_wallet_records, TestChain100
             if (encrypted) {
                 BOOST_CHECK(wallet.StealthPQScanNeedsUnlock());
                 BOOST_CHECK(!wallet.Unlock(SecureString{"wrong"}));
+                BOOST_CHECK(!wallet.BackupWallet(backup_path.string()));
+                BOOST_CHECK(!fs::exists(backup_path));
                 BOOST_CHECK(BerkeleyBatch(wallet.GetDBHandle()).Exists(profile_key));
             } else {
                 BOOST_REQUIRE(wallet.EncryptWallet(passphrase));
@@ -334,6 +398,10 @@ BOOST_FIXTURE_TEST_CASE(stealthpq_encrypts_existing_wallet_records, TestChain100
                 BOOST_CHECK(std::search(record.begin(), record.end(), profile.read_key.begin(), profile.read_key.end()) == record.end());
                 BOOST_CHECK(batch.Exists(crypted_child_key));
             }
+            // A failed BDB rewrite leaves this durable marker behind.
+            BOOST_REQUIRE(WalletBatch(wallet.GetDBHandle()).SetStealthPQRewrite(true));
+            BOOST_CHECK(!wallet.BackupWallet(backup_path.string()));
+            BOOST_CHECK(!fs::exists(backup_path));
             wallet.GetDBHandle().Flush(false);
         }
         {
@@ -341,10 +409,30 @@ BOOST_FIXTURE_TEST_CASE(stealthpq_encrypts_existing_wallet_records, TestChain100
             BOOST_REQUIRE(wallet.LoadWallet(first_run) == DBErrors::LOAD_OK);
             BOOST_CHECK(wallet.HavePQKey(child_id));
             BOOST_CHECK(wallet.StealthPQScanNeedsUnlock());
+            BOOST_CHECK(wallet.GetStealthPQScanStatus() == stealthpq::ScanStatus::UNLOCK_REQUIRED);
+            BOOST_CHECK(!wallet.BackupWallet(backup_path.string()));
+            BOOST_CHECK(!fs::exists(backup_path));
             BOOST_REQUIRE(wallet.Unlock(passphrase));
+            BOOST_CHECK(!WalletBatch(wallet.GetDBHandle()).NeedsStealthPQRewrite());
+            {
+                WalletRescanReserver busy(&wallet);
+                BOOST_REQUIRE(busy.reserve());
+                BOOST_CHECK(!wallet.CatchUpStealthPQ());
+                BOOST_CHECK(wallet.GetStealthPQScanStatus() == stealthpq::ScanStatus::INCOMPLETE);
+            }
+            BOOST_REQUIRE(wallet.CatchUpStealthPQ());
+            BOOST_CHECK(wallet.GetStealthPQScanStatus() == stealthpq::ScanStatus::CURRENT);
             pos::experimental::MLDSA44Key key;
             BOOST_REQUIRE(wallet.GetPQKey(child_id, key));
             BOOST_CHECK(key.IsValid());
+            BOOST_REQUIRE(wallet.Lock());
+            BOOST_REQUIRE(wallet.BackupWallet(backup_path.string()));
+            std::ifstream backup(backup_path.string(), std::ios::binary);
+            BOOST_REQUIRE(backup.good());
+            const stealthpq::Bytes bytes{std::istreambuf_iterator<char>(backup), std::istreambuf_iterator<char>()};
+            BOOST_REQUIRE(!bytes.empty());
+            BOOST_CHECK(std::search(bytes.begin(), bytes.end(), profile.scan_seed.begin(), profile.scan_seed.end()) == bytes.end());
+            BOOST_CHECK(std::search(bytes.begin(), bytes.end(), profile.read_key.begin(), profile.read_key.end()) == bytes.end());
             wallet.GetDBHandle().Flush(true);
         }
     }

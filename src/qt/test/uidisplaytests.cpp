@@ -33,6 +33,7 @@
 #include <qt/addressbookpage.h>
 #include <qt/receivecoinsdialog.h>
 #include <qt/receiverequestdialog.h>
+#include <qt/stealthpqreceiver.h>
 #include <wallet/stealthpq.h>
 #include <script/sign.h>
 #include <qt/recentrequeststablemodel.h>
@@ -145,17 +146,22 @@ void UIDisplayTests::mnemonicHistoryFilter()
         "IMPORTMNEMONIC(\"public test phrase\")",
         "help(importmnemonic(\"public test phrase\"))",
         "setpqhdseed \"public test phrase\"",
+        "sendtostealthpqaddress vergespqmainExample 10",
+        "help(SENDTOSTEALTHPQADDRESS(vergespqmainExample,10))",
     };
     const std::string expected[] = {
         "importmnemonic(\xe2\x80\xa6)", "IMPORTMNEMONIC(\xe2\x80\xa6)",
         "help(importmnemonic(\xe2\x80\xa6))",
         "setpqhdseed(\xe2\x80\xa6)",
+        "sendtostealthpqaddress(\xe2\x80\xa6)",
+        "help(SENDTOSTEALTHPQADDRESS(\xe2\x80\xa6))",
     };
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
         std::string result, filtered;
         QVERIFY(RPCConsole::RPCParseCommandLine(nullptr, result, commands[i], false, &filtered));
         QCOMPARE(filtered, expected[i]);
         QVERIFY(filtered.find("public test phrase") == std::string::npos);
+        QVERIFY(filtered.find("vergespqmainExample") == std::string::npos);
     }
 }
 
@@ -606,7 +612,7 @@ void UIDisplayTests::saveFileDefaultDirectory()
     QCOMPARE(GUIUtil::getDefaultSavePath(explicit_path), explicit_path);
 }
 
-void UIDisplayTests::pqReceiveFlow()
+void UIDisplayTests::pqReceiveFlow() try
 {
     if (!pos::experimental::MLDSA44Available()) QSKIP("ML-DSA-44 is unavailable");
     const std::string network = Params().NetworkIDString();
@@ -806,7 +812,8 @@ void UIDisplayTests::pqReceiveFlow()
         auto* code = modal->findChild<QPlainTextEdit*>("StealthPQReceivingCode");
         auto* copy = modal->findChild<QPushButton*>("StealthPQCopy");
         auto* create = modal->findChild<QPushButton*>("StealthPQRegister");
-        saw_manager = code && code->isReadOnly() && code->toPlainText().isEmpty() &&
+        auto* warning = modal->findChild<QLabel*>("StealthPQScanWarning");
+        saw_manager = warning && warning->isHidden() && code && code->isReadOnly() && code->toPlainText().isEmpty() &&
             copy && !copy->isEnabled() && create && create->isEnabled();
         modal->reject();
     });
@@ -815,6 +822,44 @@ void UIDisplayTests::pqReceiveFlow()
     QVERIFY(model.wallet().listStealthPQCodes().empty());
     QCOMPARE(history->rowCount({}), 1);
     QVERIFY(wallet->IsLocked());
+
+    // Reopen the encrypted backup with a receiving profile. The manager must
+    // distinguish first unlock from a catch-up that could not reserve a scan.
+    {
+        pos::experimental::MLDSA44Key root;
+        QVERIFY(wallet->Unlock(passphrase));
+        QVERIFY(wallet->GetPQKey(boost::get<PQKeyHash>(destination), root));
+        QVERIFY(wallet->Lock());
+        stealthpq::Profile profile;
+        CScript registration;
+        QVERIFY(stealthpq::CreateProfile("regtest", root, profile, registration));
+        // BDB rejects two open databases with the same file ID.
+        wallet->GetDBHandle().Flush(false);
+        auto restored = std::make_shared<CWallet>("pq-receive-restored", WalletDatabase::Create(fs::path(backup.toStdString())));
+        WalletDatabaseCleanup restored_cleanup{restored};
+        QVERIFY(WalletBatch(restored->GetDBHandle()).WriteStealthPQProfile(uint256S("ab"), profile));
+        QVERIFY(restored->LoadWallet(first_run) == DBErrors::LOAD_OK);
+        WalletModel restored_model(interfaces::MakeWallet(restored), *node, style.get(), &options);
+        auto warning_text = [&]() {
+            QString text;
+            QObject timer_context;
+            QTimer::singleShot(0, &timer_context, [&] {
+                auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!modal) return;
+                auto* warning = modal->findChild<QLabel*>("StealthPQScanWarning");
+                if (warning && warning->isVisible()) text = warning->text();
+                modal->reject();
+            });
+            stealthpq::ShowReceiver(&page, restored_model);
+            return text;
+        };
+        QVERIFY(warning_text().contains("Unlock the wallet"));
+        QVERIFY(restored->Unlock(passphrase));
+        WalletRescanReserver busy(restored.get());
+        QVERIFY(busy.reserve());
+        QVERIFY(!restored->CatchUpStealthPQ());
+        QVERIFY(warning_text().contains("scan incomplete"));
+    }
 
     for (int points : {10, 12, 16}) {
         QFont font = page.font();
@@ -828,6 +873,10 @@ void UIDisplayTests::pqReceiveFlow()
         const QString screenshots = qEnvironmentVariable("VERGE_QT_TEST_SCREENSHOTS");
         if (!screenshots.isEmpty()) QVERIFY(page.grab().save(screenshots + QString("/pq-receive-%1.png").arg(points)));
     }
+}
+catch (const std::exception& error)
+{
+    QFAIL(error.what());
 }
 
 void UIDisplayTests::stealthPQSendFlow()

@@ -260,7 +260,7 @@ struct Secret {
 using KeyPtr = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
 using KeyContext = std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)>;
 
-KeyPtr ScanKey(const Bytes& seed)
+KeyPtr ScanKey(const ScanSeed& seed)
 {
 #if defined(OSSL_PKEY_PARAM_ML_KEM_SEED) && !defined(OPENSSL_NO_ML_KEM)
     KeyContext ctx(EVP_PKEY_CTX_new_from_name(nullptr, "ML-KEM-768", nullptr), EVP_PKEY_CTX_free);

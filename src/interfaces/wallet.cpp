@@ -189,7 +189,9 @@ public:
     bool unlock(const SecureString& wallet_passphrase) override
     {
         if (!m_wallet.Unlock(wallet_passphrase)) return false;
-        m_wallet.CatchUpStealthPQ();
+        if (!m_wallet.CatchUpStealthPQ()) {
+            InitWarning(_("Wallet unlocked, but the StealthPQ scan is incomplete. Balances may be missing payments. Check wallet storage and block availability, then unlock again."));
+        }
         return true;
     }
     bool isLocked() override { return m_wallet.IsLocked(); }
@@ -285,6 +287,7 @@ public:
         return pending;
     }
 
+    stealthpq::ScanStatus getStealthPQScanStatus() const override { return m_wallet.GetStealthPQScanStatus(); }
     std::vector<stealthpq::Registration> listStealthPQCodes() const override
     {
         return m_wallet.ListStealthPQCodes();

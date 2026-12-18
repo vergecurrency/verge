@@ -93,6 +93,7 @@ const QStringList historyFilter = QStringList()
     << "importprivkey"
     << "importmnemonic"
     << "setpqhdseed"
+    << "sendtostealthpqaddress"
     << "importmulti"
     << "sethdseed"
     << "signmessagewithprivkey"
