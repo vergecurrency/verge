@@ -34,7 +34,7 @@ Both wallets need StealthPQ support, ML-KEM-768 and ML-DSA-44. Sync both nodes o
 
 1. In the receiving wallet, open **Receive → StealthPQ → Manage StealthPQ codes**. Choose **Register new code**, unlock the wallet if prompted, review the fee and confirm. Opening the manager does not create a transaction.
 2. Back up the wallet. When the registration shows **Ready**, select it and choose **Copy receiving code**. Share all 108 characters through an authenticated channel. The code is case-sensitive.
-3. In the paying wallet, paste the code into **Send → Pay To**, enter the amount and review the confirmation. Send to one StealthPQ code per transaction.
+3. In the paying wallet, paste the code into **Send → Pay To**, enter the amount and review the confirmation. The code must be the only recipient in that send.
 4. Check the receiving wallet's transaction history. An encrypted wallet can recognize payments while locked. Unlock it to spend received XVG using the usual wallet controls.
 
 ## Use verge-cli
@@ -82,7 +82,7 @@ sequenceDiagram
 
 ### 1. Registration keeps the shared code short
 
-The wallet generates a scan key pair and a separate spending root. It publishes only encrypted public receiving material and keeps the secrets needed to scan and spend in the wallet. Before registration, the wallet checks that it can resolve the profile, recognize a locally generated payment and sign and verify a message for that destination.
+The wallet generates a scan key pair and a separate spending root. The one-time registration puts the encrypted public receiving profile on-chain so each sender can retrieve it using the short code. Its data output carries zero XVG. The wallet pays a network fee and keeps the private scan key and spending root locally. Before registration, the wallet checks that it can resolve the profile, recognize a locally generated payment and sign and verify a message for that destination.
 
 A confirmed registration gives the sender a block to look up. The 12-character prefix identifies the network. The remaining 96 characters encode 72 bytes using unpadded base64url.
 
@@ -130,7 +130,7 @@ The existing block and script rules handle both transactions. No new opcode, con
 
 ## Privacy and key security
 
-- Anyone with the code can locate and read its registration. The registration transaction, funding inputs, announcement, payment amounts, destinations and later spends are public. A sender can link their own payment to the code. Timing, coin selection and spending several outputs together can reveal additional links.
+- Anyone with the code can locate the registration and decrypt its public receiving profile. The code's read key opens only that profile. The recipient keeps the private scan key and the keys that authorize spending. The registration transaction, funding inputs, announcement, payment amounts, destinations and later spends are public. A sender can link their own payments to the code. Timing, coin selection and spending several outputs together can reveal additional links.
 - A shared matrix makes spent StealthPQ public keys recognizable as a group. The code does not provide transaction anonymity.
 - To detect receipts while locked, the wallet stores the scan seed and read key outside spending-key encryption. Someone with a wallet database or backup can identify receipts. Protect every copy even when the wallet is encrypted.
 - StealthPQ derives related keys using a shared matrix and additive secret vectors. Exposure of one derived private key, especially together with a sender's adjustment, may compromise related keys. If you suspect exposure, stop using the profile and move funds to fresh, independently generated keys.
