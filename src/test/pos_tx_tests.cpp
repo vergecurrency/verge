@@ -4,12 +4,15 @@
 
 #include <chainparams.h>
 #include <coins.h>
+#include <consensus/merkle.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
+#include <miner.h>
 #include <pos/crypto.h>
 #include <pos/stake.h>
 #include <pos/state.h>
 #include <script/pq.h>
+#include <script/standard.h>
 #include <test/setup_common.h>
 #include <validation.h>
 
@@ -124,6 +127,34 @@ BOOST_AUTO_TEST_CASE(native_pq_outputs_at_mainnet_activation)
         BOOST_CHECK(Consensus::CheckPoSOutputs(CTransaction(spend), active_coinbase,
                                                activation_height, params));
     }
+}
+
+BOOST_FIXTURE_TEST_CASE(block_validation_rejects_early_native_pq_funding, TestChain100Setup)
+{
+    LOCK(cs_main);
+    CBlockIndex* const parent = chainActive.Tip();
+    ScopedPoSBondRulesHeight activation(parent->nHeight + 2);
+    const auto legacy = GetScriptForRawPubKey(coinbaseKey.GetPubKey());
+    const auto block_template = BlockAssembler(Params()).CreateNewBlock(legacy);
+    BOOST_REQUIRE(block_template);
+
+    CBlock block = block_template->block;
+    CValidationState legacy_state;
+    BOOST_REQUIRE(TestBlockValidity(legacy_state, Params(), block, parent, false, false, false));
+
+    CMutableTransaction coinbase(*block.vtx[0]);
+    coinbase.vout[0].scriptPubKey = GetPQScript(uint256S("01"));
+    block.vtx[0] = MakeTransactionRef(std::move(coinbase));
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    CValidationState early_state;
+    BOOST_CHECK(!TestBlockValidity(early_state, Params(), block, parent, false, true, false));
+    BOOST_CHECK_EQUAL(early_state.GetRejectReason(), "bad-txns-premature-pq-output");
+
+    activation.Set(parent->nHeight + 1);
+    CValidationState active_state;
+    BOOST_CHECK_MESSAGE(TestBlockValidity(active_state, Params(), block, parent, false, true, false),
+                        FormatStateMessage(active_state));
 }
 
 BOOST_FIXTURE_TEST_CASE(native_pq_entries_removed_on_activation_rollback, TestChain100Setup)
