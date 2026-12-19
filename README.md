@@ -359,7 +359,7 @@ Donations support the open-source development effort:
 | ![Network][table-network] | ![Donation address][table-donation] |
 | :-- | :-- |
 | Verge / XVG | `DDd1pVWr8PPAw1z7DRwoUW6maWh5SsnCcp` |
-| Bitcoin / BTC | `142r3vCAH3AzABiQjFPmcrSCp6TDzEDuB1` |
+| Bitcoin / BTC | `bc1qay9r9ujxhz28dae5kjuq4jfhdjj5e3xmn0mmqt` |
 
 Thanks to Sunerok, CryptoRekt, MKinney, BearSylla, Hypermist, Pallas1, FuzzBawls, BuZz, glodfinch, InfernoMan, AhmedBodi, BitSpill, MentalCollatz, ekryski, and everyone contributing to the Verge ecosystem.
 
