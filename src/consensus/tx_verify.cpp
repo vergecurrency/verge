@@ -220,6 +220,13 @@ bool CheckTransaction(const CTransaction& tx, CValidationState &state, bool fChe
 bool Consensus::CheckPoSOutputs(const CTransaction& tx, CValidationState& state,
                                 int nHeight, const Consensus::Params& params)
 {
+    if (!params.ArePQRulesActive(nHeight)) {
+        for (const CTxOut& output : tx.vout) {
+            if (IsPQOutputScript(output.scriptPubKey)) {
+                return state.DoS(100, false, REJECT_INVALID, "bad-txns-premature-pq-output");
+            }
+        }
+    }
     if (!params.ArePoSBondRulesActive(nHeight)) return true;
 
     size_t bond_outputs = 0;
@@ -263,6 +270,7 @@ bool Consensus::CheckTxInputs(const CTransaction& tx, CValidationState& state, c
     }
 
     const bool bond_rules = params.ArePoSBondRulesActive(nSpendHeight);
+    const bool pq_active = params.ArePQRulesActive(nSpendHeight);
     if (!CheckPoSOutputs(tx, state, nSpendHeight, params)) return false;
 
     size_t bond_output_count = 0;
@@ -293,6 +301,11 @@ bool Consensus::CheckTxInputs(const CTransaction& tx, CValidationState& state, c
         const COutPoint &prevout = tx.vin[i].prevout;
         const Coin& coin = inputs.AccessCoin(prevout);
         assert(!coin.IsSpent());
+
+        // Legacy script evaluation does not enforce authorization for native PQ outputs.
+        if (!pq_active && IsPQOutputScript(coin.out.scriptPubKey)) {
+            return state.DoS(100, false, REJECT_INVALID, "bad-txns-premature-pq-spend");
+        }
 
         pos::BondData input_bond;
         if (bond_rules && pos::ParseBondScript(coin.out.scriptPubKey, input_bond)) {

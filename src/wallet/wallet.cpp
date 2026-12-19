@@ -3701,15 +3701,15 @@ OutputType CWallet::TransactionChangeType(OutputType change_type, const std::vec
 bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CTransactionRef& tx, CReserveKey& reservekey, CAmount& nFeeRet,
                                 int& nChangePosInOut, std::string& strFailReason, const CCoinControl& coin_control, bool sign)
 {
+    LOCK(cs_main);
     nFeeRet = 0;
     CAmount nValue = 0;
     int nChangePosRequest = nChangePosInOut;
+    const bool pq_active = Params().GetConsensus().ArePQRulesActive(chainActive.Height() + 1);
     unsigned int nSubtractFeeFromAmount = 0;
     for (const auto& recipient : vecSend)
     {
-        uint256 pq_id;
-        if (IsPQOutputScript(recipient.scriptPubKey) &&
-            !Params().GetConsensus().ArePQRulesActive(chainActive.Height() + 1)) {
+        if (!pq_active && IsPQOutputScript(recipient.scriptPubKey)) {
             strFailReason = "Post-quantum destinations are not active on this network";
             return false;
         }
@@ -3771,7 +3771,7 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CTransac
     int nBytes;
     {
         std::set<CInputCoin> setCoins;
-        LOCK2(cs_main, cs_wallet);
+        LOCK(cs_wallet);
         {
             std::vector<COutput> vAvailableCoins;
             AvailableCoins(vAvailableCoins, true, &coin_control);
@@ -3785,7 +3785,11 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CTransac
             // coin control: send change to custom address
             if (!boost::get<CNoDestination>(&coin_control.destChange)) {
                 scriptChange = GetScriptForDestination(coin_control.destChange);
-            } else if (Params().GetConsensus().ArePQRulesActive(chainActive.Height() + 1)) {
+                if (!pq_active && IsPQOutputScript(scriptChange)) {
+                    strFailReason = "Post-quantum destinations are not active on this network";
+                    return false;
+                }
+            } else if (pq_active) {
                 uint256 pq_change;
                 if (!reservekey.GetReservedPQKey(pq_change)) {
                     strFailReason = "PQ internal key pool needs a backup: unlock the wallet and save a new complete wallet backup before sending";

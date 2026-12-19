@@ -1510,6 +1510,32 @@ public:
     std::shared_ptr<CWallet> wallet;
 };
 
+BOOST_FIXTURE_TEST_CASE(pq_funding_and_change_require_active_rules, ListCoinsTestingSetup)
+{
+    LOCK2(cs_main, wallet->cs_wallet);
+    const ScopedPoSBondRulesHeight activation(chainActive.Height() + 2);
+    const uint256 id = uint256S("01");
+    const CKeyID legacy = coinbaseKey.GetPubKey().GetID();
+    const CRecipient legacy_recipient{GetScriptForDestination(legacy), COIN, false};
+    for (const CTxDestination& pq : {CTxDestination(PQKeyHash(id)), CTxDestination(PQPolicyHash(id))}) {
+        CTransactionRef tx;
+        CReserveKey reservekey(wallet.get());
+        CAmount fee = 0;
+        int change_pos = -1;
+        std::string error;
+        CCoinControl coin_control;
+        coin_control.destChange = legacy;
+        const CRecipient pq_recipient{GetScriptForDestination(pq), COIN, false};
+        BOOST_CHECK(!wallet->CreateTransaction({pq_recipient}, tx, reservekey, fee, change_pos, error, coin_control));
+        BOOST_CHECK_EQUAL(error, "Post-quantum destinations are not active on this network");
+
+        coin_control.destChange = pq;
+        error.clear();
+        BOOST_CHECK(!wallet->CreateTransaction({legacy_recipient}, tx, reservekey, fee, change_pos, error, coin_control));
+        BOOST_CHECK_EQUAL(error, "Post-quantum destinations are not active on this network");
+    }
+}
+
 BOOST_FIXTURE_TEST_CASE(pq_balance_breakdown_and_legacy_migration, ListCoinsTestingSetup)
 {
     if (!pos::experimental::MLDSA44Available()) return;

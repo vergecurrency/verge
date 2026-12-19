@@ -15,12 +15,15 @@
 #include <policy/fees.h>
 #include <pos/state.h>
 #include <reverse_iterator.h>
+#include <script/pq.h>
 #include <streams.h>
 #include <timedata.h>
 #include <util/system.h>
 #include <util/moneystr.h>
 #include <util/time.h>
 #include <validationinterface.h>
+
+#include <algorithm>
 
 CTxMemPoolEntry::CTxMemPoolEntry(const CTransactionRef& _tx, const CAmount& _nFee,
                                  int64_t _nTime, unsigned int _entryHeight,
@@ -558,13 +561,21 @@ void CTxMemPool::removeRecursive(const CTransaction &origTx, MemPoolRemovalReaso
 
 void CTxMemPool::removeForReorg(const CCoinsViewCache *pcoins, unsigned int nMemPoolHeight, int flags)
 {
-    // Recheck the next block's replay format as well as locks and coinbase maturity.
+    // Recheck the next block's activation rules, locks and coinbase maturity.
     LOCK(cs);
-    const bool pos_active = Params().GetConsensus().IsPoSActive(nMemPoolHeight);
+    const auto& consensus = Params().GetConsensus();
+    const bool pos_active = consensus.IsPoSActive(nMemPoolHeight);
+    const bool pq_active = consensus.ArePQRulesActive(nMemPoolHeight);
     setEntries txToRemove;
     for (indexed_transaction_set::const_iterator it = mapTx.begin(); it != mapTx.end(); it++) {
         const CTransaction& tx = it->GetTx();
         if (pos_active != (tx.nVersion == CTransaction::POS_REPLAY_PROTECTED_VERSION)) {
+            txToRemove.insert(it);
+            continue;
+        }
+        if (!pq_active && std::any_of(tx.vout.begin(), tx.vout.end(), [](const CTxOut& output) {
+                return IsPQOutputScript(output.scriptPubKey);
+            })) {
             txToRemove.insert(it);
             continue;
         }
@@ -574,14 +585,16 @@ void CTxMemPool::removeForReorg(const CCoinsViewCache *pcoins, unsigned int nMem
             // Note if CheckSequenceLocks fails the LockPoints may still be invalid
             // So it's critical that we remove the tx and not depend on the LockPoints.
             txToRemove.insert(it);
-        } else if (it->GetSpendsCoinbase()) {
+        } else if (it->GetSpendsCoinbase() || !pq_active) {
             for (const CTxIn& txin : tx.vin) {
                 indexed_transaction_set::const_iterator it2 = mapTx.find(txin.prevout.hash);
                 if (it2 != mapTx.end())
                     continue;
                 const Coin &coin = pcoins->AccessCoin(txin.prevout);
                 if (nCheckFrequency != 0) assert(!coin.IsSpent());
-                if (coin.IsSpent() || (coin.IsCoinBase() && ((signed long)nMemPoolHeight) - coin.nHeight < COINBASE_MATURITY)) {
+                if (coin.IsSpent() ||
+                    (coin.IsCoinBase() && ((signed long)nMemPoolHeight) - coin.nHeight < COINBASE_MATURITY) ||
+                    (!pq_active && IsPQOutputScript(coin.out.scriptPubKey))) {
                     txToRemove.insert(it);
                     break;
                 }

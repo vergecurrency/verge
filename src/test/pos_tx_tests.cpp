@@ -9,7 +9,9 @@
 #include <pos/crypto.h>
 #include <pos/stake.h>
 #include <pos/state.h>
+#include <script/pq.h>
 #include <test/setup_common.h>
+#include <validation.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -68,6 +70,103 @@ CTransactionRef MakeCoinbase()
 
 BOOST_FIXTURE_TEST_SUITE(pos_tx_tests, PoSTxTestingSetup)
 
+BOOST_AUTO_TEST_CASE(native_pq_outputs_at_mainnet_activation)
+{
+    const auto mainnet = CreateChainParams(CBaseChainParams::MAIN);
+    const auto& params = mainnet->GetConsensus();
+    constexpr int activation_height = 9759120;
+    BOOST_REQUIRE_EQUAL(params.nPoSBondRulesHeight, activation_height);
+    BOOST_REQUIRE(!params.ArePQRulesActive(activation_height - 1));
+    BOOST_REQUIRE(params.ArePQRulesActive(activation_height));
+
+    CCoinsView base;
+    CCoinsViewCache view(&base);
+    const CScript legacy = CScript() << OP_TRUE;
+    const auto legacy_input = AddTestCoin(view, CTxOut(2 * COIN, legacy), activation_height - 2);
+    const uint256 id = uint256S("01");
+    for (const CScript& script : {GetPQScript(id), GetPQMultisigScript(id)}) {
+        BOOST_REQUIRE(IsPQOutputScript(script));
+        CMutableTransaction spend;
+        spend.vin.emplace_back(AddTestCoin(view, CTxOut(2 * COIN, script), activation_height - 2));
+        spend.vout.emplace_back(COIN, legacy);
+        CAmount fee = 0;
+        CValidationState early_spend;
+        BOOST_CHECK(!Consensus::CheckTxInputs(CTransaction(spend), early_spend, view,
+                                              activation_height - 1, fee, params));
+        BOOST_CHECK_EQUAL(early_spend.GetRejectReason(), "bad-txns-premature-pq-spend");
+
+        // Once active, input accounting passes and script verification checks the signature.
+        CValidationState active_spend;
+        BOOST_CHECK(Consensus::CheckTxInputs(CTransaction(spend), active_spend, view,
+                                             activation_height, fee, params));
+
+        spend.vin[0].prevout = legacy_input;
+        CValidationState ordinary_spend;
+        BOOST_CHECK(Consensus::CheckTxInputs(CTransaction(spend), ordinary_spend, view,
+                                             activation_height - 1, fee, params));
+
+        spend.vout[0].scriptPubKey = script;
+        CValidationState early_funding;
+        BOOST_CHECK(!Consensus::CheckTxInputs(CTransaction(spend), early_funding, view,
+                                              activation_height - 1, fee, params));
+        BOOST_CHECK_EQUAL(early_funding.GetRejectReason(), "bad-txns-premature-pq-output");
+        CValidationState active_funding;
+        BOOST_CHECK(Consensus::CheckTxInputs(CTransaction(spend), active_funding, view,
+                                             activation_height, fee, params));
+
+        // Coinbase funding also goes through the block's output checks.
+        spend.vin[0].prevout.SetNull();
+        CValidationState early_coinbase;
+        BOOST_CHECK(!Consensus::CheckPoSOutputs(CTransaction(spend), early_coinbase,
+                                                activation_height - 1, params));
+        BOOST_CHECK_EQUAL(early_coinbase.GetRejectReason(), "bad-txns-premature-pq-output");
+        CValidationState active_coinbase;
+        BOOST_CHECK(Consensus::CheckPoSOutputs(CTransaction(spend), active_coinbase,
+                                               activation_height, params));
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(native_pq_entries_removed_on_activation_rollback, TestChain100Setup)
+{
+    LOCK2(cs_main, mempool.cs);
+    const int next_height = chainActive.Height() + 1;
+    ScopedPoSBondRulesHeight activation(next_height);
+    CCoinsView base;
+    CCoinsViewCache view(&base);
+    const CScript legacy = CScript() << OP_TRUE;
+    const CScript pq = GetPQScript(uint256S("01"));
+
+    TestMemPoolEntryHelper entry;
+    auto add_to_mempool = [&](const COutPoint& prevout, const CScript& output) {
+        CMutableTransaction tx;
+        tx.vin.emplace_back(prevout);
+        tx.vout.emplace_back(COIN, output);
+        const uint256 txid = tx.GetHash();
+        BOOST_REQUIRE(mempool.addUnchecked(txid, entry.FromTx(tx)));
+        return txid;
+    };
+
+    const auto legacy_input = AddTestCoin(view, CTxOut(2 * COIN, legacy), next_height - 2);
+    const auto other_input = AddTestCoin(view, CTxOut(2 * COIN, legacy), next_height - 2, false, 2);
+    const auto pq_input = AddTestCoin(view, CTxOut(2 * COIN, pq), next_height - 2);
+    const uint256 ordinary = add_to_mempool(legacy_input, legacy);
+    const uint256 funding = add_to_mempool(other_input, pq);
+    const uint256 spending = add_to_mempool(pq_input, legacy);
+    const uint256 descendant = add_to_mempool(COutPoint(funding, 0), legacy);
+
+    mempool.removeForReorg(&view, next_height, 0);
+    for (const auto& txid : {ordinary, funding, spending, descendant}) {
+        BOOST_CHECK(mempool.exists(txid));
+    }
+
+    activation.Set(next_height + 1);
+    mempool.removeForReorg(&view, next_height, 0);
+    BOOST_CHECK(mempool.exists(ordinary));
+    for (const auto& txid : {funding, spending, descendant}) {
+        BOOST_CHECK(!mempool.exists(txid));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(enforce_bond_minimum_and_coinbase_maturity)
 {
     const Consensus::Params& params = Params().GetConsensus();
@@ -112,8 +211,9 @@ BOOST_AUTO_TEST_CASE(enforce_bond_outputs_without_spendable_inputs)
                                pos::GetBondScript(MakeBond()));
 
     CValidationState before_activation;
-    BOOST_CHECK(Consensus::CheckPoSOutputs(
+    BOOST_CHECK(!Consensus::CheckPoSOutputs(
         CTransaction(coinbase), before_activation, 9, params));
+    BOOST_CHECK_EQUAL(before_activation.GetRejectReason(), "bad-txns-premature-pq-output");
 
     CValidationState active;
     BOOST_CHECK(!Consensus::CheckPoSOutputs(
