@@ -1342,9 +1342,9 @@ void MaybeCompactWalletDB()
 //
 // Try to (very carefully!) recover wallet file if there is a problem.
 //
-bool WalletBatch::Recover(const fs::path& wallet_path, void *callbackDataIn, bool (*recoverKVcallback)(void* callbackData, CDataStream ssKey, CDataStream ssValue), std::string& out_backup_filename)
+bool WalletBatch::Recover(const fs::path& wallet_path, void* callback_data, BerkeleyBatch::RecoveryFilter filter, std::string& out_backup_filename)
 {
-    return BerkeleyBatch::Recover(wallet_path, callbackDataIn, recoverKVcallback, out_backup_filename);
+    return BerkeleyBatch::Recover(wallet_path, callback_data, filter, out_backup_filename);
 }
 
 bool WalletBatch::Recover(const fs::path& wallet_path, std::string& out_backup_filename)
@@ -1354,9 +1354,10 @@ bool WalletBatch::Recover(const fs::path& wallet_path, std::string& out_backup_f
     return WalletBatch::Recover(wallet_path, nullptr, nullptr, out_backup_filename);
 }
 
-bool WalletBatch::RecoverKeysOnlyFilter(void *callbackData, CDataStream ssKey, CDataStream ssValue)
+BerkeleyBatch::RecoveryRecord WalletBatch::RecoverKeysOnlyFilter(void* callback_data, CDataStream ssKey, CDataStream ssValue)
 {
-    CWallet *dummyWallet = reinterpret_cast<CWallet*>(callbackData);
+    using RecoveryRecord = BerkeleyBatch::RecoveryRecord;
+    CWallet* dummyWallet = static_cast<CWallet*>(callback_data);
     CWalletScanState dummyWss;
     std::string strType, strErr;
     bool fReadOK;
@@ -1366,16 +1367,16 @@ bool WalletBatch::RecoverKeysOnlyFilter(void *callbackData, CDataStream ssKey, C
         fReadOK = ReadKeyValue(dummyWallet, ssKey, ssValue,
                                dummyWss, strType, strErr);
     }
-    if (!IsKeyType(strType) && strType != "hdchain" && strType != "possigning" &&
+    if (!strType.empty() && !IsKeyType(strType) && strType != "hdchain" && strType != "possigning" &&
         strType != "minversion")
-        return false;
-    if (!fReadOK)
+        return RecoveryRecord::SKIP;
+    if (!fReadOK || strType.empty())
     {
-        LogPrintf("WARNING: WalletBatch::Recover skipping %s: %s\n", strType, strErr);
-        return false;
+        LogPrintf("WalletBatch::Recover could not read a %s record: %s\n", strType, strErr);
+        return RecoveryRecord::UNREADABLE;
     }
 
-    return true;
+    return RecoveryRecord::KEEP;
 }
 
 bool WalletBatch::VerifyEnvironment(const fs::path& wallet_path, std::string& errorStr)

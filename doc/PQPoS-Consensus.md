@@ -539,7 +539,7 @@ protect those coins.
   Hybrid messages are fixed 32-byte transcript digests. The exact wire bounds
   and versioned consensus objects are specified below.
 - Regression fixtures use NIST ACVP FIPS 204 key-generation and external
-  pure-verification cases pinned in `test/data/mldsa44.json`. Additional tests
+  pure-verification cases pinned in `src/test/data/mldsa44.json`. Additional tests
   cover both required signatures, key/message/network/purpose binding,
   malformed lengths, context separation, failed-output clearing, concurrent
   signing and unavailable-backend rejection. Supported platforms use the same

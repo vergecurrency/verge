@@ -186,7 +186,10 @@ public:
 
     void Flush();
     void Close();
-    static bool Recover(const fs::path& file_path, void *callbackDataIn, bool (*recoverKVcallback)(void* callbackData, CDataStream ssKey, CDataStream ssValue), std::string& out_backup_filename);
+    enum class RecoveryRecord { KEEP, SKIP, UNREADABLE };
+    using RecoveryFilter = RecoveryRecord (*)(void*, CDataStream, CDataStream);
+
+    static bool Recover(const fs::path& file_path, void* callback_data, RecoveryFilter filter, std::string& out_backup_filename);
 
     /* flush the wallet passively (TRY_LOCK)
        ideal to be called periodically */

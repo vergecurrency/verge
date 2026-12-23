@@ -36,6 +36,7 @@
 #include <wallet/stealthpq.h>
 #include <smsg/pqcrypto.h>
 #include <test/setup_common.h>
+#include <util/time.h>
 #include <validation.h>
 #include <wallet/coincontrol.h>
 #include <wallet/staker.h>
@@ -849,8 +850,97 @@ BOOST_FIXTURE_TEST_CASE(pq_internal_keys_require_a_successful_backup, TestingSet
     ReleaseDirectoryLocks();
 }
 
+BOOST_FIXTURE_TEST_CASE(wallet_recovery_keeps_a_backup_and_filters_records, TestingSetup)
+{
+    const fs::path path = GetDataDir() / "wallet-recovery";
+    auto database = WalletDatabase::Create(path);
+    {
+        WalletBatch batch(*database, "cr+");
+        BOOST_REQUIRE(batch.WriteMinVersion(FEATURE_BASE));
+        BOOST_REQUIRE(batch.WriteName("recovery-test", "Keep in backup"));
+    }
+    database->Flush(false);
+
+    CWallet recovered("recovered", WalletDatabase::CreateDummy());
+    std::string backup;
+    BOOST_REQUIRE(WalletBatch::Recover(path, &recovered, WalletBatch::RecoverKeysOnlyFilter, backup));
+    BOOST_REQUIRE(!backup.empty());
+    BOOST_REQUIRE(fs::exists(path / backup));
+    BOOST_CHECK(!fs::exists(path / (backup + ".recovering")));
+    const auto check_records = [](BerkeleyDatabase& db, bool expect_label) {
+        BerkeleyBatch batch(db, "r");
+        int version = 0;
+        std::string label;
+        BOOST_CHECK(batch.Read(std::string("minversion"), version));
+        BOOST_CHECK_EQUAL(version, FEATURE_BASE);
+        BOOST_CHECK_EQUAL(batch.Read(std::make_pair(std::string("name"), std::string("recovery-test")), label),
+                          expect_label);
+    };
+    check_records(*database, false);
+    auto original = WalletDatabase::Create(path / backup);
+    check_records(*original, true);
+    database->Flush(true);
+    ReleaseDirectoryLocks();
+}
+
+BOOST_FIXTURE_TEST_CASE(wallet_recovery_failure_leaves_original_in_place, TestingSetup)
+{
+    const auto read_file = [](const fs::path& path) {
+        std::ifstream file(path.string(), std::ios::binary);
+        BOOST_REQUIRE(file.is_open());
+        return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    };
+
+    for (const std::string scenario : {"invalid-record", "backup-collision", "no-eligible-records"}) {
+        const fs::path path = GetDataDir() / scenario;
+        const fs::path wallet = path / "wallet.dat";
+        auto database = WalletDatabase::Create(path);
+        {
+            BerkeleyBatch batch(*database, "cr+");
+            if (scenario != "no-eligible-records") {
+                BOOST_REQUIRE(batch.Write(std::string("minversion"), int(FEATURE_BASE)));
+            }
+            if (scenario == "invalid-record") {
+                BOOST_REQUIRE(batch.Write(std::string("possigning"), uint8_t{0}));
+            }
+        }
+        database->Flush(false);
+        const std::string before = read_file(wallet);
+
+        constexpr int64_t RECOVERY_TIME = 1700000000;
+        const fs::path backup = path / "wallet.dat.1700000000.bak";
+        const std::string existing_backup = "Existing backup";
+        if (scenario == "backup-collision") {
+            std::ofstream file(backup.string(), std::ios::binary);
+            file << existing_backup;
+            file.close();
+            BOOST_REQUIRE(file);
+        }
+
+        CWallet recovered("recovered", WalletDatabase::CreateDummy());
+        std::string backup_filename;
+        const auto previous_time = GetMockTime();
+        SetMockTime(RECOVERY_TIME);
+        const bool success = WalletBatch::Recover(path, &recovered, WalletBatch::RecoverKeysOnlyFilter, backup_filename);
+        SetMockTime(previous_time);
+
+        BOOST_CHECK_MESSAGE(!success, scenario);
+        BOOST_CHECK(backup_filename.empty());
+        BOOST_CHECK(!fs::exists(path / "wallet.dat.1700000000.bak.recovering"));
+        BOOST_CHECK(read_file(wallet) == before);
+        if (scenario == "backup-collision") {
+            BOOST_CHECK_EQUAL(read_file(backup), existing_backup);
+        } else {
+            BOOST_CHECK(!fs::exists(backup));
+        }
+        database->Flush(true);
+    }
+    ReleaseDirectoryLocks();
+}
+
 BOOST_FIXTURE_TEST_CASE(pq_wallet_records_reject_corruption_and_future_versions, TestingSetup)
 {
+    using Record = BerkeleyBatch::RecoveryRecord;
     if (!pos::experimental::MLDSA44Available()) return;
     pos::experimental::MLDSA44Key key;
     BOOST_REQUIRE(key.MakeNewKey());
@@ -863,26 +953,26 @@ BOOST_FIXTURE_TEST_CASE(pq_wallet_records_reject_corruption_and_future_versions,
     record_key << std::make_pair(std::string("pqkey"), pos::experimental::GetMLDSA44KeyId(public_key));
     record_value << std::make_pair(public_key, seed);
     // Salvage order need not put the minimum-version record first.
-    BOOST_REQUIRE(WalletBatch::RecoverKeysOnlyFilter(&recovered, record_key, record_value));
+    BOOST_REQUIRE(WalletBatch::RecoverKeysOnlyFilter(&recovered, record_key, record_value) == Record::KEEP);
     BOOST_CHECK(recovered.HavePQKey(pos::experimental::GetMLDSA44KeyId(public_key)));
     record_key.clear();
     record_value.clear();
     record_key << std::string("minversion");
     record_value << int(FEATURE_PQ_KEYS);
-    BOOST_CHECK(WalletBatch::RecoverKeysOnlyFilter(&recovered, record_key, record_value));
+    BOOST_CHECK(WalletBatch::RecoverKeysOnlyFilter(&recovered, record_key, record_value) == Record::KEEP);
     BOOST_CHECK_EQUAL(recovered.GetVersion(), FEATURE_PQ_KEYS);
     record_key.clear();
     record_value.clear();
     record_key << std::string("pqfirst");
     record_value << uint8_t{1};
-    BOOST_CHECK(WalletBatch::RecoverKeysOnlyFilter(&recovered, record_key, record_value));
+    BOOST_CHECK(WalletBatch::RecoverKeysOnlyFilter(&recovered, record_key, record_value) == Record::KEEP);
     {
         LOCK(recovered.cs_wallet);
         BOOST_CHECK(recovered.IsPQFirst());
     }
     record_value.clear();
     record_value << uint8_t{2};
-    BOOST_CHECK(!WalletBatch::RecoverKeysOnlyFilter(&recovered, record_key, record_value));
+    BOOST_CHECK(WalletBatch::RecoverKeysOnlyFilter(&recovered, record_key, record_value) == Record::UNREADABLE);
     const fs::path mode_missing_guard = GetDataDir() / "pq-first-missing-guard";
     {
         auto database = WalletDatabase::Create(mode_missing_guard);
@@ -898,10 +988,10 @@ BOOST_FIXTURE_TEST_CASE(pq_wallet_records_reject_corruption_and_future_versions,
     record_key << std::make_pair(std::string("pqpool"), uint256S("1234"));
     record_value.clear();
     record_value << uint8_t{2};
-    BOOST_CHECK(!WalletBatch::RecoverKeysOnlyFilter(&recovered, record_key, record_value));
+    BOOST_CHECK(WalletBatch::RecoverKeysOnlyFilter(&recovered, record_key, record_value) == Record::UNREADABLE);
     record_value.clear();
     record_value << uint8_t{1};
-    BOOST_CHECK(WalletBatch::RecoverKeysOnlyFilter(&recovered, record_key, record_value));
+    BOOST_CHECK(WalletBatch::RecoverKeysOnlyFilter(&recovered, record_key, record_value) == Record::KEEP);
     BOOST_CHECK(!recovered.CheckPQKeyPool());
     const fs::path missing_guard = GetDataDir() / "pq-missing-guard";
     {
@@ -1004,12 +1094,12 @@ BOOST_FIXTURE_TEST_CASE(pq_multisig_persistence_backup_and_corruption, TestingSe
     CDataStream key(SER_DISK, CLIENT_VERSION), value(SER_DISK, CLIENT_VERSION);
     key << std::make_pair(std::string("pqpolicy"), id);
     value << encoded;
-    BOOST_REQUIRE(WalletBatch::RecoverKeysOnlyFilter(&recovered, key, value));
+    BOOST_REQUIRE(WalletBatch::RecoverKeysOnlyFilter(&recovered, key, value) == BerkeleyBatch::RecoveryRecord::KEEP);
     BOOST_CHECK_EQUAL(IsMine(recovered, script), ISMINE_WATCH_ONLY);
     encoded[0] = 2;
     value.clear();
     value << encoded;
-    BOOST_CHECK(!WalletBatch::RecoverKeysOnlyFilter(&recovered, key, value));
+    BOOST_CHECK(WalletBatch::RecoverKeysOnlyFilter(&recovered, key, value) == BerkeleyBatch::RecoveryRecord::UNREADABLE);
     ReleaseDirectoryLocks();
 }
 

@@ -251,73 +251,84 @@ BerkeleyEnvironment::VerifyResult BerkeleyEnvironment::Verify(const std::string&
     return (fRecovered ? VerifyResult::RECOVER_OK : VerifyResult::RECOVER_FAIL);
 }
 
-bool BerkeleyBatch::Recover(const fs::path& file_path, void *callbackDataIn, bool (*recoverKVcallback)(void* callbackData, CDataStream ssKey, CDataStream ssValue), std::string& newFilename)
+bool BerkeleyBatch::Recover(const fs::path& file_path, void* callback_data, RecoveryFilter filter, std::string& out_backup_filename)
 {
+    LOCK(cs_db);
+    out_backup_filename.clear();
     std::string filename;
     BerkeleyEnvironment* env = GetWalletEnv(file_path, filename);
 
-    // Recovery procedure:
-    // move wallet file to walletfilename.timestamp.bak
-    // Call Salvage with fAggressive=true to
-    // get as much data as possible.
-    // Rewrite salvaged data to fresh wallet file
-    // Set -rescan so any missing transactions will be
-    // found.
-    int64_t now = GetTime();
-    newFilename = strprintf("%s.%d.bak", filename, now);
-
-    int result = env->dbenv->dbrename(nullptr, filename.c_str(), nullptr,
-                                       newFilename.c_str(), DB_AUTO_COMMIT);
-    if (result == 0)
-        LogPrintf("Renamed %s to %s\n", filename, newFilename);
-    else
-    {
-        LogPrintf("Failed to rename %s to %s\n", filename, newFilename);
+    std::vector<BerkeleyEnvironment::KeyValPair> salvaged;
+    if (!env->Salvage(filename, true, salvaged) || salvaged.empty()) {
+        LogPrintf("Could not salvage a complete set of records from %s\n", filename);
         return false;
     }
 
-    std::vector<BerkeleyEnvironment::KeyValPair> salvagedData;
-    bool fSuccess = env->Salvage(newFilename, true, salvagedData);
-    if (salvagedData.empty())
-    {
-        LogPrintf("Salvage(aggressive) found no records in %s.\n", newFilename);
-        return false;
-    }
-    LogPrintf("Salvage(aggressive) found %u records\n", salvagedData.size());
-
-    std::unique_ptr<Db> pdbCopy = MakeUnique<Db>(env->dbenv.get(), 0);
-    int ret = pdbCopy->open(nullptr,               // Txn pointer
-                            filename.c_str(),   // Filename
-                            "main",             // Logical db name
-                            DB_BTREE,           // Database type
-                            DB_CREATE,          // Flags
-                            0);
-    if (ret > 0) {
-        LogPrintf("Cannot create database file %s\n", filename);
-        pdbCopy->close(0);
+    const std::string backup = strprintf("%s.%d.bak", filename, GetTime());
+    const std::string staged = backup + ".recovering";
+    Db copy(env->dbenv.get(), 0);
+    const int open_result = copy.open(nullptr, staged.c_str(), "main", DB_BTREE,
+                                      DB_CREATE | DB_EXCL, 0);
+    if (open_result != 0) {
+        LogPrintf("Cannot create recovery database %s: %d\n", staged, open_result);
+        copy.close(0);
         return false;
     }
 
-    DbTxn* ptxn = env->TxnBegin();
-    for (BerkeleyEnvironment::KeyValPair& row : salvagedData)
-    {
-        if (recoverKVcallback)
-        {
-            CDataStream ssKey(row.first, SER_DISK, CLIENT_VERSION);
-            CDataStream ssValue(row.second, SER_DISK, CLIENT_VERSION);
-            if (!(*recoverKVcallback)(callbackDataIn, ssKey, ssValue))
-                continue;
+    const auto abort = [](DbTxn* txn) {
+        const int result = txn->abort();
+        if (result != 0) LogPrintf("Wallet recovery transaction abort failed: %d\n", result);
+    };
+    using RecoveryTransaction = std::unique_ptr<DbTxn, decltype(abort)>;
+
+    const auto write_records = [&]() {
+        RecoveryTransaction txn(env->TxnBegin(0), abort);
+        if (!txn) return false;
+
+        size_t written = 0;
+        for (auto& row : salvaged) {
+            if (filter) {
+                const auto decision = filter(callback_data, CDataStream(row.first, SER_DISK, CLIENT_VERSION),
+                                             CDataStream(row.second, SER_DISK, CLIENT_VERSION));
+                if (decision == RecoveryRecord::SKIP) continue;
+                if (decision == RecoveryRecord::UNREADABLE) return false;
+            }
+            Dbt key(row.first.data(), row.first.size());
+            Dbt value(row.second.data(), row.second.size());
+            if (copy.put(txn.get(), &key, &value, DB_NOOVERWRITE) != 0) return false;
+            ++written;
         }
-        Dbt datKey(&row.first[0], row.first.size());
-        Dbt datValue(&row.second[0], row.second.size());
-        int ret2 = pdbCopy->put(ptxn, &datKey, &datValue, DB_NOOVERWRITE);
-        if (ret2 > 0)
-            fSuccess = false;
-    }
-    ptxn->commit(0);
-    pdbCopy->close(0);
 
-    return fSuccess;
+        return written > 0 && txn.release()->commit(DB_TXN_SYNC) == 0;
+    };
+
+    const bool written = write_records();
+    const int close_result = copy.close(0);
+    Db verifier(env->dbenv.get(), 0);
+    const bool verified = written && close_result == 0 &&
+                          verifier.verify(staged.c_str(), nullptr, nullptr, 0) == 0;
+
+    const auto publish = [&]() {
+        // Publish both renames together so a failure leaves the original at its existing path.
+        RecoveryTransaction txn(env->TxnBegin(0), abort);
+        if (!txn) return false;
+        if (env->dbenv->dbrename(txn.get(), filename.c_str(), nullptr, backup.c_str(), 0) != 0 ||
+            env->dbenv->dbrename(txn.get(), staged.c_str(), nullptr, filename.c_str(), 0) != 0) {
+            return false;
+        }
+        return txn.release()->commit(DB_TXN_SYNC) == 0;
+    };
+
+    if (!verified || !publish()) {
+        LogPrintf("Could not complete wallet recovery for %s\n", filename);
+        const int result = env->dbenv->dbremove(nullptr, staged.c_str(), nullptr, DB_AUTO_COMMIT);
+        if (result != 0) LogPrintf("Could not remove recovery database %s: %d\n", staged, result);
+        return false;
+    }
+
+    out_backup_filename = backup;
+    LogPrintf("Recovered %s and backed up the original as %s\n", filename, backup);
+    return true;
 }
 
 bool BerkeleyBatch::VerifyEnvironment(const fs::path& file_path, std::string& errorStr)
