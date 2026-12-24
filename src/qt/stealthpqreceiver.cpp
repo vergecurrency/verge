@@ -1,4 +1,5 @@
 // Copyright (c) 2026 The Verge Core developers
+// Copyright (c) 2026 Justin Valo (https://github.com/justinvforvendetta)
 // Distributed under the MIT software license, see the accompanying file COPYING.
 
 #include <qt/stealthpqreceiver.h>
