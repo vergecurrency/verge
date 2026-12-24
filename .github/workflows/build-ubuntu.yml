@@ -1,0 +1,574 @@
+name: Ubuntu AppImages and walletless checks
+
+on:
+  workflow_call:
+    inputs:
+      publish-release-assets:
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    name: Ubuntu ${{ matrix.ubuntu }}.04 x86_64
+    runs-on: ${{ matrix.runner }}
+    strategy: &ubuntu-runners
+      fail-fast: false
+      matrix:
+        include:
+          - ubuntu: '24'
+            runner: ubuntu-24.04
+            cache: linux64
+          - ubuntu: '26'
+            runner: ubuntu-26.04
+            cache: ubuntu26-linux64
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+    steps:
+      - uses: actions/checkout@v4
+
+      # Share package archives, but let each job generate its own config.site.
+      - &depends-cache
+        name: Cache non-Qt depends build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            depends/built
+            depends/sources
+          key: depends-ubuntu${{ matrix.ubuntu }}-x86_64-v6-${{ hashFiles('depends/**/*.mk', 'depends/patches/**', 'depends/Makefile', 'depends/config.site.in') }}
+          restore-keys: |
+            depends-ubuntu${{ matrix.ubuntu }}-x86_64-v6-
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ runner.os }}-${{ matrix.cache }}-${{ hashFiles('configure.ac', 'Makefile.am', 'src/**', 'build-aux/**') }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ matrix.cache }}-
+
+      - name: Update apt repos
+        run: sudo apt-get update
+
+      - name: Install base dependencies
+        run: |
+          sudo apt-get install -y \
+          build-essential xutils-dev libtool gperf autotools-dev automake pkg-config \
+          bsdmainutils libattr1-dev make automake bison byacc cmake curl \
+          g++-multilib binutils-gold python3 python3-venv python3-setuptools gyp ccache ninja-build flex nodejs \
+          libgl1-mesa-dev libegl1-mesa-dev libopengl-dev \
+          libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxkbcommon-dev libxkbcommon-x11-dev \
+          libxcb-cursor-dev libxcb-icccm4-dev libxcb-util-dev libxcb-image0-dev libxcb-keysyms1-dev \
+          libxcb-randr0-dev libxcb-render-util0-dev libxcb-shm0-dev libxcb-sync-dev libxcb-xfixes0-dev \
+          libxcb-shape0-dev libxcb-xkb-dev \
+          libevent-dev libssl-dev zlib1g-dev libseccomp-dev libcap-dev libprotobuf-dev protobuf-compiler \
+          libqrencode-dev libnss3 libglib2.0-dev libdbus-1-dev libxkbfile-dev libxcb-dri3-0 libcups2-dev \
+          libasound2-dev libfontconfig1-dev libxrender-dev libxcomposite-dev libxdamage-dev \
+          libxfixes-dev libxrandr-dev libdrm-dev libxtst-dev libgbm-dev libpulse-dev
+
+      - name: Install Qt and WebEngine for Linux
+        run: |
+          bash contrib/install-release-qt.sh linux "$RUNNER_TEMP/qt"
+          QT_PREFIX="$RUNNER_TEMP/qt/6.12.1/gcc_64"
+          PKG_CONFIG_PATH="$QT_PREFIX/lib/pkgconfig" pkg-config --exists Qt6WebEngineWidgets
+          echo "$QT_PREFIX/bin" >> "$GITHUB_PATH"
+          echo "QT_PREFIX=$QT_PREFIX" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$QT_PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$QT_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+
+      - name: Enable ccache wrappers
+        run: |
+          sudo /usr/sbin/update-ccache-symlinks || true
+          echo "/usr/lib/ccache" >> "$GITHUB_PATH"
+
+      - name: Configure ccache
+        run: |
+          mkdir -p ~/.ccache
+          echo 'max_size = 2G' > ~/.ccache/ccache.conf
+          echo 'compression = true' >> ~/.ccache/ccache.conf
+          ccache -z || true
+
+      - name: Prepare Qt6 host tool aliases
+        run: |
+          set -euo pipefail
+          QT_HOST_BINS="$(qtpaths6 --query QT_HOST_BINS)"
+          QT_HOST_LIBEXECS="$(qtpaths6 --query QT_HOST_LIBEXECS || true)"
+          QT_INSTALL_LIBEXECS="$(qtpaths6 --query QT_INSTALL_LIBEXECS || true)"
+          ALIAS_DIR="$PWD/.qt-tool-aliases"
+          mkdir -p "$ALIAS_DIR"
+
+          resolve_qt_tool() {
+            local tool="$1"
+            shift
+            local candidate=""
+            for candidate in "$@"; do
+              if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+                printf '%s\n' "$candidate"
+                return 0
+              fi
+            done
+            return 1
+          }
+
+          MOC_REAL="$(resolve_qt_tool moc \
+            "$(command -v moc-qt6 || true)" \
+            "$(command -v moc6 || true)" \
+            "$(command -v moc || true)" \
+            "$QT_HOST_BINS/moc-qt6" \
+            "$QT_HOST_BINS/moc6" \
+            "$QT_HOST_BINS/moc" \
+            "$QT_HOST_LIBEXECS/moc-qt6" \
+            "$QT_HOST_LIBEXECS/moc6" \
+            "$QT_HOST_LIBEXECS/moc" \
+            "$QT_INSTALL_LIBEXECS/moc-qt6" \
+            "$QT_INSTALL_LIBEXECS/moc6" \
+            "$QT_INSTALL_LIBEXECS/moc" \
+            "/usr/lib/qt6/libexec/moc")"
+          UIC_REAL="$(resolve_qt_tool uic \
+            "$(command -v uic-qt6 || true)" \
+            "$(command -v uic6 || true)" \
+            "$(command -v uic || true)" \
+            "$QT_HOST_BINS/uic-qt6" \
+            "$QT_HOST_BINS/uic6" \
+            "$QT_HOST_BINS/uic" \
+            "$QT_HOST_LIBEXECS/uic-qt6" \
+            "$QT_HOST_LIBEXECS/uic6" \
+            "$QT_HOST_LIBEXECS/uic" \
+            "$QT_INSTALL_LIBEXECS/uic-qt6" \
+            "$QT_INSTALL_LIBEXECS/uic6" \
+            "$QT_INSTALL_LIBEXECS/uic" \
+            "/usr/lib/qt6/libexec/uic")"
+          RCC_REAL="$(resolve_qt_tool rcc \
+            "$(command -v rcc-qt6 || true)" \
+            "$(command -v rcc6 || true)" \
+            "$(command -v rcc || true)" \
+            "$QT_HOST_BINS/rcc-qt6" \
+            "$QT_HOST_BINS/rcc6" \
+            "$QT_HOST_BINS/rcc" \
+            "$QT_HOST_LIBEXECS/rcc-qt6" \
+            "$QT_HOST_LIBEXECS/rcc6" \
+            "$QT_HOST_LIBEXECS/rcc" \
+            "$QT_INSTALL_LIBEXECS/rcc-qt6" \
+            "$QT_INSTALL_LIBEXECS/rcc6" \
+            "$QT_INSTALL_LIBEXECS/rcc" \
+            "/usr/lib/qt6/libexec/rcc")"
+
+          ln -sf "$MOC_REAL" "$ALIAS_DIR/moc"
+          ln -sf "$MOC_REAL" "$ALIAS_DIR/moc-qt6"
+          ln -sf "$UIC_REAL" "$ALIAS_DIR/uic"
+          ln -sf "$UIC_REAL" "$ALIAS_DIR/uic-qt6"
+          ln -sf "$RCC_REAL" "$ALIAS_DIR/rcc"
+          ln -sf "$RCC_REAL" "$ALIAS_DIR/rcc-qt6"
+
+          echo "$ALIAS_DIR" >> "$GITHUB_PATH"
+          echo "MOC=$ALIAS_DIR/moc" >> "$GITHUB_ENV"
+          echo "UIC=$ALIAS_DIR/uic" >> "$GITHUB_ENV"
+          echo "RCC=$ALIAS_DIR/rcc" >> "$GITHUB_ENV"
+
+      - name: Build non-Qt depends
+        run: |
+          make -C depends -j4 HOST=x86_64-linux-gnu NO_QT=1 ALLOW_HOST_PACKAGES=1 install
+          test -f depends/x86_64-linux-gnu/include/db4/db_cxx.h
+          test -f depends/x86_64-linux-gnu/lib/libdb_cxx-4.8.a
+          test -f depends/x86_64-linux-gnu/share/config.site
+
+      - name: Auto generate
+        run: ./autogen.sh
+
+      - name: configure
+        run: |
+          export DEPENDS_PREFIX="$PWD/depends/x86_64-linux-gnu"
+          export SYSTEM_QT_PLUGIN_DIR="$(qtpaths6 --query QT_INSTALL_PLUGINS)/platforms"
+          export CPPFLAGS="-I$DEPENDS_PREFIX/include -I$DEPENDS_PREFIX/include/db4"
+          export LDFLAGS="-L$DEPENDS_PREFIX/lib -L$SYSTEM_QT_PLUGIN_DIR"
+          export PKG_CONFIG_PATH="$DEPENDS_PREFIX/lib/pkgconfig:$DEPENDS_PREFIX/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          export BDB_CFLAGS="-I$DEPENDS_PREFIX/include/db4"
+          export BDB_LIBS="-L$DEPENDS_PREFIX/lib -ldb_cxx-4.8"
+          export LIBCAP_LIBS="-lcap"
+          CONFIG_SITE=$PWD/depends/x86_64-linux-gnu/share/config.site \
+          ./configure --enable-scrypt-sse2 --disable-bench --disable-tests \
+          --disable-dependency-tracking --disable-werror \
+          --with-gui=qt6 \
+          --with-qrencode \
+          --with-qt-bindir="$PWD/.qt-tool-aliases" \
+          --prefix="$(pwd)/depends/x86_64-linux-gnu" \
+          --bindir="$(pwd)/release/bin" \
+          --libdir="$(pwd)/release/lib"
+
+      - name: make
+        run: |
+          export DEPENDS_PREFIX="$PWD/depends/x86_64-linux-gnu"
+          export SYSTEM_QT_PLUGIN_DIR="$(qtpaths6 --query QT_INSTALL_PLUGINS)/platforms"
+          export CPPFLAGS="-I$DEPENDS_PREFIX/include -I$DEPENDS_PREFIX/include/db4"
+          export LDFLAGS="-L$DEPENDS_PREFIX/lib -L$SYSTEM_QT_PLUGIN_DIR"
+          export LIBCAP_LIBS="-lcap"
+          echo "UIC=$UIC"
+          "$UIC" --version
+          "$UIC" -o /tmp/ui_addressbookpage.h src/qt/forms/addressbookpage.ui
+          "$UIC" -o /tmp/ui_messagepage.h src/qt/forms/messagepage.ui
+          make -j4 V=1 CPPFLAGS="$CPPFLAGS" LDFLAGS="$LDFLAGS"
+
+      - name: strip
+        run: |
+          cd ./src && strip .libs/verged .libs/verge-cli .libs/verge-tx
+          cd ./qt && strip .libs/verge-qt
+
+      - name: Build Qt AppImage
+        run: |
+          set -euo pipefail
+
+          if ! pkg-config --exists Qt6WebEngineWidgets; then
+            echo "::error::Qt6WebEngineWidgets is required to build the Verge-Qt AppImage"
+            exit 1
+          fi
+
+          mkdir -p "$PWD/release"
+
+          curl --fail --location --retry 5 -o "$PWD/linuxdeploy-x86_64.AppImage" \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
+          curl --fail --location --retry 5 -o "$PWD/linuxdeploy-plugin-qt-x86_64.AppImage" \
+            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-qt-x86_64.AppImage
+          echo "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  $PWD/linuxdeploy-x86_64.AppImage" | sha256sum -c
+          echo "15106be885c1c48a021198e7e1e9a48ce9d02a86dd0a1848f00bdbf3c1c92724  $PWD/linuxdeploy-plugin-qt-x86_64.AppImage" | sha256sum -c
+          chmod +x "$PWD/linuxdeploy-x86_64.AppImage" "$PWD/linuxdeploy-plugin-qt-x86_64.AppImage"
+
+          rm -rf "$PWD/linuxdeploy-root" "$PWD/linuxdeploy-plugin-qt-root" "$PWD/AppDir-verge-qt"
+          "$PWD/linuxdeploy-x86_64.AppImage" --appimage-extract >/dev/null
+          mv "$PWD/squashfs-root" "$PWD/linuxdeploy-root"
+          "$PWD/linuxdeploy-plugin-qt-x86_64.AppImage" --appimage-extract >/dev/null
+          mv "$PWD/squashfs-root" "$PWD/linuxdeploy-plugin-qt-root"
+
+          export PATH="$PWD/linuxdeploy-plugin-qt-root/usr/bin:$PATH"
+          export QMAKE="$(command -v qmake6 || command -v qmake)"
+          export VERSION="${GITHUB_SHA::7}"
+
+          APPDIR="$PWD/AppDir-verge-qt"
+          QT_BIN="$PWD/src/qt/.libs/verge-qt"
+          UNIVALUE_LIBDIR="$PWD/src/univalue/.libs"
+          if [ ! -f "$QT_BIN" ]; then
+            echo "::error::Expected ELF Qt binary not found at $QT_BIN"
+            exit 1
+          fi
+          if ! find "$UNIVALUE_LIBDIR" -maxdepth 1 -type f -name 'libunivalue.so*' | grep -q .; then
+            echo "::error::Expected local libunivalue shared library not found under $UNIVALUE_LIBDIR"
+            exit 1
+          fi
+          export LD_LIBRARY_PATH="$UNIVALUE_LIBDIR:${LD_LIBRARY_PATH:-}"
+          mkdir -p "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+
+          cat > "$APPDIR/usr/share/applications/verge-qt.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=Verge Qt
+          Exec=verge-qt
+          Icon=verge
+          Categories=Network;Finance;
+          Terminal=false
+          StartupWMClass=verge-qt
+          EOF
+          cp "$PWD/share/pixmaps/verge256.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/verge.png"
+          cp "$PWD/share/pixmaps/verge256.png" "$APPDIR/verge.png"
+
+          "$PWD/linuxdeploy-root/AppRun" \
+            --appdir "$APPDIR" \
+            --plugin qt \
+            --executable "$QT_BIN" \
+            --desktop-file "$APPDIR/usr/share/applications/verge-qt.desktop" \
+            --icon-file "$PWD/share/pixmaps/verge256.png"
+
+          QT_PLUGINS="$(qtpaths6 --query QT_INSTALL_PLUGINS)"
+          QT_LIBEXECS="$(qtpaths6 --query QT_INSTALL_LIBEXECS)"
+          QT_DATA="$(qtpaths6 --query QT_INSTALL_DATA)"
+          QT_TRANSLATIONS="$(qtpaths6 --query QT_INSTALL_TRANSLATIONS)"
+          OPENSSL_LIBDIR="$(pkg-config --variable=libdir libssl)"
+          TLS_PLUGIN="$APPDIR/usr/plugins/tls/libqopensslbackend.so"
+
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/resources" "$APPDIR/usr/translations" "$APPDIR/usr/etc/fonts" "$APPDIR/usr/ssl"
+          cp "$QT_LIBEXECS/QtWebEngineProcess" "$APPDIR/usr/bin/QtWebEngineProcess"
+          chmod +x "$APPDIR/usr/bin/QtWebEngineProcess"
+
+          for res in icudtl.dat v8_context_snapshot.bin qtwebengine_devtools_resources.pak; do
+            if [ -f "$QT_DATA/resources/$res" ]; then
+              cp "$QT_DATA/resources/$res" "$APPDIR/usr/resources/"
+            fi
+          done
+          if ls "$QT_DATA/resources/qtwebengine_resources"*.pak >/dev/null 2>&1; then
+            cp "$QT_DATA/resources/qtwebengine_resources"*.pak "$APPDIR/usr/resources/"
+          fi
+          if [ -d "$QT_DATA/resources/locales" ]; then
+            cp -a "$QT_DATA/resources/locales" "$APPDIR/usr/resources/"
+          fi
+          if [ -d "$QT_TRANSLATIONS/qtwebengine_locales" ]; then
+            cp -a "$QT_TRANSLATIONS/qtwebengine_locales" "$APPDIR/usr/translations/"
+          fi
+          if [ -d /etc/fonts ]; then
+            cp -a /etc/fonts/. "$APPDIR/usr/etc/fonts/"
+          fi
+          if [ -f /etc/ssl/certs/ca-certificates.crt ]; then
+            cp /etc/ssl/certs/ca-certificates.crt "$APPDIR/usr/ssl/ca-certificates.crt"
+          fi
+
+          cp -a "$UNIVALUE_LIBDIR"/libunivalue.so* "$APPDIR/usr/lib/"
+          find "$OPENSSL_LIBDIR" -maxdepth 1 \( -type f -o -type l \) \
+            \( -name 'libssl.so*' -o -name 'libcrypto.so*' \) \
+            -exec cp -a {} "$APPDIR/usr/lib/" \;
+          rm -f "$APPDIR/AppRun"
+          rm -f "$APPDIR/usr/bin/verge-qt"
+          rm -f "$APPDIR/usr/bin/usr/bin/verge-qt" || true
+          install -m755 "$QT_BIN" "$APPDIR/usr/bin/verge-qt"
+          patchelf --set-rpath '$ORIGIN/../lib' "$APPDIR/usr/bin/verge-qt"
+          patchelf --set-rpath '$ORIGIN/../lib' "$APPDIR/usr/bin/QtWebEngineProcess"
+          if [ -f "$TLS_PLUGIN" ]; then
+            patchelf --set-rpath '$ORIGIN/../../lib' "$TLS_PLUGIN"
+          fi
+
+          cat > "$APPDIR/usr/bin/qt.conf" <<EOF
+          [Paths]
+          Prefix=..
+          Plugins=plugins
+          Libraries=lib
+          LibraryExecutables=bin
+          Data=.
+          Translations=translations
+          EOF
+
+          for required in             "$APPDIR/usr/lib/libQt6Core.so.6"             "$APPDIR/usr/lib/libQt6Gui.so.6"             "$APPDIR/usr/lib/libQt6Network.so.6"             "$APPDIR/usr/lib/libQt6Widgets.so.6"             "$APPDIR/usr/lib/libQt6WebEngineCore.so.6"             "$APPDIR/usr/lib/libQt6WebEngineWidgets.so.6"             "$APPDIR/usr/plugins/platforms/libqxcb.so"             "$APPDIR/usr/bin/QtWebEngineProcess"; do
+            if [ ! -e "$required" ]; then
+              echo "::error::Missing required AppImage runtime file: $required"
+              exit 1
+            fi
+          done
+          if ! find "$APPDIR/usr/lib" -maxdepth 1 \( -type f -o -type l \) -name 'libssl.so*' | grep -q .; then
+            echo "::error::Missing bundled OpenSSL libssl in AppImage"
+            exit 1
+          fi
+          if ! find "$APPDIR/usr/lib" -maxdepth 1 \( -type f -o -type l \) -name 'libcrypto.so*' | grep -q .; then
+            echo "::error::Missing bundled OpenSSL libcrypto in AppImage"
+            exit 1
+          fi
+
+          if [ -f "$TLS_PLUGIN" ]; then
+            echo "Qt TLS backend linkage:"
+            ldd "$TLS_PLUGIN" || true
+            if ldd "$TLS_PLUGIN" | grep -E 'lib(ssl|crypto)[.]so' | grep -Fv "$APPDIR/" | grep -q .; then
+              echo "::error::Qt TLS backend still resolves against host OpenSSL"
+              exit 1
+            fi
+          fi
+
+          cat > "$APPDIR/usr/ssl/openssl.cnf" <<EOF
+          openssl_conf = openssl_init
+
+          [openssl_init]
+          providers = provider_sect
+
+          [provider_sect]
+          default = default_sect
+
+          [default_sect]
+          activate = 1
+          EOF
+
+          cat > "$APPDIR/AppRun" <<EOF
+          #!/bin/sh
+          HERE=\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd)
+          export PATH="\$HERE/usr/bin:\$PATH"
+          export LD_LIBRARY_PATH="\$HERE/usr/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+          export QT_PLUGIN_PATH="\$HERE/usr/plugins"
+          export QT_QPA_PLATFORM_PLUGIN_PATH="\$HERE/usr/plugins/platforms"
+          export QML2_IMPORT_PATH="\$HERE/usr/qml"
+          export XDG_DATA_DIRS="\$HERE/usr/share\${XDG_DATA_DIRS:+:\$XDG_DATA_DIRS}"
+          export FONTCONFIG_PATH="\$HERE/usr/etc/fonts"
+          export FONTCONFIG_FILE="\$HERE/usr/etc/fonts/fonts.conf"
+          export OPENSSL_CONF="\$HERE/usr/ssl/openssl.cnf"
+          export SSL_CERT_FILE="\$HERE/usr/ssl/ca-certificates.crt"
+          export SSL_CERT_DIR="/etc/ssl/certs"
+          export QTWEBENGINEPROCESS_PATH="\$HERE/usr/bin/QtWebEngineProcess"
+          export QTWEBENGINE_RESOURCES_PATH="\$HERE/usr/resources"
+          export QTWEBENGINE_LOCALES_PATH="\$HERE/usr/translations/qtwebengine_locales"
+          export QTWEBENGINE_DISABLE_SANDBOX=1
+          export QTWEBENGINE_CHROMIUM_FLAGS="--disable-gpu"
+          exec "\$HERE/usr/bin/verge-qt" "\$@"
+          EOF
+          chmod +x "$APPDIR/AppRun"
+
+          "$PWD/linuxdeploy-root/plugins/linuxdeploy-plugin-appimage/usr/bin/appimagetool" "$APPDIR"
+          GENERATED_APPIMAGE="$(find "$PWD" -maxdepth 1 -type f -name 'Verge_Qt-*-x86_64.AppImage' -print -quit)"
+          if [ -z "$GENERATED_APPIMAGE" ]; then
+            echo "::error::Generated Verge Qt AppImage not found"
+            exit 1
+          fi
+          mv "$GENERATED_APPIMAGE" "$PWD/release/Verge-Qt-x86_64.AppImage"
+
+          build_cli_appimage() {
+            local binary_path="$1"
+            local app_name="$2"
+            local exec_name="$3"
+            local output_name="$4"
+            local terminal_flag="$5"
+            local appdir="$PWD/AppDir-$exec_name"
+
+            rm -rf "$appdir"
+            mkdir -p "$appdir/usr/bin" "$appdir/usr/lib" "$appdir/usr/share/applications" "$appdir/usr/share/icons/hicolor/256x256/apps"
+
+            install -m755 "$binary_path" "$appdir/usr/bin/$exec_name"
+            cp -a "$UNIVALUE_LIBDIR"/libunivalue.so* "$appdir/usr/lib/"
+            patchelf --set-rpath '$ORIGIN/../lib' "$appdir/usr/bin/$exec_name"
+
+            cat > "$appdir/usr/share/applications/$exec_name.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=$app_name
+          Exec=$exec_name
+          Icon=verge
+          Categories=Network;Finance;
+          Terminal=$terminal_flag
+          EOF
+            cp "$appdir/usr/share/applications/$exec_name.desktop" "$appdir/$exec_name.desktop"
+            cp "$PWD/share/pixmaps/verge256.png" "$appdir/usr/share/icons/hicolor/256x256/apps/verge.png"
+            cp "$PWD/share/pixmaps/verge256.png" "$appdir/verge.png"
+
+            cat > "$appdir/AppRun" <<EOF
+          #!/bin/sh
+          HERE=\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd)
+          exec "\$HERE/usr/bin/$exec_name" "\$@"
+          EOF
+            chmod +x "$appdir/AppRun"
+
+            export ARCH=x86_64
+            export LDAI_OUTPUT="$PWD/release/$output_name"
+            rm -f "$PWD/release/$output_name"
+            "$PWD/linuxdeploy-root/plugins/linuxdeploy-plugin-appimage/usr/bin/appimagetool" "$appdir"
+            generated_appimage="$(find "$PWD" -maxdepth 1 -type f -name '*.AppImage' ! -name 'linuxdeploy*.AppImage' -printf '%T@ %p\n' | sort -nr | awk 'NR==1 {print $2}')"
+            if [ -z "$generated_appimage" ]; then
+              echo "::error::Generated AppImage not found for $exec_name"
+              exit 1
+            fi
+            mv "$generated_appimage" "$PWD/release/$output_name"
+          }
+
+          build_cli_appimage "$PWD/src/.libs/verged" "Verge Daemon" "verged" "verged-x86_64.AppImage" "false"
+          build_cli_appimage "$PWD/src/.libs/verge-cli" "Verge CLI" "verge-cli" "verge-cli-x86_64.AppImage" "true"
+          build_cli_appimage "$PWD/src/.libs/verge-tx" "Verge TX" "verge-tx" "verge-tx-x86_64.AppImage" "true"
+
+          (
+            cd "$PWD/release"
+            zip -j "verge-ubuntu${{ matrix.ubuntu }}-appimages.zip" \
+              Verge-Qt-x86_64.AppImage \
+              verged-x86_64.AppImage \
+              verge-cli-x86_64.AppImage \
+              verge-tx-x86_64.AppImage
+          )
+
+      - name: Test verge-qt AppImage launch
+        run: |
+          set -euo pipefail
+
+          APP_BIN="$PWD/release/Verge-Qt-x86_64.AppImage"
+          export QTWEBENGINE_DISABLE_SANDBOX=1
+          export QTWEBENGINE_CHROMIUM_FLAGS="--disable-gpu"
+
+          if [ ! -x "$APP_BIN" ]; then
+            echo "::error::Verge-Qt AppImage not found at $APP_BIN"
+            exit 1
+          fi
+
+          xvfb-run -a "$APP_BIN" &
+          APP_PID=$!
+
+          sleep 10
+
+          if ! kill -0 "$APP_PID" 2>/dev/null; then
+            echo "::error::Verge-Qt AppImage exited early"
+            wait "$APP_PID"
+            exit 1
+          fi
+
+          pkill -9 -f 'Verge-Qt-x86_64.AppImage' || true
+          pkill -9 -f '/tmp/.mount_Verge-' || true
+          pkill -9 Xvfb || true
+          sleep 2
+          kill -9 "$APP_PID" 2>/dev/null || true
+          wait "$APP_PID" || true
+
+      - name: ccache stats
+        env:
+          CCACHE_DIR: ~/.ccache
+        run: ccache -s || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verge-ubuntu${{ matrix.ubuntu }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            ./release/Verge-Qt-x86_64.AppImage
+            ./release/verged-x86_64.AppImage
+            ./release/verge-cli-x86_64.AppImage
+            ./release/verge-tx-x86_64.AppImage
+            ./release/verge-ubuntu${{ matrix.ubuntu }}-appimages.zip
+
+      - name: Publish Ubuntu AppImages
+        if: inputs.publish-release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UBUNTU_VERSION: ${{ matrix.ubuntu }}
+        run: gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber "release/verge-ubuntu$UBUNTU_VERSION-appimages.zip"
+
+  walletless:
+    name: Walletless Ubuntu ${{ matrix.ubuntu }}.04
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy: *ubuntu-runners
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - *depends-cache
+
+      - name: Install headless build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential xutils-dev libtool gperf \
+            autotools-dev automake pkg-config bsdmainutils libattr1-dev \
+            bison byacc cmake curl g++-multilib binutils-gold ccache \
+            ninja-build flex libevent-dev libssl-dev zlib1g-dev libseccomp-dev libcap-dev
+
+      - name: Build non-Qt depends
+        run: make -C depends -j4 HOST=x86_64-linux-gnu NO_QT=1 install
+
+      - name: Configure without wallet or GUI
+        run: |
+          set -euo pipefail
+          ./autogen.sh
+          export DEPENDS_PREFIX="$PWD/depends/x86_64-linux-gnu"
+          export CPPFLAGS="-I$DEPENDS_PREFIX/include"
+          export LDFLAGS="-L$DEPENDS_PREFIX/lib"
+          export PKG_CONFIG_PATH="$DEPENDS_PREFIX/lib/pkgconfig:$DEPENDS_PREFIX/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          export LIBCAP_LIBS="-lcap"
+          CONFIG_SITE="$DEPENDS_PREFIX/share/config.site" \
+            ./configure --disable-wallet --without-gui --disable-tests \
+            --disable-bench --disable-werror --enable-scrypt-sse2
+
+      - name: Build walletless daemon and tools
+        run: make -j4
+
+      - name: Test walletless secure messaging isolation
+        id: walletless_test
+        run: python test/functional/feature_smsg_walletless.py --tmpdir="$RUNNER_TEMP/walletless-smsg"
+
+      - name: Upload walletless test logs on failure
+        if: ${{ failure() && steps.walletless_test.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: walletless-ubuntu${{ matrix.ubuntu }}-logs
+          path: |
+            ${{ runner.temp }}/walletless-smsg/test_framework.log
+            ${{ runner.temp }}/walletless-smsg/node*/debug.log
+            ${{ runner.temp }}/walletless-smsg/node*/regtest/debug.log
+            ${{ runner.temp }}/walletless-smsg/node*/stderr/*
+            ${{ runner.temp }}/walletless-smsg/node*/stdout/*
+          if-no-files-found: ignore

@@ -75,6 +75,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: verge-debian${{ matrix.debian }}
+          compression-level: 0
           if-no-files-found: error
           path: |
             release/debian${{ matrix.debian }}/*-debian${{ matrix.debian }}-x86_64.AppImage

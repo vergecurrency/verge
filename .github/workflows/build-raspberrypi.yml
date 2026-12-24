@@ -1,0 +1,273 @@
+name: Raspberry Pi AppImages
+
+on:
+  workflow_call:
+    inputs:
+      publish-release-assets:
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    name: Raspberry Pi 5 (AArch64)
+    runs-on: ubuntu-24.04-arm
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update apt repos
+        run: sudo apt-get update
+
+      - name: Install base dependencies
+        run: |
+          sudo apt-get install -y \
+          libseccomp-dev git build-essential xutils-dev libtool gperf autotools-dev \
+          automake pkg-config bsdmainutils libattr1-dev make automake bison byacc \
+          cmake curl bison byacc python3 libcap-dev gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+          ninja-build flex nodejs gyp libgl1-mesa-dev libegl1-mesa-dev libopengl-dev
+
+      - name: Export toolchain env
+        run: |
+          echo "CC=gcc"        >> "$GITHUB_ENV"
+          echo "CXX=g++"       >> "$GITHUB_ENV"
+          echo "AR=ar"         >> "$GITHUB_ENV"
+          echo "RANLIB=ranlib" >> "$GITHUB_ENV"
+          echo "STRIP=strip"   >> "$GITHUB_ENV"
+
+      - name: Cache Raspberry Pi depends
+        uses: actions/cache@v4
+        with:
+          path: |
+            depends/built
+            depends/sources
+          key: depends-ubuntu24-aarch64-v1-${{ hashFiles('depends/**/*.mk', 'depends/patches/**', 'depends/Makefile', 'depends/config.site.in') }}
+          restore-keys: |
+            depends-ubuntu24-aarch64-v1-
+
+      - name: Build depends
+        run: |
+          cd depends/
+          make -j1 HOST=aarch64-linux-gnu QT_SKIP_WEBENGINE=1 QT_SKIP_QTDECLARATIVE=1 QT_DISABLE_OPENSSL=1
+
+      - name: Auto generate
+        run: ./autogen.sh
+
+      - name: configure
+        run: |
+          CONFIG_SITE=$PWD/depends/aarch64-linux-gnu/share/config.site \
+          LIBCAP_LIBS="-lcap" \
+          ./configure \
+          --host=aarch64-linux-gnu \
+          --build=aarch64-linux-gnu \
+          --disable-bench \
+          --disable-tests \
+          --disable-dependency-tracking \
+          --disable-werror \
+          --with-qrencode \
+          --prefix="$(pwd)/depends/aarch64-linux-gnu" \
+          --bindir="$(pwd)/release/bin" \
+          --libdir="$(pwd)/release/lib"
+
+      - name: make
+        run: make -j4
+
+      - name: strip
+        run: |
+          cd ./src && strip .libs/verged .libs/verge-cli .libs/verge-tx
+          cd ./qt && strip .libs/verge-qt
+
+      - name: Build Qt AppImage (ARM64)
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$PWD/release"
+
+          curl --fail --location --retry 5 -o "$PWD/linuxdeploy-aarch64.AppImage" \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-aarch64.AppImage
+          echo "620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff  $PWD/linuxdeploy-aarch64.AppImage" | sha256sum -c
+          chmod +x "$PWD/linuxdeploy-aarch64.AppImage"
+
+          rm -rf "$PWD/linuxdeploy-root" "$PWD/AppDir-verge-qt"
+          "$PWD/linuxdeploy-aarch64.AppImage" --appimage-extract >/dev/null
+          mv "$PWD/squashfs-root" "$PWD/linuxdeploy-root"
+
+          export VERSION="${GITHUB_SHA::7}"
+
+          APPDIR="$PWD/AppDir-verge-qt"
+          QT_BIN="$PWD/src/qt/.libs/verge-qt"
+          UNIVALUE_LIBDIR="$PWD/src/univalue/.libs"
+          QT_TARGET_PREFIX="$PWD/depends/aarch64-linux-gnu"
+          QT_TARGET_LIBDIR="$QT_TARGET_PREFIX/lib"
+          if [ ! -f "$QT_BIN" ]; then
+            echo "::error::Expected ELF Qt binary not found at $QT_BIN"
+            exit 1
+          fi
+          if ! find "$UNIVALUE_LIBDIR" -maxdepth 1 -type f -name 'libunivalue.so*' | grep -q .; then
+            echo "::error::Expected local libunivalue shared library not found under $UNIVALUE_LIBDIR"
+            exit 1
+          fi
+          export LD_LIBRARY_PATH="$QT_TARGET_LIBDIR:$UNIVALUE_LIBDIR:${LD_LIBRARY_PATH:-}"
+          mkdir -p "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+
+          cat > "$APPDIR/usr/share/applications/verge-qt.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=Verge Qt
+          Exec=verge-qt
+          Icon=verge
+          Categories=Network;Finance;
+          Terminal=false
+          StartupWMClass=verge-qt
+          EOF
+          cp "$PWD/share/pixmaps/verge256.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/verge.png"
+          cp "$PWD/share/pixmaps/verge256.png" "$APPDIR/verge.png"
+
+          "$PWD/linuxdeploy-root/AppRun" \
+            --appdir "$APPDIR" \
+            --executable "$QT_BIN" \
+            --desktop-file "$APPDIR/usr/share/applications/verge-qt.desktop" \
+            --icon-file "$PWD/share/pixmaps/verge256.png"
+
+          QT_PLATFORM_PLUGIN="$(find "$QT_TARGET_PREFIX" -path '*/plugins/platforms/libqxcb.so' -type f | head -n1 || true)"
+          if [ -z "$QT_PLATFORM_PLUGIN" ]; then
+            echo "::error::Target Qt platform plugin libqxcb.so not found under $QT_TARGET_PREFIX"
+            find "$QT_TARGET_PREFIX" -path '*/plugins/platforms' -type d -print
+            exit 1
+          fi
+          mkdir -p "$APPDIR/usr/plugins/platforms"
+          cp "$QT_PLATFORM_PLUGIN" "$APPDIR/usr/plugins/platforms/libqxcb.so"
+
+          QT_XCB_QPA_LIB="$(find "$QT_TARGET_PREFIX" -path '*/libQt6XcbQpa.so.6' \( -type f -o -type l \) | head -n1 || true)"
+          if [ -z "$QT_XCB_QPA_LIB" ]; then
+            echo "::error::Target Qt XcbQpa library libQt6XcbQpa.so.6 not found under $QT_TARGET_PREFIX"
+            find "$QT_TARGET_PREFIX" -path '*/libQt6XcbQpa.so*' -print
+            exit 1
+          fi
+          cp "$(readlink -f "$QT_XCB_QPA_LIB")" "$APPDIR/usr/lib/libQt6XcbQpa.so.6"
+
+          "$PWD/linuxdeploy-root/AppRun" \
+            --appdir "$APPDIR" \
+            --library "$APPDIR/usr/lib/libQt6XcbQpa.so.6"
+
+          "$PWD/linuxdeploy-root/AppRun" \
+            --appdir "$APPDIR" \
+            --library "$APPDIR/usr/plugins/platforms/libqxcb.so"
+
+          cp -a "$UNIVALUE_LIBDIR"/libunivalue.so* "$APPDIR/usr/lib/"
+
+          for required in \
+            "$APPDIR/usr/bin/verge-qt" \
+            "$APPDIR/usr/share/applications/verge-qt.desktop" \
+            "$APPDIR/verge.png" \
+            "$APPDIR/usr/lib/libQt6XcbQpa.so.6" \
+            "$APPDIR/usr/plugins/platforms/libqxcb.so"
+          do
+            if [ ! -e "$required" ]; then
+              echo "::error::Missing required AppImage runtime file: $required"
+              exit 1
+            fi
+          done
+
+          cat > "$APPDIR/usr/bin/qt.conf" <<EOF
+          [Paths]
+          Plugins=../plugins
+          EOF
+
+          cat > "$APPDIR/AppRun" <<EOF
+          #!/bin/sh
+          HERE=\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd)
+          exec "\$HERE/usr/bin/verge-qt" "\$@"
+          EOF
+          chmod +x "$APPDIR/AppRun"
+
+          export ARCH=aarch64
+          export LDAI_OUTPUT="$PWD/release/Verge-Qt-aarch64.AppImage"
+          rm -f "$PWD/release/Verge-Qt-aarch64.AppImage"
+          "$PWD/linuxdeploy-root/plugins/linuxdeploy-plugin-appimage/usr/bin/appimagetool" "$APPDIR"
+          GENERATED_APPIMAGE="$(find "$PWD" -maxdepth 1 -type f -name 'Verge_Qt-*-aarch64.AppImage' -printf '%T@ %p\n' | sort -nr | awk 'NR==1 {print $2}')"
+          if [ -z "$GENERATED_APPIMAGE" ]; then
+            echo "::error::Generated Verge Qt ARM64 AppImage not found"
+            ls -lah "$PWD" | grep AppImage || true
+            ls -lah "$PWD/release" || true
+            exit 1
+          fi
+          mv "$GENERATED_APPIMAGE" "$PWD/release/Verge-Qt-aarch64.AppImage"
+
+          build_cli_appimage() {
+            local binary_path="$1"
+            local app_name="$2"
+            local exec_name="$3"
+            local output_name="$4"
+            local terminal_flag="$5"
+            local appdir="$PWD/AppDir-$exec_name"
+
+            rm -rf "$appdir"
+            mkdir -p "$appdir/usr/bin" "$appdir/usr/lib" "$appdir/usr/share/applications" "$appdir/usr/share/icons/hicolor/256x256/apps"
+
+            install -m755 "$binary_path" "$appdir/usr/bin/$exec_name"
+            cp -a "$UNIVALUE_LIBDIR"/libunivalue.so* "$appdir/usr/lib/"
+            patchelf --set-rpath '$ORIGIN/../lib' "$appdir/usr/bin/$exec_name"
+
+            cat > "$appdir/usr/share/applications/$exec_name.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=$app_name
+          Exec=$exec_name
+          Icon=verge
+          Categories=Network;Finance;
+          Terminal=$terminal_flag
+          EOF
+            cp "$appdir/usr/share/applications/$exec_name.desktop" "$appdir/$exec_name.desktop"
+            cp "$PWD/share/pixmaps/verge256.png" "$appdir/usr/share/icons/hicolor/256x256/apps/verge.png"
+            cp "$PWD/share/pixmaps/verge256.png" "$appdir/verge.png"
+
+            cat > "$appdir/AppRun" <<EOF
+          #!/bin/sh
+          HERE=\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd)
+          exec "\$HERE/usr/bin/$exec_name" "\$@"
+          EOF
+            chmod +x "$appdir/AppRun"
+
+            export ARCH=aarch64
+            export LDAI_OUTPUT="$PWD/release/$output_name"
+            rm -f "$PWD/release/$output_name"
+            "$PWD/linuxdeploy-root/plugins/linuxdeploy-plugin-appimage/usr/bin/appimagetool" "$appdir"
+            generated_appimage="$(find "$PWD" -maxdepth 1 -type f -name '*.AppImage' ! -name 'linuxdeploy*.AppImage' -printf '%T@ %p\n' | sort -nr | awk 'NR==1 {print $2}')"
+            if [ -z "$generated_appimage" ]; then
+              echo "::error::Generated AppImage not found for $exec_name"
+              exit 1
+            fi
+            mv "$generated_appimage" "$PWD/release/$output_name"
+          }
+
+          build_cli_appimage "$PWD/src/.libs/verged" "Verge Daemon" "verged" "verged-aarch64.AppImage" "false"
+          build_cli_appimage "$PWD/src/.libs/verge-cli" "Verge CLI" "verge-cli" "verge-cli-aarch64.AppImage" "true"
+          build_cli_appimage "$PWD/src/.libs/verge-tx" "Verge TX" "verge-tx" "verge-tx-aarch64.AppImage" "true"
+
+          (
+            cd "$PWD/release"
+            zip -j verge-aarch64-pi5-appimages.zip \
+              Verge-Qt-aarch64.AppImage \
+              verged-aarch64.AppImage \
+              verge-cli-aarch64.AppImage \
+              verge-tx-aarch64.AppImage
+          )
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verge-aarch64-pi5
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            ./release/Verge-Qt-aarch64.AppImage
+            ./release/verged-aarch64.AppImage
+            ./release/verge-cli-aarch64.AppImage
+            ./release/verge-tx-aarch64.AppImage
+            ./release/verge-aarch64-pi5-appimages.zip
+
+      - name: Publish Raspberry Pi AppImages
+        if: inputs.publish-release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber release/verge-aarch64-pi5-appimages.zip

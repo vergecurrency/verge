@@ -1,7 +1,8 @@
 Raspberry Pi / AArch64 Build Instructions
 =========================================
 
-This document matches the Raspberry Pi job in `.github/workflows/check-commit.yml`.
+CI and releases share the [Raspberry Pi workflow](../.github/workflows/build-raspberrypi.yml)
+for native AArch64 builds and AppImage packaging.
 
 Prerequisites (Ubuntu 24.04 ARM / Debian ARM64)
 ------------------------------------------------

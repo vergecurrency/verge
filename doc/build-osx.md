@@ -1,7 +1,8 @@
 macOS Build Instructions (macOS 14 / macOS 26)
 ==============================================
 
-This document matches the macOS jobs in `.github/workflows/check-commit.yml`.
+CI and releases share the [macOS workflow](../.github/workflows/build-macos.yml)
+for Intel and Apple silicon builds, code signing and notarization on macOS 26.
 
 Prerequisites
 -------------

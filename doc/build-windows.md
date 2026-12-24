@@ -1,7 +1,9 @@
 Windows Cross-Compile Build Instructions (Ubuntu 24.04)
 ========================================================
 
-This document matches the Windows jobs in `.github/workflows/check-commit.yml`.
+This guide covers cross-compilation from Ubuntu. CI and releases use the
+[native Windows workflow](../.github/workflows/build-windows.yml) to build with
+MSVC and package the x64 installer and portable bundle.
 
 General prerequisites
 ---------------------

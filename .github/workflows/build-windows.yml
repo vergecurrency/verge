@@ -1,0 +1,226 @@
+name: Windows installer and portable bundle
+
+on:
+  workflow_call:
+    inputs:
+      publish-release-assets:
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    name: Windows x64 (MSVC)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            base-devel
+            git
+            make
+            autoconf
+            automake
+            libtool
+            pkgconf
+            gperf
+            flex
+            bison
+            diffutils
+            patch
+            curl
+            file
+            unzip
+            zip
+            tar
+            perl
+            python
+            mingw-w64-x86_64-nsis
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up MSVC x64 environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Cache MSVC bootstrap artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            build-msvc
+          key: windows64-msvc-bootstrap-v1-${{ hashFiles('contrib/windows-msvc/**', 'depends/patches/openssl/**') }}
+          restore-keys: |
+            windows64-msvc-bootstrap-v1-
+
+      - name: Bootstrap native Windows MSVC dependencies
+        shell: pwsh
+        run: |
+          ./contrib/windows-msvc/bootstrap.ps1
+          . ./build-msvc/env-msvc.ps1
+          @(
+            "QTDIR=$env:QTDIR"
+            "Qt6_DIR=$env:Qt6_DIR"
+            "BOOST_ROOT=$env:BOOST_ROOT"
+            "BOOST_INCLUDEDIR=$env:BOOST_INCLUDEDIR"
+            "BOOST_LIBRARYDIR=$env:BOOST_LIBRARYDIR"
+            "OPENSSL_ROOT_DIR=$env:OPENSSL_ROOT_DIR"
+            "OPENSSL_INCLUDE_DIR=$env:OPENSSL_INCLUDE_DIR"
+            "OPENSSL_LIB_DIR=$env:OPENSSL_LIB_DIR"
+            "BDB_PREFIX=$env:BDB_PREFIX"
+            "BDB_CFLAGS=$env:BDB_CFLAGS"
+            "BDB_LIBS=$env:BDB_LIBS"
+            "VCPKG_ROOT=$env:VCPKG_ROOT"
+            "VCPKG_INSTALLED_DIR=$env:VCPKG_INSTALLED_DIR"
+            "VCPKG_DEFAULT_TRIPLET=$env:VCPKG_DEFAULT_TRIPLET"
+            "VERGE_MSVC_PKGCONFIG=$env:VERGE_MSVC_PKGCONFIG"
+            "PKG_CONFIG_PATH=$env:PKG_CONFIG_PATH"
+          ) | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build native Windows64 with MSVC dependencies
+        run: |
+          set -euo pipefail
+          BUNDLE="$PWD/release/windows64"
+          bash ./contrib/windows-msvc/build-msys.sh
+          mkdir -p "$BUNDLE"
+          cp "$PWD/src/verged.exe" "$BUNDLE/" || true
+          cp "$PWD/src/verge-cli.exe" "$BUNDLE/" || true
+          cp "$PWD/src/verge-tx.exe" "$BUNDLE/" || true
+          cp "$PWD/src/qt/verge-qt.exe" "$BUNDLE/" || true
+
+      - name: Bundle Qt runtime
+        shell: pwsh
+        run: |
+          . ./build-msvc/env-msvc.ps1
+          $bundle = Join-Path $PWD "release/windows64"
+          $qtExe = Join-Path $bundle "verge-qt.exe"
+          & (Join-Path $env:QTDIR "bin/windeployqt.exe") --release --compiler-runtime --dir $bundle $qtExe
+          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
+          foreach ($required in 'Qt6WebEngineCore.dll', 'Qt6WebEngineWidgets.dll', 'QtWebEngineProcess.exe') {
+            if (!(Test-Path (Join-Path $bundle $required))) { throw "Missing Qt runtime file $required" }
+          }
+          $bdbDll = Get-ChildItem (Join-Path $PWD "build-msvc/deps/bdb") -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^libdb48\.dll$|^db48\.dll$|^libdb.*48.*\.dll$|^db.*48.*\.dll$' } |
+            Select-Object -First 1
+          if ($bdbDll) {
+            Copy-Item $bdbDll.FullName (Join-Path $bundle $bdbDll.Name) -Force
+          }
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $template = Join-Path $PWD "contrib/windows-msvc/verge-installer.nsi.in"
+          $script = Join-Path $PWD "build-msvc/verge-installer.nsi"
+          $bundle = (Resolve-Path (Join-Path $PWD "release/windows64")).Path
+          $output = Join-Path $PWD "release/verge-windows64-setup.exe"
+          $icon = (Resolve-Path (Join-Path $PWD "share/pixmaps/verge.ico")).Path
+          $wizardSource = (Resolve-Path (Join-Path $PWD "share/pixmaps/nsis-wizard.png")).Path
+          $wizard = Join-Path $PWD "build-msvc/verge-installer.bmp"
+          $header = (Resolve-Path (Join-Path $PWD "share/pixmaps/nsis-header.bmp")).Path
+          $license = (Resolve-Path (Join-Path $PWD "COPYING")).Path
+          $makensisCandidates = @()
+          $makensisCommand = Get-Command makensis.exe -ErrorAction SilentlyContinue
+          if ($makensisCommand) {
+            $makensisCandidates += $makensisCommand.Source
+          }
+          $makensisCandidates += @(
+            (Join-Path $env:RUNNER_TEMP "msys64/mingw64/bin/makensis.exe"),
+            (Join-Path $env:RUNNER_TEMP "msys64/usr/bin/makensis.exe"),
+            "C:/msys64/mingw64/bin/makensis.exe",
+            "C:/msys64/usr/bin/makensis.exe"
+          )
+          $makensis = $makensisCandidates |
+            Where-Object { $_ -and (Test-Path $_) } |
+            Select-Object -First 1
+          if (-not $makensis) {
+            throw "makensis.exe was not found in PATH or an MSYS2 installation"
+          }
+
+          $nsisPrefix = Split-Path (Split-Path $makensis -Parent) -Parent
+          $nsDialogs = Get-ChildItem $nsisPrefix -Filter "nsDialogs.dll" -File -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.DirectoryName -match '[\\/]Plugins[\\/]' } |
+            Select-Object -First 1
+          if (-not $nsDialogs) {
+            throw "NSIS nsDialogs plugin not found under installed prefix $nsisPrefix"
+          }
+          $pluginDir = $nsDialogs.DirectoryName
+          Write-Host "Using NSIS compiler $makensis"
+          Write-Host "Using NSIS plugin directory $pluginDir"
+
+          Add-Type -AssemblyName System.Drawing
+          $wizardImage = [System.Drawing.Image]::FromFile($wizardSource)
+          $wizardBitmap = New-Object System.Drawing.Bitmap $wizardImage
+          try {
+            $wizardBitmap.Save($wizard, [System.Drawing.Imaging.ImageFormat]::Bmp)
+          } finally {
+            $wizardBitmap.Dispose()
+            $wizardImage.Dispose()
+          }
+
+          $scriptBody = Get-Content $template -Raw
+          $fileVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $bundle "verge-qt.exe"))
+          $versionParts = @($fileVersion.FileMajorPart, $fileVersion.FileMinorPart, $fileVersion.FileBuildPart, $fileVersion.FilePrivatePart)
+          $numericVersion = $versionParts -join '.'
+          $lastComponent = 3
+          while ($lastComponent -gt 1 -and $versionParts[$lastComponent] -eq 0) { $lastComponent-- }
+          $displayVersion = $versionParts[0..$lastComponent] -join '.'
+          $replacements = @{
+            '@VERSION@' = $displayVersion
+            '@NUMERIC_VERSION@' = $numericVersion
+            '@APP_NAME@' = 'Verge (64-bit)'
+            '@OUTPUT_EXE@' = $output
+            '@BUNDLE_DIR@' = $bundle
+            '@ICON_FILE@' = $icon
+            '@WIZARD_BITMAP@' = $wizard
+            '@HEADER_BITMAP@' = $header
+            '@LICENSE_FILE@' = $license
+            '@NSIS_PLUGIN_DIR@' = $pluginDir
+          }
+
+          foreach ($entry in $replacements.GetEnumerator()) {
+            $scriptBody = $scriptBody.Replace($entry.Key, $entry.Value)
+          }
+
+          Set-Content -Path $script -Value $scriptBody -Encoding ASCII -NoNewline
+
+          & $makensis -V2 $script
+
+      - name: Dump config.log on failure
+        if: failure()
+        run: |
+          test -f config.log && sed -n '1,200p' config.log || true
+          test -f config.status && sed -n '1,200p' config.status || true
+          test -f src/tor/config.log && sed -n '1,260p' src/tor/config.log || true
+          test -f src/tor/config.log && grep -nE -C 20 'evdns_base_new|event_new|libevent2 is installed but linking it failed|undefined reference|undefined symbol|lld-link|linker command failed' src/tor/config.log || true
+          test -f src/tor/config.status && sed -n '1,200p' src/tor/config.status || true
+          find build-msvc/vcpkg-*/installed -maxdepth 4 -type f \( -iname 'event*.lib' -o -iname 'libevent*.lib' -o -iname 'libevent*.pc' \) -print || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verge-windows64bit
+          if-no-files-found: error
+          path: |
+            release/windows64
+            release/verge-windows64-setup.exe
+
+      - name: Publish Windows installer and portable bundle
+        if: inputs.publish-release-assets
+        shell: pwsh
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [System.IO.Compression.ZipFile]::CreateFromDirectory(
+            (Resolve-Path windows64).Path, (Join-Path $PWD 'verge-windows64bit.zip'),
+            [System.IO.Compression.CompressionLevel]::Optimal, $true)
+          gh release upload $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --clobber verge-windows64-setup.exe verge-windows64bit.zip

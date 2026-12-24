@@ -1,12 +1,13 @@
 Linux Build Instructions (Ubuntu 24.04)
 =======================================
 
-This document matches the Linux build path used in `.github/workflows/check-commit.yml`.
+CI and releases share the [Ubuntu workflow](../.github/workflows/build-ubuntu.yml)
+for AppImages and walletless checks on Ubuntu 24.04 and 26.04.
 
 Debian 12 And 13 AppImages (x86_64)
 ---------------------------------
 
-CI and tagged/published releases also call `.github/workflows/build-debian.yml`.
+CI and releases also use the [Debian workflow](../.github/workflows/build-debian.yml).
 Separate matrix jobs compile inside Debian 12 and Debian 13 containers on
 `ubuntu-26.04` runners. Each has its own dependency cache and glibc baseline
 (2.36 for Debian 12, 2.41 for Debian 13), independent of the Ubuntu host.
