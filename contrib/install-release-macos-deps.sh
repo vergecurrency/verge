@@ -34,7 +34,7 @@ fetch boost "$version" "$archive" "https://archives.boost.io/release/$version/so
 
 version="$(sed -n 's/^\$(package)_version=//p' "$repo/depends/packages/zlib.mk")"
 archive="zlib-$version.tar.gz"
-fetch zlib "$version" "$archive" "https://zlib.net/fossils/$archive"
+fetch zlib "$version" "$archive" "https://github.com/madler/zlib/releases/download/v$version/$archive"
 ./configure --static --prefix="$prefix/zlib"
 make -j4
 make install

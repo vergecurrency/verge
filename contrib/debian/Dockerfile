@@ -28,7 +28,7 @@ RUN apt-get -o Acquire::Retries=3 update \
         libxcb-keysyms1-dev libxcb-randr0-dev libxcb-render-util0-dev \
         libxcb-shm0-dev libxcb-sync-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-xkb-dev \
         libprotobuf-dev protobuf-compiler libqrencode-dev libnss3 libgbm-dev libxkbfile-dev \
-        libglib2.0-dev libudev-dev libxcb-dri3-0 libxcomposite-dev libxdamage-dev libxtst-dev \
+        libglib2.0-dev libudev-dev libxcb-dri3-0 libxcomposite-dev libxdamage-dev libxtst-dev libcups2-dev \
         libxfixes-dev libxrandr-dev libxrender-dev libfontconfig-dev libdbus-1-dev libzstd-dev \
     && rm -rf /var/lib/apt/lists/*
 

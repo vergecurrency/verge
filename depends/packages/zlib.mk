@@ -1,6 +1,6 @@
 package=zlib
 $(package)_version=1.4
-$(package)_download_path=https://zlib.net/fossils
+$(package)_download_path=https://github.com/madler/zlib/releases/download/v$($(package)_version)
 $(package)_file_name=zlib-$($(package)_version).tar.gz
 $(package)_sha256_hash=02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584
 

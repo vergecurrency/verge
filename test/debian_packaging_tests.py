@@ -66,11 +66,11 @@ class DebianPackagingTests(unittest.TestCase):
             text = (ROOT / ".github/workflows" / filename).read_text(encoding="utf-8")
             self.assertIn("uses: ./.github/workflows/build-debian.yml", text)
         release = (ROOT / ".github/workflows/build-all-and-release.yml").read_text(encoding="utf-8")
-        self.assertIn("- debian\n", release)
-        for version in (12, 13):
-            self.assertIn(f"name: verge-debian{version}", release)
-            self.assertIn(f"dist/verge-debian{version}-appimages.zip", release)
-            self.assertIn(f"dist/verge-debian{version}-SHA256SUMS", release)
+        self.assertIn("publish-release-assets: true", release)
+        debian = (ROOT / ".github/workflows/build-debian.yml").read_text(encoding="utf-8")
+        self.assertIn("if: inputs.publish-release-assets", debian)
+        self.assertIn('"verge-debian$DEBIAN_VERSION-appimages.zip"', debian)
+        self.assertIn('"verge-debian$DEBIAN_VERSION-SHA256SUMS"', debian)
 
     def test_both_builds_use_ubuntu26_with_distinct_caches(self):
         text = (ROOT / ".github/workflows/build-debian.yml").read_text(encoding="utf-8")

@@ -2,9 +2,10 @@ name: Debian AppImages
 
 on:
   workflow_call:
-
-permissions:
-  contents: read
+    inputs:
+      publish-release-assets:
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -79,6 +80,15 @@ jobs:
             release/debian${{ matrix.debian }}/*-debian${{ matrix.debian }}-x86_64.AppImage
             release/debian${{ matrix.debian }}/verge-debian${{ matrix.debian }}-appimages.zip
             release/debian${{ matrix.debian }}/verge-debian${{ matrix.debian }}-SHA256SUMS
+
+      - name: Publish Debian AppImages and checksums
+        if: inputs.publish-release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: release/debian${{ matrix.debian }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
+            "verge-debian$DEBIAN_VERSION-appimages.zip" "verge-debian$DEBIAN_VERSION-SHA256SUMS"
 
       - name: Upload Debian build diagnostics on failure
         if: failure()

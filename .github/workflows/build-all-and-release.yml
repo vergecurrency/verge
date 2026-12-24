@@ -11,10 +11,28 @@ on:
   release:
     types: [published]
 
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: true
+
 jobs:
+  release-target:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Find or create the tagged release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"
+          fi
+
   debian:
     name: Debian 12 and 13 (x86_64)
+    needs: release-target
     uses: ./.github/workflows/build-debian.yml
+    with:
+      publish-release-assets: true
 
   macos-26:
     name: macOS 26 (${{ matrix.arch }})
@@ -985,6 +1003,8 @@ jobs:
             arch: arm64
     needs:
       - macos-26
+      - release-target
+    if: ${{ !cancelled() && needs.release-target.result == 'success' }}
     steps:
       - name: Download previous notary state (if present)
         uses: actions/download-artifact@v4
@@ -1147,9 +1167,18 @@ jobs:
           path: notarize_input/Verge-Qt.dmg
           if-no-files-found: error
 
+      - name: Publish notarized macOS DMG
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          cp notarize_input/Verge-Qt.dmg "Verge-Qt-macos26-$ARCH.dmg"
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber "Verge-Qt-macos26-$ARCH.dmg"
+
   ubuntu24:
     name: ubuntu${{ matrix.ubuntu }}
     runs-on: ${{ matrix.runner }}
+    needs: release-target
     strategy:
       fail-fast: false
       matrix:
@@ -1199,7 +1228,7 @@ jobs:
           libxcb-randr0-dev libxcb-render-util0-dev libxcb-shm0-dev libxcb-sync-dev libxcb-xfixes0-dev \
           libxcb-shape0-dev libxcb-xkb-dev \
           libevent-dev libssl-dev zlib1g-dev libseccomp-dev libcap-dev libprotobuf-dev protobuf-compiler \
-          libqrencode-dev libnss3 libglib2.0-dev libdbus-1-dev libxkbfile-dev libxcb-dri3-0 \
+          libqrencode-dev libnss3 libglib2.0-dev libdbus-1-dev libxkbfile-dev libxcb-dri3-0 libcups2-dev \
           libasound2-dev libfontconfig1-dev libxrender-dev libxcomposite-dev libxdamage-dev \
           libxfixes-dev libxrandr-dev libdrm-dev libxtst-dev libgbm-dev libpulse-dev
 
@@ -1659,8 +1688,15 @@ jobs:
             ./release/verge-tx-x86_64.AppImage
             ./release/verge-ubuntu${{ matrix.ubuntu }}-appimages.zip
 
+      - name: Publish Ubuntu AppImages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UBUNTU_VERSION: ${{ matrix.ubuntu }}
+        run: gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber "release/verge-ubuntu$UBUNTU_VERSION-appimages.zip"
+
   raspberrypi:
     runs-on: ubuntu-24.04-arm
+    needs: release-target
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: 4
     steps:
@@ -1903,6 +1939,11 @@ jobs:
             ./release/verge-tx-aarch64.AppImage
             ./release/verge-aarch64-pi5-appimages.zip
 
+      - name: Publish Raspberry Pi AppImages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber release/verge-aarch64-pi5-appimages.zip
+
   windows64:
     runs-on: windows-latest
     defaults:
@@ -2106,119 +2147,23 @@ jobs:
             release/windows64
             release/verge-windows64-setup.exe
 
-  publish-release-assets:
+  publish-windows:
     runs-on: ubuntu-latest
-    needs:
-      - macos-26-notarize
-      - ubuntu24
-      - debian
-      - raspberrypi
-      - windows64
-    if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/')
+    needs: [windows64, release-target]
     steps:
-      - name: Download macOS 26 Intel artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: verge-macos26-x86_64
-          path: release-assets/macos26-x86_64
-
-      - name: Download macOS 26 ARM64 artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: verge-macos26-arm64
-          path: release-assets/macos26-arm64
-
-      - name: Download Ubuntu 24 artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: verge-ubuntu24
-          path: release-assets/ubuntu24
-
-      - name: Download Ubuntu 26 artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: verge-ubuntu26
-          path: release-assets/ubuntu26
-
-      - name: Download Raspberry Pi artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: verge-aarch64-pi5
-          path: release-assets/raspberrypi
-
-      - name: Download Debian 12 artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: verge-debian12
-          path: release-assets/debian12
-
-      - name: Download Debian 13 artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: verge-debian13
-          path: release-assets/debian13
-
-      - name: Download Windows 64 artifact
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: verge-windows64bit
-          path: release-assets/windows64
-
-      - name: Prepare release assets
+          path: release-assets
+      - name: Publish Windows installer and portable bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mkdir -p dist
-
-          find_one() {
-            local base="$1"
-            local pattern="$2"
-            local match
-            match="$(find "$base" -type f -name "$pattern" -print | head -n1 || true)"
-            if [ -z "$match" ]; then
-              echo "::error::Could not find $pattern under $base"
-              find "$base" -maxdepth 4 -type f | sed -n '1,200p'
-              exit 1
-            fi
-            printf '%s\n' "$match"
-          }
-
-          cp "$(find_one release-assets/macos26-x86_64 'Verge-Qt.dmg')" dist/Verge-Qt-macos26-x86_64.dmg
-          cp "$(find_one release-assets/macos26-arm64 'Verge-Qt.dmg')" dist/Verge-Qt-macos26-arm64.dmg
-          cp "$(find_one release-assets/ubuntu24 'verge-ubuntu24-appimages.zip')" dist/
-          cp "$(find_one release-assets/ubuntu26 'verge-ubuntu26-appimages.zip')" dist/
-          cp "$(find_one release-assets/debian12 'verge-debian12-appimages.zip')" dist/
-          cp "$(find_one release-assets/debian12 'verge-debian12-SHA256SUMS')" dist/
-          cp "$(find_one release-assets/debian13 'verge-debian13-appimages.zip')" dist/
-          cp "$(find_one release-assets/debian13 'verge-debian13-SHA256SUMS')" dist/
-
-          cp "$(find_one release-assets/windows64 'verge-windows64-setup.exe')" dist/
-          if [ -d release-assets/windows64/windows64 ]; then
-            (cd release-assets/windows64 && zip -r "$PWD/../../dist/verge-windows64bit.zip" windows64)
-          elif [ -d release-assets/windows64/release/windows64 ]; then
-            (cd release-assets/windows64/release && zip -r "$PWD/../../../dist/verge-windows64bit.zip" windows64)
-          else
-            echo "::error::Could not find windows64 bundle directory"
-            find release-assets/windows64 -maxdepth 4 -type d | sed -n '1,200p'
-            exit 1
-          fi
-
-          cp "$(find_one release-assets/raspberrypi 'verge-aarch64-pi5-appimages.zip')" dist/
-
-          ls -lah dist
-
-      - name: Publish binaries to GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          files: |
-            dist/Verge-Qt-macos26-x86_64.dmg
-            dist/Verge-Qt-macos26-arm64.dmg
-            dist/verge-ubuntu24-appimages.zip
-            dist/verge-ubuntu26-appimages.zip
-            dist/verge-debian12-appimages.zip
-            dist/verge-debian12-SHA256SUMS
-            dist/verge-debian13-appimages.zip
-            dist/verge-debian13-SHA256SUMS
-            dist/verge-aarch64-pi5-appimages.zip
-            dist/verge-windows64-setup.exe
-            dist/verge-windows64bit.zip
+          bundle="$(find release-assets -type d -name windows64 -print -quit)"
+          installer="$(find release-assets -type f -name verge-windows64-setup.exe -print -quit)"
+          test -n "$bundle"
+          test -n "$installer"
+          (cd "$(dirname "$bundle")" && zip -qr "$GITHUB_WORKSPACE/verge-windows64bit.zip" windows64)
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
+            "$installer" verge-windows64bit.zip

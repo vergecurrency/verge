@@ -3,8 +3,13 @@ set -euo pipefail
 
 platform="$1"
 root="$2"
+modules=(qtwebchannel qtpositioning qt5compat)
 case "$platform" in
-    linux) arch=linux_gcc_64; target=gcc_64 ;;
+    linux)
+        arch=linux_gcc_64; target=gcc_64
+        # Qt Positioning's Linux NMEA plugin links Qt Serial Port.
+        modules+=(qtserialport)
+        ;;
     mac) arch=clang_64; target=macos ;;
     *) echo "Unsupported Qt release platform $platform" >&2; exit 1 ;;
 esac
@@ -15,8 +20,9 @@ webengine_version=6.140.1
 python3 -m venv "$root/installer"
 python="$root/installer/bin/python"
 "$python" -m pip install 'aqtinstall @ git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4'
-"$python" -m aqt install-qt "$platform" desktop "$qt_version" "$arch" \
-    --outputdir "$root" -m "qtwebengine@$webengine_version" qtwebchannel qtpositioning qt5compat
+"$python" -m aqt --config "$(dirname -- "$0")/release-qt.ini" \
+    install-qt "$platform" desktop "$qt_version" "$arch" \
+    --outputdir "$root" -m "qtwebengine@$webengine_version" "${modules[@]}"
 
 prefix="$root/$qt_version/$target"
 test -x "$prefix/bin/qmake"
@@ -24,5 +30,6 @@ if [ "$platform" = linux ]; then
     test -x "$prefix/bin/qmake6"
     test -x "$prefix/bin/qtpaths6"
     test -x "$prefix/libexec/QtWebEngineProcess"
+    test -e "$prefix/lib/libQt6SerialPort.so.6"
 fi
 test "$(PKG_CONFIG_PATH="$prefix/lib/pkgconfig" pkg-config --modversion Qt6WebEngineWidgets)" = "$webengine_version"

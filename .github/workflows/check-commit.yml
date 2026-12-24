@@ -7,6 +7,8 @@ on:
 jobs:
   debian:
     name: Debian 12 and 13 (x86_64)
+    permissions:
+      contents: read
     uses: ./.github/workflows/build-debian.yml
 
   macos-26:
@@ -1184,7 +1186,7 @@ jobs:
           libxcb-randr0-dev libxcb-render-util0-dev libxcb-shm0-dev libxcb-sync-dev libxcb-xfixes0-dev \
           libxcb-shape0-dev libxcb-xkb-dev \
           libevent-dev libssl-dev zlib1g-dev libseccomp-dev libcap-dev libprotobuf-dev protobuf-compiler \
-          libqrencode-dev libnss3 libglib2.0-dev libdbus-1-dev libxkbfile-dev libxcb-dri3-0 \
+          libqrencode-dev libnss3 libglib2.0-dev libdbus-1-dev libxkbfile-dev libxcb-dri3-0 libcups2-dev \
           libasound2-dev libfontconfig1-dev libxrender-dev libxcomposite-dev libxdamage-dev \
           libxfixes-dev libxrandr-dev libdrm-dev libxtst-dev libgbm-dev libpulse-dev
 
