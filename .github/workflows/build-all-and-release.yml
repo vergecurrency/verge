@@ -51,35 +51,15 @@ jobs:
           HOMEBREW_NO_INSTALL_UPGRADE: "1"
         run: |
           brew install automake autoconf pkg-config libtool \
-            zeromq miniupnpc boost gperf qrencode \
+            zeromq miniupnpc gperf qrencode \
             libevent protobuf
 
-      - name: Link brew deps
-        run: brew link boost
-
-      - name: Build patched OpenSSL
+      - name: Build OpenSSL, Boost and zlib
         run: |
-          set -euo pipefail
-          VERSION=4.0.3
-          ARCHIVE="$RUNNER_TEMP/openssl-$VERSION.tar.gz"
-          curl --fail --location --retry 3 --connect-timeout 20 --max-time 300 \
-            "https://github.com/openssl/openssl/releases/download/openssl-$VERSION/openssl-$VERSION.tar.gz" \
-            --output "$ARCHIVE"
-          echo "325b5c806167c13b40b1ffeadfe0248197c00eccc4cf123ec1e28d2d2fd216d9  $ARCHIVE" | shasum -a 256 -c -
-          SOURCE_ROOT="$RUNNER_TEMP/verge-openssl-source"
-          mkdir -p "$SOURCE_ROOT"
-          tar -xzf "$ARCHIVE" -C "$SOURCE_ROOT"
-          cd "$SOURCE_ROOT/openssl-$VERSION"
-          export GIT_CEILING_DIRECTORIES="$SOURCE_ROOT"
-          for PATCH in "$GITHUB_WORKSPACE"/depends/patches/openssl/security-202611-*.patch; do
-            git apply --check -- "$PATCH"
-            git apply -- "$PATCH"
-          done
-          PREFIX="$GITHUB_WORKSPACE/release/openssl"
-          ./Configure --prefix="$PREFIX" --libdir=lib no-tests
-          make -j4
-          make install_sw
-          echo "OPENSSL_PREFIX=$PREFIX" >> "$GITHUB_ENV"
+          bash contrib/install-release-macos-deps.sh "$RUNNER_TEMP/verge-deps"
+          echo "OPENSSL_PREFIX=$RUNNER_TEMP/verge-deps/openssl" >> "$GITHUB_ENV"
+          echo "BOOST_PREFIX=$RUNNER_TEMP/verge-deps/boost" >> "$GITHUB_ENV"
+          echo "ZLIB_PREFIX=$RUNNER_TEMP/verge-deps/zlib" >> "$GITHUB_ENV"
 
       - name: Build Berkeley DB 4.8
         run: |
@@ -87,25 +67,12 @@ jobs:
           CFLAGS="-Wno-error=implicit-function-declaration" ./contrib/install_db4.sh "$RUNNER_TEMP"
           echo "BDB_PREFIX=$RUNNER_TEMP/db4" >> "$GITHUB_ENV"
 
-      - name: Install Qt 6.10.2 for macOS
+      - name: Install Qt and WebEngine for macOS
         run: |
-          set -euo pipefail
-          python3 -m venv "$RUNNER_TEMP/aqt-venv"
-          source "$RUNNER_TEMP/aqt-venv/bin/activate"
-          python -m pip install --upgrade pip aqtinstall
-          QT_ROOT="$RUNNER_TEMP/qt"
-          python -m aqt install-qt mac desktop 6.10.2 clang_64 \
-            --outputdir "$QT_ROOT" \
-            -m qtwebengine qtwebchannel qtpositioning qt5compat
-          QMAKE_PATH="$(find "$QT_ROOT" -type f \( -name qmake6 -o -name qmake \) -path "*/bin/*" | head -n1 || true)"
-          if [ -z "${QMAKE_PATH:-}" ]; then
-            echo "ERROR: Failed to resolve qmake under $QT_ROOT"
-            find "$QT_ROOT" -maxdepth 5 -type d | sed -n '1,200p'
-            exit 1
-          fi
-          QT_PREFIX="$(dirname "$(dirname "$QMAKE_PATH")")"
+          bash contrib/install-release-qt.sh mac "$RUNNER_TEMP/qt"
+          QT_PREFIX="$RUNNER_TEMP/qt/6.12.1/macos"
+          PKG_CONFIG_PATH="$QT_PREFIX/lib/pkgconfig" pkg-config --exists Qt6WebEngineWidgets
           echo "QT_PREFIX=$QT_PREFIX" >> "$GITHUB_ENV"
-          echo "Installed Qt prefix: $QT_PREFIX"
 
       - name: Add Qt tools to PATH
         run: |
@@ -204,7 +171,6 @@ jobs:
         run: |
           set -euo pipefail
           BREW_PREFIX="$(brew --prefix)"
-          BOOST_PREFIX="$(brew --prefix boost)"
           LIBEVENT_PREFIX="$(brew --prefix libevent)"
           PROTOBUF_PREFIX="$(brew --prefix protobuf)"
           QMAKE_BIN="$(command -v qmake6 || command -v qmake)"
@@ -212,9 +178,9 @@ jobs:
           QT_LIB_DIR="$("$QMAKE_BIN" -query QT_INSTALL_LIBS)"
           QT_PLUGIN_DIR="$("$QMAKE_BIN" -query QT_INSTALL_PLUGINS)"
 
-          export CPPFLAGS="-I$OPENSSL_PREFIX/include -I$PROTOBUF_PREFIX/include -I$BOOST_PREFIX/include -I$BDB_PREFIX/include -I$BREW_PREFIX/include ${CPPFLAGS:-}"
-          export LDFLAGS="-L$OPENSSL_PREFIX/lib -L$PROTOBUF_PREFIX/lib -L$BOOST_PREFIX/lib -L$BDB_PREFIX/lib -L$BREW_PREFIX/lib ${LDFLAGS:-}"
-          export PKG_CONFIG_PATH="$OPENSSL_PREFIX/lib/pkgconfig:$PROTOBUF_PREFIX/lib/pkgconfig:$QT_LIB_DIR/pkgconfig:$BOOST_PREFIX/lib/pkgconfig:$BDB_PREFIX/lib/pkgconfig:$BREW_PREFIX/lib/pkgconfig:$BREW_PREFIX/share/pkgconfig:${PKG_CONFIG_PATH:-}"
+          export CPPFLAGS="-I$OPENSSL_PREFIX/include -I$ZLIB_PREFIX/include -I$PROTOBUF_PREFIX/include -I$BOOST_PREFIX/include -I$BDB_PREFIX/include -I$BREW_PREFIX/include ${CPPFLAGS:-}"
+          export LDFLAGS="-L$OPENSSL_PREFIX/lib -L$ZLIB_PREFIX/lib -L$PROTOBUF_PREFIX/lib -L$BOOST_PREFIX/lib -L$BDB_PREFIX/lib -L$BREW_PREFIX/lib ${LDFLAGS:-}"
+          export PKG_CONFIG_PATH="$OPENSSL_PREFIX/lib/pkgconfig:$ZLIB_PREFIX/lib/pkgconfig:$PROTOBUF_PREFIX/lib/pkgconfig:$QT_LIB_DIR/pkgconfig:$BOOST_PREFIX/lib/pkgconfig:$BDB_PREFIX/lib/pkgconfig:$BREW_PREFIX/lib/pkgconfig:$BREW_PREFIX/share/pkgconfig:${PKG_CONFIG_PATH:-}"
           export CXXFLAGS="-std=c++17 -D_LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION -Wno-deprecated-builtins -Wno-deprecated-declarations"
           export OBJCXXFLAGS="$CXXFLAGS"
           export CFLAGS="-Wno-deprecated-builtins -Wno-deprecated-declarations"
@@ -596,7 +562,7 @@ jobs:
           APP_NAME="Verge-Qt.app"
           APP_BIN="$APP_NAME/Contents/MacOS/verge-qt"
           FRAMEWORKS_DIR="$APP_NAME/Contents/Frameworks"
-          BOOST_LIB_DIR="$(brew --prefix boost)/lib"
+          BOOST_LIB_DIR="$BOOST_PREFIX/lib"
           mkdir -p "$FRAMEWORKS_DIR"
 
           shopt -s nullglob
@@ -1226,16 +1192,26 @@ jobs:
           sudo apt-get install -y \
           build-essential xutils-dev libtool gperf autotools-dev automake pkg-config \
           bsdmainutils libattr1-dev make automake bison byacc cmake curl \
-          g++-multilib binutils-gold python3 python3-setuptools gyp ccache ninja-build flex nodejs \
+          g++-multilib binutils-gold python3 python3-venv python3-setuptools gyp ccache ninja-build flex nodejs \
           libgl1-mesa-dev libegl1-mesa-dev libopengl-dev \
           libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxkbcommon-dev libxkbcommon-x11-dev \
           libxcb-cursor-dev libxcb-icccm4-dev libxcb-util-dev libxcb-image0-dev libxcb-keysyms1-dev \
           libxcb-randr0-dev libxcb-render-util0-dev libxcb-shm0-dev libxcb-sync-dev libxcb-xfixes0-dev \
           libxcb-shape0-dev libxcb-xkb-dev \
-          libboost-all-dev \
           libevent-dev libssl-dev zlib1g-dev libseccomp-dev libcap-dev libprotobuf-dev protobuf-compiler \
-          qt6-base-dev qt6-base-private-dev qt6-base-dev-tools qt6-tools-dev qt6-tools-dev-tools \
-          qt6-webengine-dev qt6-webengine-dev-tools
+          libqrencode-dev libnss3 libglib2.0-dev libdbus-1-dev libxkbfile-dev libxcb-dri3-0 \
+          libasound2-dev libfontconfig1-dev libxrender-dev libxcomposite-dev libxdamage-dev \
+          libxfixes-dev libxrandr-dev libdrm-dev libxtst-dev libgbm-dev libpulse-dev
+
+      - name: Install Qt and WebEngine for Linux
+        run: |
+          bash contrib/install-release-qt.sh linux "$RUNNER_TEMP/qt"
+          QT_PREFIX="$RUNNER_TEMP/qt/6.12.1/gcc_64"
+          PKG_CONFIG_PATH="$QT_PREFIX/lib/pkgconfig" pkg-config --exists Qt6WebEngineWidgets
+          echo "$QT_PREFIX/bin" >> "$GITHUB_PATH"
+          echo "QT_PREFIX=$QT_PREFIX" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$QT_PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$QT_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
 
       - name: Enable ccache wrappers
         run: |
@@ -1348,7 +1324,7 @@ jobs:
       - name: Build non-Qt depends
         run: |
           cd depends/
-          make -j4 HOST=x86_64-linux-gnu NO_QT=1 install
+          make -j4 HOST=x86_64-linux-gnu NO_QT=1 ALLOW_HOST_PACKAGES=1 install
 
       - name: Auto generate
         run: ./autogen.sh
@@ -1356,7 +1332,7 @@ jobs:
       - name: configure
         run: |
           export DEPENDS_PREFIX="$PWD/depends/x86_64-linux-gnu"
-          export SYSTEM_QT_PLUGIN_DIR="/usr/lib/x86_64-linux-gnu/qt6/plugins/platforms"
+          export SYSTEM_QT_PLUGIN_DIR="$(qtpaths6 --query QT_INSTALL_PLUGINS)/platforms"
           export CPPFLAGS="-I$DEPENDS_PREFIX/include -I$DEPENDS_PREFIX/include/db4"
           export LDFLAGS="-L$DEPENDS_PREFIX/lib -L$SYSTEM_QT_PLUGIN_DIR"
           export PKG_CONFIG_PATH="$DEPENDS_PREFIX/lib/pkgconfig:$DEPENDS_PREFIX/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
@@ -1375,7 +1351,7 @@ jobs:
       - name: make
         run: |
           export DEPENDS_PREFIX="$PWD/depends/x86_64-linux-gnu"
-          export SYSTEM_QT_PLUGIN_DIR="/usr/lib/x86_64-linux-gnu/qt6/plugins/platforms"
+          export SYSTEM_QT_PLUGIN_DIR="$(qtpaths6 --query QT_INSTALL_PLUGINS)/platforms"
           export CPPFLAGS="-I$DEPENDS_PREFIX/include -I$DEPENDS_PREFIX/include/db4"
           export LDFLAGS="-L$DEPENDS_PREFIX/lib -L$SYSTEM_QT_PLUGIN_DIR"
           export LIBCAP_LIBS="-lcap"
@@ -2022,8 +1998,10 @@ jobs:
           . ./build-msvc/env-msvc.ps1
           $bundle = Join-Path $PWD "release/windows64"
           $qtExe = Join-Path $bundle "verge-qt.exe"
-          if (Test-Path $qtExe) {
-            & (Join-Path $env:QTDIR "bin/windeployqt.exe") --release --compiler-runtime --dir $bundle $qtExe
+          & (Join-Path $env:QTDIR "bin/windeployqt.exe") --release --compiler-runtime --dir $bundle $qtExe
+          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
+          foreach ($required in 'Qt6WebEngineCore.dll', 'Qt6WebEngineWidgets.dll', 'QtWebEngineProcess.exe') {
+            if (!(Test-Path (Join-Path $bundle $required))) { throw "Missing Qt runtime file $required" }
           }
           $bdbDll = Get-ChildItem (Join-Path $PWD "build-msvc/deps/bdb") -Recurse -File -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -match '^libdb48\.dll$|^db48\.dll$|^libdb.*48.*\.dll$|^db.*48.*\.dll$' } |
@@ -2119,7 +2097,7 @@ jobs:
           test -f src/tor/config.log && sed -n '1,260p' src/tor/config.log || true
           test -f src/tor/config.log && grep -nE -C 20 'evdns_base_new|event_new|libevent2 is installed but linking it failed|undefined reference|undefined symbol|lld-link|linker command failed' src/tor/config.log || true
           test -f src/tor/config.status && sed -n '1,200p' src/tor/config.status || true
-          find build-msvc/vcpkg/installed -maxdepth 4 -type f \( -iname 'event*.lib' -o -iname 'libevent*.lib' -o -iname 'libevent*.pc' \) -print || true
+          find build-msvc/vcpkg-*/installed -maxdepth 4 -type f \( -iname 'event*.lib' -o -iname 'libevent*.lib' -o -iname 'libevent*.pc' \) -print || true
 
       - uses: actions/upload-artifact@v4
         with:

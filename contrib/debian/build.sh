@@ -10,8 +10,14 @@ if [ "$ID" != debian ] || [[ "$VERSION_ID" != 12 && "$VERSION_ID" != 13 ]] || [ 
 fi
 mkdir -p "$HOME" "release/debian$VERSION_ID"
 JOBS="${BUILD_JOBS:-4}"
-make -C depends -j"$JOBS" HOST=x86_64-linux-gnu NO_QT=1 install
+make -C depends -j"$JOBS" HOST=x86_64-linux-gnu NO_QT=1 ALLOW_HOST_PACKAGES=1 install
 bash ./autogen.sh
+
+QT_ROOT="$ROOT/release/debian$VERSION_ID/qt"
+bash contrib/install-release-qt.sh linux "$QT_ROOT"
+QT_PREFIX="$QT_ROOT/6.12.1/gcc_64"
+export PATH="$QT_PREFIX/bin:$PATH"
+export LD_LIBRARY_PATH="$QT_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 ALIAS_DIR="$ROOT/release/debian$VERSION_ID/qt-tools"
 mkdir -p "$ALIAS_DIR"
@@ -26,7 +32,7 @@ export PATH="$ALIAS_DIR:$PATH"
 DEPENDS_PREFIX="$ROOT/depends/x86_64-linux-gnu"
 export CPPFLAGS="-I$DEPENDS_PREFIX/include -I$DEPENDS_PREFIX/include/db4"
 export LDFLAGS="-L$DEPENDS_PREFIX/lib -L$(qtpaths6 --query QT_INSTALL_PLUGINS)/platforms"
-export PKG_CONFIG_PATH="$DEPENDS_PREFIX/lib/pkgconfig:$DEPENDS_PREFIX/share/pkgconfig"
+export PKG_CONFIG_PATH="$DEPENDS_PREFIX/lib/pkgconfig:$DEPENDS_PREFIX/share/pkgconfig:$QT_PREFIX/lib/pkgconfig"
 export BDB_CFLAGS="-I$DEPENDS_PREFIX/include/db4"
 export BDB_LIBS="-L$DEPENDS_PREFIX/lib -ldb_cxx-4.8"
 export LIBCAP_LIBS=-lcap

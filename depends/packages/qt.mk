@@ -1,9 +1,9 @@
 package=qt
-$(package)_version=6.10.2
-$(package)_download_path=https://download.qt.io/official_releases/qt/6.10/$($(package)_version)/submodules
+$(package)_version=6.12.1
+$(package)_download_path=https://download.qt.io/official_releases/qt/6.12/$($(package)_version)/submodules
 $(package)_suffix=everywhere-src-$($(package)_version).tar.xz
 $(package)_file_name=qtbase-$($(package)_suffix)
-$(package)_sha256_hash=aeb78d29291a2b5fd53cb55950f8f5065b4978c25fb1d77f627d695ab9adf21e
+$(package)_sha256_hash=cd837bb9fd631e20439a04eaa0c2f252f19ad92fdf5adf10229d0fbc2fab2d53
 
 # Keep dependencies compatible with packages currently present in this repo.
 $(package)_darwin_dependencies=openssl zlib native_qt native_flex native_html5lib
@@ -22,16 +22,16 @@ $(package)_patches += fix_static_qt_darwin_camera_permissions.patch
 #$(package)_patches += fix-static-fontconfig-static-linking.patch
 
 $(package)_qtsvg_file_name=qtsvg-$($(package)_suffix)
-$(package)_qtsvg_sha256_hash=f07ff80f38caf235187200345392ca7479445ddf49a36c3694cd52a735dad6e1
+$(package)_qtsvg_sha256_hash=6a7157a9a0556a129ae6582c7fbe57a0d6c0b83083cfcbd38d5d4a93b30c46e1
 
 $(package)_qtwebsockets_file_name=qtwebsockets-$($(package)_suffix)
-$(package)_qtwebsockets_sha256_hash=eccc751bea509ef656d20029693987a0fc03c58e21c38f1351480f3c8eb42ebd
+$(package)_qtwebsockets_sha256_hash=a8d91e4649b22e9f606eb1f363a10f77ac82d1c22945d5ff3c88a8f7410a0d8e
 
 $(package)_qtshadertools_file_name=qtshadertools-$($(package)_suffix)
-$(package)_qtshadertools_sha256_hash=18d9dbbc4f7e6e96e6ed89a9965dc032e2b58158b65156c035537826216716c9
+$(package)_qtshadertools_sha256_hash=f8c5b9c91eca0927198918c537d1b4d515f96dc9a3b178a88a1ff1d2f85c7877
 
 $(package)_qtdeclarative_file_name=qtdeclarative-$($(package)_suffix)
-$(package)_qtdeclarative_sha256_hash=a249914ff66cdcdbf0df8b5ffad997a2ee6dce01cc17d43c6cc56fdc1d0f4b0f
+$(package)_qtdeclarative_sha256_hash=91853e52d7ba958bfd85ea46b5efcf4a3b28b02e7bcd0e7c97a7b797ed6d1ecc
 
 ifeq ($(QT_SKIP_WEBENGINE)$(QT_SKIP_QTDECLARATIVE),11)
 $(package)_qt_submodules=qtbase;qtsvg;qtwebsockets
@@ -39,8 +39,9 @@ else ifeq ($(QT_SKIP_WEBENGINE),1)
 $(package)_qt_submodules=qtbase;qtsvg;qtshadertools;qtdeclarative;qtwebsockets
 else
 $(package)_qt_submodules=qtbase;qtsvg;qtshadertools;qtdeclarative;qtwebsockets;qtwebengine
-$(package)_qtwebengine_file_name=qtwebengine-$($(package)_suffix)
-$(package)_qtwebengine_sha256_hash=856eddf292a69a88618567deea67711b4ec720e69bcb575ed7bb539c9023961e
+$(package)_qtwebengine_download_path=https://download.qt.io/official_releases/qtwebengine/6.140/6.140.1/src
+$(package)_qtwebengine_file_name=qtwebengine-everywhere-src-6.140.1.tar.xz
+$(package)_qtwebengine_sha256_hash=41178e50c07c5c2d33e6852b7eca50a45124a492872fc0cad6ad056cb4e6f9d3
 endif
 
 $(package)_extra_sources += $($(package)_qtsvg_file_name)
@@ -195,7 +196,7 @@ $(call fetch_file,$(package),$($(package)_download_path),$($(package)_qtsvg_file
 $(call fetch_file,$(package),$($(package)_download_path),$($(package)_qtwebsockets_file_name),$($(package)_qtwebsockets_file_name),$($(package)_qtwebsockets_sha256_hash)) && \
 $(if $(filter 1,$(QT_SKIP_QTDECLARATIVE)),true,$(call fetch_file,$(package),$($(package)_download_path),$($(package)_qtshadertools_file_name),$($(package)_qtshadertools_file_name),$($(package)_qtshadertools_sha256_hash))) && \
 $(if $(filter 1,$(QT_SKIP_QTDECLARATIVE)),true,$(call fetch_file,$(package),$($(package)_download_path),$($(package)_qtdeclarative_file_name),$($(package)_qtdeclarative_file_name),$($(package)_qtdeclarative_sha256_hash))) && \
-$(if $(filter 1,$(QT_SKIP_WEBENGINE)),true,$(call fetch_file,$(package),$($(package)_download_path),$($(package)_qtwebengine_file_name),$($(package)_qtwebengine_file_name),$($(package)_qtwebengine_sha256_hash)))
+$(if $(filter 1,$(QT_SKIP_WEBENGINE)),true,$(call fetch_file,$(package),$($(package)_qtwebengine_download_path),$($(package)_qtwebengine_file_name),$($(package)_qtwebengine_file_name),$($(package)_qtwebengine_sha256_hash)))
 endef
 
 define $(package)_extract_cmds

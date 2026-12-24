@@ -29,7 +29,7 @@ download_tool linuxdeploy 1-alpha-20251107-1 c20cd71e3a4e3b80c3483cef793cda3f4e9
 download_tool linuxdeploy-plugin-qt 1-alpha-20250213-1 15106be885c1c48a021198e7e1e9a48ce9d02a86dd0a1848f00bdbf3c1c92724
 export PATH="$WORK/linuxdeploy-plugin-qt/usr/bin:$PATH"
 export QMAKE="$(command -v qmake6)" ARCH=x86_64 VERSION="${GITHUB_SHA:-local}"
-export LD_LIBRARY_PATH="$ROOT/src/univalue/.libs:$ROOT/depends/x86_64-linux-gnu/lib"
+export LD_LIBRARY_PATH="$ROOT/src/univalue/.libs:$ROOT/depends/x86_64-linux-gnu/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 DEPLOY="$WORK/linuxdeploy/AppRun"
 APPIMAGETOOL="$WORK/linuxdeploy/plugins/linuxdeploy-plugin-appimage/usr/bin/appimagetool"
 cp "$ROOT/share/pixmaps/verge256.png" "$WORK/verge.png"
@@ -78,7 +78,7 @@ activate = 1
 EOF
 
     if [ "$name" = verge-qt ]; then
-        # Qt's distro TLS backend uses OpenSSL 3; Core's PQ backend is statically linked from depends.
+        # Qt's TLS backend uses OpenSSL 3. Core's PQ backend is statically linked from depends.
         system_ssl=/usr/lib/x86_64-linux-gnu
         cp -L "$system_ssl/libssl.so.3" "$system_ssl/libcrypto.so.3" "$appdir/usr/lib/"
         qt_plugins="$(qtpaths6 --query QT_INSTALL_PLUGINS)"

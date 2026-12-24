@@ -1,9 +1,10 @@
 param(
     [string]$Prefix = "",
-    [string]$QtVersion = "6.10.2",
+    [string]$QtVersion = "6.12.1",
+    [string]$QtWebEngineVersion = "6.140.1",
     [string]$QtArch = "win64_msvc2022_64",
-    [string]$BoostVersion = "1.91.0",
-    [string]$OpenSSLVersion = "4.0.3",
+    [string]$BoostVersion = "1.93.0",
+    [string]$OpenSSLVersion = "4.0.4",
     [string]$BdbVersion = "4.8.30.NC",
     [string]$VcpkgRoot = "",
     [switch]$SkipQt,
@@ -169,20 +170,21 @@ function Install-Qt {
     param(
         [Parameter(Mandatory = $true)][string]$InstallRoot,
         [Parameter(Mandatory = $true)][string]$Version,
-        [Parameter(Mandatory = $true)][string]$Arch
+        [Parameter(Mandatory = $true)][string]$Arch,
+        [Parameter(Mandatory = $true)][string]$WebEngineVersion
     )
     Write-Section "Installing Qt $Version ($Arch)"
     python -m pip install --upgrade pip
     if ($LASTEXITCODE -ne 0) {
         throw "pip upgrade failed"
     }
-    python -m pip install --upgrade aqtinstall
+    python -m pip install 'aqtinstall @ git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4'
     if ($LASTEXITCODE -ne 0) {
         throw "aqtinstall install failed"
     }
     python -m aqt install-qt windows desktop $Version $Arch `
         -O $InstallRoot `
-        -m qtwebengine qtwebchannel qtpositioning qt5compat
+        -m "qtwebengine@$WebEngineVersion" qtwebchannel qtpositioning qt5compat
     if ($LASTEXITCODE -ne 0) {
         throw "Qt installation failed"
     }
@@ -223,6 +225,11 @@ function Install-Boost {
     $archive = Join-Path $downloads "boost_$versionUnderscore.zip"
     $sourceRoot = Join-Path $buildRoot "boost_$versionUnderscore"
     Invoke-Download "https://archives.boost.io/release/$Version/source/boost_$versionUnderscore.zip" $archive
+    if ($Version -eq "1.93.0" -and
+        (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne
+            "bbd41bccca000a50cb1b7ad0cd62a852978edbb851a222a613601b2d35092b6c") {
+        throw "Boost archive checksum mismatch"
+    }
     if (-not (Test-Path $sourceRoot)) {
         Expand-ZipArchive -Archive $archive -Destination $buildRoot
     }
@@ -291,37 +298,15 @@ function Install-OpenSSL {
         "https://www.openssl.org/source/old/$opensslSeries/openssl-$Version.tar.gz",
         "https://github.com/openssl/openssl/releases/download/openssl-$Version/openssl-$Version.tar.gz"
     ) $archive
-    if ($Version -eq "4.0.3" -and
+    if ($Version -eq "4.0.4" -and
         (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne
-            "325b5c806167c13b40b1ffeadfe0248197c00eccc4cf123ec1e28d2d2fd216d9") {
+            "88224ea8adb1e1802465e2c9095decc7ab8b44b55b9bcf734745bfc2acfa4cd2") {
         throw "OpenSSL archive checksum mismatch"
     }
     if (-not (Test-Path $sourceRoot)) {
         Expand-ArchiveAny $archive $extractRoot
     }
     Push-Location $sourceRoot
-    if ($Version -eq "4.0.3") {
-        $patchRoot = Join-Path $PSScriptRoot "../../depends/patches/openssl"
-          $previousCeiling = $env:GIT_CEILING_DIRECTORIES
-          try {
-              # Do not let git apply treat archive paths as paths in the parent checkout.
-              $env:GIT_CEILING_DIRECTORIES = $extractRoot
-              foreach ($number in 1..12) {
-                  $patch = (Resolve-Path (Join-Path $patchRoot ("security-202611-{0:D2}.patch" -f $number))).Path
-                  $previousPreference = $ErrorActionPreference
-                  try {
-                      $ErrorActionPreference = 'Continue'
-                      & git apply --reverse --check -- $patch 2>$null
-                      $alreadyApplied = $LASTEXITCODE -eq 0
-                  } finally { $ErrorActionPreference = $previousPreference }
-                  if ($alreadyApplied) { continue }
-                  & git apply --check -- $patch
-                  if ($LASTEXITCODE -ne 0) { throw "OpenSSL security patch check failed: $patch" }
-                  & git apply -- $patch
-                  if ($LASTEXITCODE -ne 0) { throw "OpenSSL security patch failed: $patch" }
-              }
-          } finally { $env:GIT_CEILING_DIRECTORIES = $previousCeiling }
-    }
     perl Configure VC-WIN64A no-shared "--prefix=$InstallRoot" "--openssldir=$InstallRoot\ssl"
     if ($LASTEXITCODE -ne 0) {
         throw "OpenSSL configure failed"
@@ -475,13 +460,23 @@ function Install-Bdb {
 function Install-VcpkgDeps {
     param(
         [Parameter(Mandatory = $true)][string]$Root,
-        [Parameter(Mandatory = $true)][string]$Triplet
+        [Parameter(Mandatory = $true)][string]$Triplet,
+        [string]$Revision
     )
     Write-Section "Bootstrapping vcpkg"
     if (-not (Test-Path $Root)) {
         git clone https://github.com/microsoft/vcpkg.git $Root
+        if ($LASTEXITCODE -ne 0) {
+            throw "vcpkg clone failed"
+        }
     }
     Push-Location $Root
+    if ($Revision -and (git rev-parse HEAD) -ne $Revision) {
+        git checkout --detach $Revision
+        if ($LASTEXITCODE -ne 0) {
+            throw "vcpkg checkout failed"
+        }
+    }
     .\bootstrap-vcpkg.bat -disableMetrics
     if ($LASTEXITCODE -ne 0) {
         throw "vcpkg bootstrap failed"
@@ -544,8 +539,11 @@ function Write-PkgConfigFile {
 if (-not $Prefix) {
     $Prefix = Join-Path $PSScriptRoot "..\..\build-msvc"
 }
+$vcpkgRevision = ""
 if (-not $VcpkgRoot) {
-    $VcpkgRoot = Join-Path $Prefix "vcpkg"
+    # This upstream revision pins zlib 1.4 for Core and its vcpkg dependencies.
+    $vcpkgRevision = "98d7375b79be7551ac3db6fbe668a08da9b1cac5"
+    $VcpkgRoot = Join-Path $Prefix "vcpkg-98d7375"
 }
 
 $Prefix = [System.IO.Path]::GetFullPath($Prefix)
@@ -567,7 +565,7 @@ Ensure-Command python "Install Python 3 before running this script."
 Import-VsDevShell
 
 if (-not $SkipQt) {
-    Install-Qt -InstallRoot $qtRoot -Version $QtVersion -Arch $QtArch
+    Install-Qt -InstallRoot $qtRoot -Version $QtVersion -Arch $QtArch -WebEngineVersion $QtWebEngineVersion
 }
 if (-not $SkipBoost) {
     Install-Boost -InstallRoot $boostRoot -Version $BoostVersion
@@ -579,7 +577,7 @@ if (-not $SkipBdb) {
     Install-Bdb -InstallRoot $bdbRoot -Version $BdbVersion
 }
 if (-not $SkipVcpkg) {
-    Install-VcpkgDeps -Root $VcpkgRoot -Triplet $vcpkgTriplet
+    Install-VcpkgDeps -Root $VcpkgRoot -Triplet $vcpkgTriplet -Revision $vcpkgRevision
 }
 
 $qtVersionDir = Join-Path $qtRoot $QtVersion

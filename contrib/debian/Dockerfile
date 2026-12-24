@@ -19,7 +19,7 @@ FROM runtime AS builder
 RUN apt-get -o Acquire::Retries=3 update \
     && apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
         build-essential autoconf automake libtool autotools-dev pkg-config \
-        cmake ninja-build gperf bison flex python3-setuptools perl git curl \
+        cmake ninja-build gperf bison flex python3-setuptools python3-venv perl git curl \
         file patchelf zip unzip xutils-dev bsdextrautils libattr1-dev \
         libcap-dev libseccomp-dev libssl-dev zlib1g-dev \
         libgl1-mesa-dev libegl1-mesa-dev libopengl-dev \
@@ -27,9 +27,9 @@ RUN apt-get -o Acquire::Retries=3 update \
         libxcb-cursor-dev libxcb-icccm4-dev libxcb-util-dev libxcb-image0-dev \
         libxcb-keysyms1-dev libxcb-randr0-dev libxcb-render-util0-dev \
         libxcb-shm0-dev libxcb-sync-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-xkb-dev \
-        libprotobuf-dev protobuf-compiler libqrencode-dev \
-        qt6-base-dev qt6-base-private-dev qt6-base-dev-tools qt6-tools-dev qt6-tools-dev-tools \
-        qt6-webengine-dev qt6-webengine-dev-tools \
+        libprotobuf-dev protobuf-compiler libqrencode-dev libnss3 libgbm-dev libxkbfile-dev \
+        libglib2.0-dev libudev-dev libxcb-dri3-0 libxcomposite-dev libxdamage-dev libxtst-dev \
+        libxfixes-dev libxrandr-dev libxrender-dev libfontconfig-dev libdbus-1-dev libzstd-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workspace

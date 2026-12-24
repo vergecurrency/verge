@@ -1,14 +1,14 @@
 package=native_qt
-$(package)_version=6.10.2
-$(package)_download_path=https://download.qt.io/official_releases/qt/6.10/$($(package)_version)/submodules
+$(package)_version=6.12.1
+$(package)_download_path=https://download.qt.io/official_releases/qt/6.12/$($(package)_version)/submodules
 $(package)_file_name=qtbase-everywhere-src-$($(package)_version).tar.xz
-$(package)_sha256_hash=aeb78d29291a2b5fd53cb55950f8f5065b4978c25fb1d77f627d695ab9adf21e
+$(package)_sha256_hash=cd837bb9fd631e20439a04eaa0c2f252f19ad92fdf5adf10229d0fbc2fab2d53
 $(package)_qtsvg_file_name=qtsvg-everywhere-src-$($(package)_version).tar.xz
-$(package)_qtsvg_sha256_hash=f07ff80f38caf235187200345392ca7479445ddf49a36c3694cd52a735dad6e1
+$(package)_qtsvg_sha256_hash=6a7157a9a0556a129ae6582c7fbe57a0d6c0b83083cfcbd38d5d4a93b30c46e1
 $(package)_qtshadertools_file_name=qtshadertools-everywhere-src-$($(package)_version).tar.xz
-$(package)_qtshadertools_sha256_hash=18d9dbbc4f7e6e96e6ed89a9965dc032e2b58158b65156c035537826216716c9
+$(package)_qtshadertools_sha256_hash=f8c5b9c91eca0927198918c537d1b4d515f96dc9a3b178a88a1ff1d2f85c7877
 $(package)_qtdeclarative_file_name=qtdeclarative-everywhere-src-$($(package)_version).tar.xz
-$(package)_qtdeclarative_sha256_hash=a249914ff66cdcdbf0df8b5ffad997a2ee6dce01cc17d43c6cc56fdc1d0f4b0f
+$(package)_qtdeclarative_sha256_hash=91853e52d7ba958bfd85ea46b5efcf4a3b28b02e7bcd0e7c97a7b797ed6d1ecc
 ifneq ($(QT_SKIP_QTDECLARATIVE),1)
 $(package)_extra_sources += $($(package)_qtsvg_file_name)
 $(package)_extra_sources += $($(package)_qtshadertools_file_name)

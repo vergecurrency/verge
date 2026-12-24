@@ -8,12 +8,11 @@ currently centered around the MinGW host path.
 Goals
 -----
 
-- Keep Linux/macOS and existing MinGW workflows unchanged.
 - Provide a native Windows bootstrap path suitable for Qt WebEngine.
 - Pin the major Windows GUI stack to:
-  - Qt `6.10.2`
-  - Boost `1.91.0`
-  - OpenSSL `4.0.3` with the bundled November 2026 upstream security backports
+  - Qt `6.12.1` with WebEngine `6.140.1`
+  - Boost `1.93.0`
+  - OpenSSL `4.0.4`
 
 What the bootstrap script does
 ------------------------------
@@ -21,12 +20,13 @@ What the bootstrap script does
 `bootstrap.ps1` will:
 
 1. import a Visual Studio x64 developer environment
-2. install Qt `6.10.2` with MSVC 2022 binaries and Qt WebEngine via `aqtinstall`
-3. build Boost `1.91.0` from source with MSVC
-4. apply the bundled November 2026 upstream security backports and build OpenSSL `4.0.3` from source with MSVC
+2. install Qt `6.12.1` with WebEngine `6.140.1` using MSVC 2022 binaries via `aqtinstall`
+3. build Boost `1.93.0` from source with MSVC
+4. build OpenSSL `4.0.4` from source with MSVC
 5. build Berkeley DB `4.8.30.NC` from source with MSVC
 6. bootstrap `vcpkg` and install Windows-native support libraries currently
    used by the project:
+   - `zlib` `1.4` (pinned vcpkg revision)
    - `libevent` `2.1.13-stable` (pinned overlay port)
    - `protobuf`
    - `qrencode`
@@ -50,12 +50,8 @@ The script supports skip switches for iterative work:
 pwsh -File contrib/windows-msvc/bootstrap.ps1 -SkipQt -SkipBoost
 ```
 
-Current limitations
--------------------
+CI usage
+--------
 
-- This is a bootstrap path, not a completed MSVC build pipeline.
-- The current repo still does not have a first-class MSVC replacement for the
-  existing MinGW-based `depends` host.
-- If you want a full Windows WebEngine CI job, the next step is to wire a new
-  workflow job to this bootstrap path and then solve the remaining MSVC-only
-  project configuration issues in isolation.
+The Windows x86-64 CI and release jobs use this bootstrap with `build-msys.sh`.
+The packaging step checks for both WebEngine DLLs and `QtWebEngineProcess.exe`.

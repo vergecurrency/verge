@@ -559,6 +559,7 @@ std::string LicenseInfo()
 
     return CopyrightHolders(strprintf(_("Copyright (C) %i-%i"), 2009, COPYRIGHT_YEAR) + " ") + "\n" +
            strprintf(_("Copyright (C) %i-%i The Verge Core developers"), 2018, COPYRIGHT_YEAR) + "\n" +
+           "StealthPQ copyright (C) 2026 Justin Valo <https://github.com/justinvforvendetta>\n" +
            "\n" +
            strprintf(_("Please contribute if you find %s useful. "
                        "Visit %s for further information about the software."),
