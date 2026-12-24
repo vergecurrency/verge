@@ -197,6 +197,8 @@ jobs:
 
           export CPPFLAGS="-I$OPENSSL_PREFIX/include -I$ZLIB_PREFIX/include -I$PROTOBUF_PREFIX/include -I$BOOST_PREFIX/include -I$BDB_PREFIX/include -I$BREW_PREFIX/include ${CPPFLAGS:-}"
           export LDFLAGS="-L$OPENSSL_PREFIX/lib -L$ZLIB_PREFIX/lib -L$PROTOBUF_PREFIX/lib -L$BOOST_PREFIX/lib -L$BDB_PREFIX/lib -L$BREW_PREFIX/lib ${LDFLAGS:-}"
+          # Boost uses @rpath install names. The build-tree executables need this until bundling.
+          export LDFLAGS="-Wl,-rpath,$BOOST_PREFIX/lib $LDFLAGS"
           export PKG_CONFIG_PATH="$OPENSSL_PREFIX/lib/pkgconfig:$ZLIB_PREFIX/lib/pkgconfig:$PROTOBUF_PREFIX/lib/pkgconfig:$QT_LIB_DIR/pkgconfig:$BOOST_PREFIX/lib/pkgconfig:$BDB_PREFIX/lib/pkgconfig:$BREW_PREFIX/lib/pkgconfig:$BREW_PREFIX/share/pkgconfig:${PKG_CONFIG_PATH:-}"
           export CXXFLAGS="-std=c++17 -D_LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION -Wno-deprecated-builtins -Wno-deprecated-declarations"
           export OBJCXXFLAGS="$CXXFLAGS"
@@ -243,7 +245,7 @@ jobs:
       - name: Build
         run: make -j4
 
-      - name: Verify compiled binary architectures
+      - name: Verify binary architectures and Boost runpaths
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
@@ -255,7 +257,16 @@ jobs:
             fi
             file "$BINARY"
             lipo "$BINARY" -verify_arch "$EXPECTED_ARCH"
+            DEPS="$(otool -L "$BINARY")"
+            if [[ "$DEPS" == *"@rpath/libboost_"* ]]; then
+              RPATHS="$(otool -l "$BINARY" | awk '$1 == "cmd" { r = ($2 == "LC_RPATH") } r && $1 == "path" { print $2 }')"
+              if ! grep -Fx "$BOOST_PREFIX/lib" <<< "$RPATHS"; then
+                echo "::error::$BINARY is missing the Boost runpath $BOOST_PREFIX/lib"
+                exit 1
+              fi
+            fi
           done
+          ./src/verge-tx -help >/dev/null
 
       - name: Test verged daemon
         run: |
@@ -661,21 +672,23 @@ jobs:
           done
           rm -f "$SEEN_FILE"
 
-          while read -r dep_path; do
-            [ -n "$dep_path" ] || continue
-            dep_name="$(basename "$dep_path")"
-            install_name_tool -change "$dep_path" "@executable_path/../Frameworks/$dep_name" "$APP_BIN" || true
-          done < <(otool -L "$APP_BIN" | awk '/libboost_[^[:space:]]+\.dylib/ { print $1 }')
-
-          for lib in "$FRAMEWORKS_DIR"/libboost_*.dylib; do
+          for file in "$APP_BIN" "$FRAMEWORKS_DIR"/libboost_*.dylib; do
+            prefix="@loader_path"
+            if [ "$file" = "$APP_BIN" ]; then
+              prefix="@executable_path/../Frameworks"
+            fi
+            refs="$(otool -L "$file" | awk 'NR > 1 && $1 ~ /libboost_[^/]+\.dylib$/ { print $1 }')"
             while read -r dep_path; do
               [ -n "$dep_path" ] || continue
-              dep_name="$(basename "$dep_path")"
-              install_name_tool -change "$dep_path" "@loader_path/$dep_name" "$lib" || true
-            done < <(otool -L "$lib" | awk '/libboost_[^[:space:]]+\.dylib/ { print $1 }')
-          done
-
-          for file in "$APP_BIN" "$FRAMEWORKS_DIR"/libboost_*.dylib; do
+              dep_name="${dep_path##*/}"
+              if [ ! -f "$FRAMEWORKS_DIR/$dep_name" ]; then
+                echo "::error::Missing bundled Boost dependency $dep_name for $file"
+                exit 1
+              fi
+              if [ "$dep_path" != "$prefix/$dep_name" ]; then
+                install_name_tool -change "$dep_path" "$prefix/$dep_name" "$file"
+              fi
+            done <<< "$refs"
             echo "Boost linkage for $file"
             otool -L "$file" | grep -E 'libboost_|verge-qt' || true
           done
@@ -792,6 +805,11 @@ jobs:
 
           for file in "$APP_BIN" "$FRAMEWORKS_DIR"/*.dylib; do
             [ -e "$file" ] || continue
+            # Strip the build-only search path from the app and any locally linked dylibs.
+            RPATHS="$(otool -l "$file" | awk '$1 == "cmd" { r = ($2 == "LC_RPATH") } r && $1 == "path" { print $2 }')"
+            if grep -Fxq "$BOOST_PREFIX/lib" <<< "$RPATHS"; then
+              install_name_tool -delete_rpath "$BOOST_PREFIX/lib" "$file"
+            fi
             echo "Local dylib linkage for $file"
             otool -L "$file" | grep -E 'libunivalue|verge-qt' || true
           done
@@ -947,15 +965,14 @@ jobs:
           trap cleanup EXIT
 
           APP_BIN="$MOUNT_POINT/Verge-Qt.app/Contents/MacOS/verge-qt"
-          APP_FRAMEWORKS="$MOUNT_POINT/Verge-Qt.app/Contents/Frameworks"
           if [ ! -x "$APP_BIN" ]; then
             echo "::error::App binary not found in DMG at $APP_BIN"
             ls -la "$MOUNT_POINT"
             exit 1
           fi
 
-          DYLD_FRAMEWORK_PATH="$APP_FRAMEWORKS:${DYLD_FRAMEWORK_PATH:-}" \
-          DYLD_LIBRARY_PATH="$APP_FRAMEWORKS:${DYLD_LIBRARY_PATH:-}" \
+          # Launch with the same embedded search paths a user gets from the DMG.
+          unset DYLD_FRAMEWORK_PATH DYLD_LIBRARY_PATH
           "$APP_BIN" &
           APP_PID=$!
           sleep 8
