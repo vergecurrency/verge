@@ -79,7 +79,9 @@ ECCryptoClosure instance_of_eccryptoclosure;
 /** Check that all specified flags are part of the libconsensus interface. */
 static bool verify_flags(unsigned int flags)
 {
-    return (flags & ~(vergeconsensus_SCRIPT_FLAGS_VERIFY_ALL)) == 0;
+    return (flags & ~(vergeconsensus_SCRIPT_FLAGS_VERIFY_ALL |
+                      vergeconsensus_SCRIPT_FLAGS_VERIFY_PQ_SINGLE_ANYONECANPAY)) == 0 &&
+        (!(flags & SCRIPT_VERIFY_PQ_SINGLE_ANYONECANPAY) || (flags & SCRIPT_VERIFY_PQ));
 }
 
 static int verify_script(const unsigned char *scriptPubKey, unsigned int scriptPubKeyLen, CAmount amount,
@@ -145,5 +147,5 @@ int vergeconsensus_verify_script_with_context(const unsigned char *scriptPubKey,
     int32_t activation_height, vergeconsensus_error* err)
 {
     return ::verify_script(scriptPubKey, scriptPubKeyLen, amount, txTo, txToLen,
-        nIn, flags, err, ReplayProtectionContext(network_id, activation_height));
+        nIn, flags, err, ReplayProtectionContext(network_id, activation_height, flags & SCRIPT_VERIFY_PQ_SINGLE_ANYONECANPAY));
 }

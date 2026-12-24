@@ -10,6 +10,7 @@
 static constexpr size_t PQ_PUBLIC_KEY_BYTES = 1312;
 static constexpr size_t PQ_SIGNATURE_BYTES = 2420;
 static constexpr size_t PQ_CHUNK_BYTES = 520;
+static constexpr size_t PQ_NATIVE_SCRIPT_BYTES = 35;
 static constexpr unsigned int PQ_SIGOP_COST = 200;
 static constexpr size_t PQ_MULTISIG_MAX_KEYS = 5;
 static constexpr size_t PQ_MULTISIG_MAX_POLICY_BYTES = 3 + 32 * PQ_MULTISIG_MAX_KEYS;

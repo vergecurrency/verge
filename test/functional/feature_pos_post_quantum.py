@@ -10,7 +10,10 @@ from io import BytesIO
 from pathlib import Path
 
 from test_framework.authproxy import JSONRPCException
-from test_framework.messages import COIN, MSG_TX, deser_compact_size, deser_string, msg_feefilter
+from test_framework.messages import (
+    COIN, MSG_TX, COutPoint, CTxIn, CTxOut, deser_compact_size,
+    deser_string, deser_vector, msg_feefilter, ser_vector,
+)
 from test_framework.mininode import P2PInterface, mininode_lock
 from test_framework.test_framework import VergeTestFramework
 from test_framework.util import (
@@ -81,6 +84,60 @@ class PostQuantumTest(VergeTestFramework):
         signed = node.signrawtransactionwithwallet(raw)
         assert_equal(signed["complete"], True)
         return signed["hex"]
+
+    def exercise_fixed_price_sale(self, mining, post_activation):
+        buyer, seller, _ = self.nodes
+        listing_address = seller.getnewpqaddress()
+        payout_address = seller.getnewaddress("", "legacy")
+        buyer_funding_address = buyer.getnewaddress("", "legacy")
+        delivery_address = buyer.getnewpqaddress()
+        buyer.sendtoaddress(listing_address, 100)
+        buyer.sendtoaddress(buyer_funding_address, 1000)
+        if post_activation:
+            self.stake()
+        else:
+            self.mine(buyer, 1, mining)
+        sync_blocks([buyer, seller])
+
+        listing_coin, = seller.listunspent(1, 9999999, [listing_address])
+        buyer_coin, = buyer.listunspent(1, 9999999, [buyer_funding_address])
+        listing = seller.createrawtransaction(
+            [{"txid": listing_coin["txid"], "vout": listing_coin["vout"]}], {payout_address: 500})
+        partial = seller.signrawtransactionwithwallet(listing, [], "SINGLE|ANYONECANPAY")
+        assert_equal(partial["complete"], True)
+        # Preserve version, timestamp, replay marker (when present), and locktime.
+        raw = bytes.fromhex(partial["hex"])
+        header_size = 12 if post_activation else 8
+        stream = BytesIO(raw[header_size:-4])
+        inputs = deser_vector(stream, CTxIn)
+        outputs = deser_vector(stream, CTxOut)
+        assert_equal(stream.read(), b"")
+
+        def encode_sale():
+            return (raw[:header_size] + ser_vector(inputs) + ser_vector(outputs) + raw[-4:]).hex()
+
+        seller_signature = inputs[0].scriptSig.hex()
+        inputs.append(CTxIn(COutPoint(int(buyer_coin["txid"], 16), buyer_coin["vout"]), nSequence=0xffffffff))
+        delivery_script = buyer.getaddressinfo(delivery_address)["scriptPubKey"]
+        outputs.append(CTxOut(598 * COIN, bytes.fromhex(delivery_script)))
+
+        outputs[0].nValue -= 1
+        changed_price = buyer.signrawtransactionwithwallet(encode_sale())
+        assert_equal(changed_price["complete"], False)
+        outputs[0].nValue += 1
+        completed = buyer.signrawtransactionwithwallet(encode_sale())
+        assert_equal(completed["complete"], True)
+        decoded = buyer.decoderawtransaction(completed["hex"])
+        assert_equal(decoded["vin"][0]["scriptSig"]["hex"], seller_signature)
+        txid = buyer.sendrawtransaction(completed["hex"])
+        if post_activation:
+            self.stake()
+        else:
+            self.mine(buyer, 1, mining)
+        sync_blocks([buyer, seller])
+        payout_coin, = seller.listunspent(1, 9999999, [payout_address])
+        assert_equal(payout_coin["txid"], txid)
+        assert_equal(payout_coin["amount"], Decimal("500"))
 
     def exercise_multisig(self, mining, destination, post_activation):
         producer, owner, observer = self.nodes
@@ -186,6 +243,8 @@ class PostQuantumTest(VergeTestFramework):
 
         self.log.info("Exercise native 2-of-3 PQ custody before activation")
         self.exercise_multisig(mining, destination, False)
+        self.log.info("Settle a fixed-price native PQ sale before PoS activation")
+        self.exercise_fixed_price_sale(mining, False)
 
         self.log.info("Create hybrid bonds and release a maturing bond with PQ authorization")
         bonds = [producer.createbond(2000) for _ in range(3)]
@@ -232,6 +291,8 @@ class PostQuantumTest(VergeTestFramework):
 
         self.log.info("Spend protected coins and withdraw an eligible bond after activation")
         self.exercise_multisig(mining, destination, True)
+        self.log.info("Settle a fixed-price native PQ sale under PoS replay protection")
+        self.exercise_fixed_price_sale(mining, True)
         transfer = producer.sendtoaddress(recipient, 100)
         self.stake()
         sync_blocks([producer, owner])

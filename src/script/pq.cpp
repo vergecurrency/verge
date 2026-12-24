@@ -55,7 +55,7 @@ CScript GetPQMultisigScript(const uint256& policy_id)
 bool ExtractPQMultisigId(const CScript& script, uint256& policy_id)
 {
     policy_id.SetNull();
-    if (script.size() != 35 || script[0] != OP_4 || script[1] != 32 || script[34] != OP_NOP4) return false;
+    if (script.size() != PQ_NATIVE_SCRIPT_BYTES || script[0] != OP_4 || script[1] != 32 || script[34] != OP_NOP4) return false;
     std::copy(script.begin() + 2, script.begin() + 34, policy_id.begin());
     return !policy_id.IsNull();
 }
@@ -135,8 +135,8 @@ CScript GetPQScript(const uint256& key_id)
 bool ExtractPQKeyId(const CScript& script, uint256& key_id)
 {
     key_id.SetNull();
-    if (script.size() < 35) return false;
-    const size_t prefix = script.size() - 35;
+    if (script.size() < PQ_NATIVE_SCRIPT_BYTES) return false;
+    const size_t prefix = script.size() - PQ_NATIVE_SCRIPT_BYTES;
     if (prefix != 0) {
         auto cursor = script.begin();
         opcodetype opcode;

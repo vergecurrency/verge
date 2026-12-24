@@ -69,8 +69,8 @@ bool MutableTransactionSignatureCreator::CreatePQSig(const SigningProvider& prov
     std::vector<unsigned char>& signature, const uint256& id, const CScript& script) const
 {
     signature.clear();
-    if (nIn >= txTo->vin.size() || nHashType != (SIGHASH_ALL |
-        (replay_context.IsEnabled() ? SIGHASH_POS_FORKID : 0))) return false;
+    if (nIn >= txTo->vin.size() ||
+        !replay_context.IsValidPQHashType(nHashType, script, nIn < txTo->vout.size())) return false;
     pos::experimental::MLDSA44Key key;
     if (!provider.GetPQKey(id, key)) return false;
     const auto transaction_hash = SignatureHash(script, *txTo, nIn, nHashType, amount,

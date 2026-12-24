@@ -123,6 +123,7 @@ enum
     // network-specific post-PoW signature-hash domain.
     SCRIPT_VERIFY_POS_REPLAY_PROTECTION = (1U << 17),
     SCRIPT_VERIFY_PQ = (1U << 18),
+    SCRIPT_VERIFY_PQ_SINGLE_ANYONECANPAY = (1U << 19),
 };
 
 bool CheckSignatureEncoding(const std::vector<unsigned char> &vchSig, unsigned int flags, ScriptError* serror);
@@ -146,12 +147,15 @@ struct ReplayProtectionContext
 {
     uint32_t network_id;
     int32_t activation_height;
+    bool allow_pq_single_anyonecanpay{false};
 
     ReplayProtectionContext() : network_id(0), activation_height(0) {}
-    ReplayProtectionContext(uint32_t network_id_in, int32_t activation_height_in)
-        : network_id(network_id_in), activation_height(activation_height_in) {}
+    ReplayProtectionContext(uint32_t network_id_in, int32_t activation_height_in, bool allow_pq_single_anyonecanpay_in = false)
+        : network_id(network_id_in), activation_height(activation_height_in),
+          allow_pq_single_anyonecanpay(allow_pq_single_anyonecanpay_in) {}
 
     bool IsEnabled() const { return network_id != 0 && activation_height > 0; }
+    bool IsValidPQHashType(int hash_type, const CScript& funding_script, bool has_matching_output) const;
 };
 
 /** Signature hash sizes */

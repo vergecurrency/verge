@@ -1472,13 +1472,22 @@ bool GenericTransactionSignatureChecker<T>::CheckSequence(const CScriptNum& nSeq
     return true;
 }
 
-// explicit instantiation
+bool ReplayProtectionContext::IsValidPQHashType(int hash_type, const CScript& funding_script, bool has_matching_output) const
+{
+    const int fork_id = IsEnabled() ? SIGHASH_POS_FORKID : 0;
+    if (hash_type == (SIGHASH_ALL | fork_id)) return true;
+    // Limit the new mode to plain PQ payments and require a committed output.
+    return allow_pq_single_anyonecanpay && has_matching_output &&
+        funding_script.size() == PQ_NATIVE_SCRIPT_BYTES &&
+        hash_type == (SIGHASH_SINGLE | SIGHASH_ANYONECANPAY | fork_id);
+}
+
 template <class T>
 bool GenericTransactionSignatureChecker<T>::CheckPQSig(const std::vector<unsigned char>& signature,
     const std::vector<unsigned char>& public_key, const CScript& script) const
 {
     if (nIn >= txTo->vin.size() || signature.size() != PQ_SIGNATURE_BYTES + 1 ||
-        signature.back() != (SIGHASH_ALL | (replay_context.IsEnabled() ? SIGHASH_POS_FORKID : 0))) return false;
+        !replay_context.IsValidPQHashType(signature.back(), script, nIn < txTo->vout.size())) return false;
     const uint256 transaction_hash = SignatureHash(script, *txTo, nIn, signature.back(), amount,
         SigVersion::BASE, txdata, replay_context);
     uint256 hash;

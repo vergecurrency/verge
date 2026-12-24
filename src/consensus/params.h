@@ -69,6 +69,7 @@ struct Params {
     /** Proof-of-stake activation and consensus parameters. */
     uint32_t nPoSNetworkId;
     int nPoSBondRulesHeight;
+    int nPQSingleAnyoneCanPayHeight{std::numeric_limits<int>::max()};
     int nPoSActivationHeight;
     int64_t nPoSMinStake;
     uint32_t nPoSStakeMaturity;
@@ -82,6 +83,7 @@ struct Params {
     bool IsPoSActive(int height) const { return height >= nPoSActivationHeight; }
     bool ArePoSBondRulesActive(int height) const { return height >= nPoSBondRulesHeight; }
     bool ArePQRulesActive(int height) const { return ArePoSBondRulesActive(height); }
+    bool IsPQSingleAnyoneCanPayActive(int height) const { return ArePQRulesActive(height) && height >= nPQSingleAnyoneCanPayHeight; }
 
 
     /**

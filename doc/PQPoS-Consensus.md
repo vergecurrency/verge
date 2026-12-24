@@ -668,9 +668,19 @@ witness or a key that does not match the funding output are rejected. All bytes
 count as base transaction weight; each PQ input additionally costs 200 sigop
 units. Standard transaction/block weight and sigop budgets still apply.
 
-Only `SIGHASH_ALL` is supported, with the mandatory PoS fork-ID bit after
-activation. Compute the existing BASE signature hash over the full funding
-script and transaction, using its normal PoS replay domain when active. Then
+`SIGHASH_ALL` remains the default for PQ spends. From block 9,759,120 on
+mainnet and block 1 on regtest, ordinary native PQ and PQ multisig inputs also
+accept `SIGHASH_SINGLE | SIGHASH_ANYONECANPAY`. Public testnet needs its own
+activation height. This mode commits to the signed input and the output at
+the same index. An input without that output is invalid in this mode. Bond
+and unbond spends continue to require `SIGHASH_ALL` for their PQ signatures.
+Both supported modes require the PoS fork-ID bit after PoS activation.
+Nodes enforcing the previous PQ rules reject blocks that include the new
+signature mode. Coordinate activation with block producers and validating
+services before using the mode on a public network.
+
+Compute the existing BASE signature hash with the selected mode and the full
+funding script, using the normal PoS replay domain when active. Then
 double-SHA256 the serialized CompactSize-prefixed ASCII string
 `Verge/Transaction/MLDSA44/v1`, little-endian network ID (`uint32`), activation
 height (`int32`, zero before PoS), input amount (`int64`) and raw 32-byte

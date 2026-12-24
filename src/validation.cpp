@@ -579,6 +579,23 @@ bool CheckSequenceLocks(const CTransaction &tx, int flags, LockPoints* lp, bool 
 // Returns the script flags which should be checked for a given block
 static unsigned int GetBlockScriptFlags(const CBlockIndex* pindex, const Consensus::Params& chainparams);
 
+static unsigned int GetTransactionSignatureFlags(const Consensus::Params& consensus, int height)
+{
+    unsigned int flags = 0;
+    if (consensus.IsPoSActive(height)) flags |= SCRIPT_VERIFY_POS_REPLAY_PROTECTION;
+    if (consensus.ArePQRulesActive(height)) flags |= SCRIPT_VERIFY_PQ;
+    if (consensus.IsPQSingleAnyoneCanPayActive(height)) flags |= SCRIPT_VERIFY_PQ_SINGLE_ANYONECANPAY;
+    return flags;
+}
+
+static ReplayProtectionContext GetReplayProtectionContextForFlags(const Consensus::Params& consensus, unsigned int flags)
+{
+    const bool replay = flags & SCRIPT_VERIFY_POS_REPLAY_PROTECTION;
+    const bool pq = flags & SCRIPT_VERIFY_PQ;
+    return ReplayProtectionContext(replay || pq ? consensus.nPoSNetworkId : 0,
+        replay ? consensus.nPoSActivationHeight : 0, pq && (flags & SCRIPT_VERIFY_PQ_SINGLE_ANYONECANPAY));
+}
+
 static void LimitMempoolSize(CTxMemPool& pool, size_t limit, unsigned long age) {
     int expired = pool.Expire(GetTime() - age);
     if (expired != 0) {
@@ -1054,11 +1071,8 @@ static bool AcceptToMemoryPoolWorker(const CChainParams& chainparams, CTxMemPool
             }
         }
 
-        unsigned int scriptVerifyFlags = STANDARD_SCRIPT_VERIFY_FLAGS;
-        if (chainparams.GetConsensus().ArePQRulesActive(chainActive.Height() + 1)) scriptVerifyFlags |= SCRIPT_VERIFY_PQ;
-        if (chainparams.GetConsensus().IsPoSActive(chainActive.Height() + 1)) {
-            scriptVerifyFlags |= SCRIPT_VERIFY_POS_REPLAY_PROTECTION;
-        }
+        const unsigned int next_signature_flags = GetTransactionSignatureFlags(chainparams.GetConsensus(), chainActive.Height() + 1);
+        unsigned int scriptVerifyFlags = STANDARD_SCRIPT_VERIFY_FLAGS | next_signature_flags;
         if (!chainparams.RequireStandard()) {
             scriptVerifyFlags = gArgs.GetArg("-promiscuousmempoolflags", scriptVerifyFlags);
         }
@@ -1085,13 +1099,8 @@ static bool AcceptToMemoryPoolWorker(const CChainParams& chainparams, CTxMemPool
         // There is a similar check in CreateNewBlock() to prevent creating
         // invalid blocks (using TestBlockValidity), however allowing such
         // transactions into the mempool can be exploited as a DoS attack.
-        unsigned int currentBlockScriptVerifyFlags = GetBlockScriptFlags(chainActive.Tip(), Params().GetConsensus());
-        if (chainparams.GetConsensus().IsPoSActive(chainActive.Height() + 1)) {
-            currentBlockScriptVerifyFlags |= SCRIPT_VERIFY_POS_REPLAY_PROTECTION;
-        }
-        if (chainparams.GetConsensus().ArePQRulesActive(chainActive.Height() + 1)) {
-            currentBlockScriptVerifyFlags |= SCRIPT_VERIFY_PQ;
-        }
+        const unsigned int currentBlockScriptVerifyFlags =
+            GetBlockScriptFlags(chainActive.Tip(), Params().GetConsensus()) | next_signature_flags;
         if (!CheckInputsFromMempoolAndCache(tx, state, view, pool, currentBlockScriptVerifyFlags, true, txdata)) {
             // If we're using promiscuousmempoolflags, we may hit this normally
             // Check if current block has some flags that scriptVerifyFlags
@@ -1632,12 +1641,7 @@ bool CheckInputs(const CTransaction& tx, CValidationState &state, const CCoinsVi
                 return true;
             }
 
-            const Consensus::Params& consensus = Params().GetConsensus();
-            const ReplayProtectionContext replay_context =
-                (flags & SCRIPT_VERIFY_POS_REPLAY_PROTECTION) != 0
-                    ? ReplayProtectionContext(consensus.nPoSNetworkId,
-                                              consensus.nPoSActivationHeight)
-                    : ((flags & SCRIPT_VERIFY_PQ) ? ReplayProtectionContext(consensus.nPoSNetworkId, 0) : ReplayProtectionContext());
+            const ReplayProtectionContext replay_context = GetReplayProtectionContextForFlags(Params().GetConsensus(), flags);
             for (unsigned int i = 0; i < tx.vin.size(); i++) {
                 const COutPoint &prevout = tx.vin[i].prevout;
                 const Coin& coin = inputs.AccessCoin(prevout);
@@ -2003,12 +2007,7 @@ static unsigned int GetBlockScriptFlags(const CBlockIndex* pindex, const Consens
         flags |= SCRIPT_VERIFY_NULLDUMMY;
     }
 
-    if (consensusparams.IsPoSActive(pindex->nHeight)) {
-        flags |= SCRIPT_VERIFY_POS_REPLAY_PROTECTION;
-    }
-    if (consensusparams.ArePQRulesActive(pindex->nHeight)) flags |= SCRIPT_VERIFY_PQ;
-
-    return flags;
+    return flags | GetTransactionSignatureFlags(consensusparams, pindex->nHeight);
 }
 
 
@@ -3147,12 +3146,7 @@ void CChainState::PublishPoSBranchValidation(CBlockIndex* target)
 ReplayProtectionContext GetReplayProtectionContextForHeight(
     const Consensus::Params& consensusParams, int height)
 {
-    if (!consensusParams.IsPoSActive(height)) {
-        return consensusParams.ArePQRulesActive(height)
-            ? ReplayProtectionContext(consensusParams.nPoSNetworkId, 0) : ReplayProtectionContext();
-    }
-    return ReplayProtectionContext(consensusParams.nPoSNetworkId,
-                                   consensusParams.nPoSActivationHeight);
+    return GetReplayProtectionContextForFlags(consensusParams, GetTransactionSignatureFlags(consensusParams, height));
 }
 
 CBlockIndex* CChainState::FindMostWorkChain() {

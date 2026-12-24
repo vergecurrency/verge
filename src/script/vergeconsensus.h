@@ -34,7 +34,7 @@
 extern "C" {
 #endif
 
-#define VERGECONSENSUS_API_VER 2
+#define VERGECONSENSUS_API_VER 3
 
 typedef enum vergeconsensus_error_t
 {
@@ -59,6 +59,8 @@ enum
     vergeconsensus_SCRIPT_FLAGS_VERIFY_WITNESS             = (1U << 11), // enable WITNESS (BIP141)
     vergeconsensus_SCRIPT_FLAGS_VERIFY_POS_REPLAY          = (1U << 17),
     vergeconsensus_SCRIPT_FLAGS_VERIFY_PQ                  = (1U << 18),
+    // Opt in separately from VERIFY_ALL when the feature is active at the spend height.
+    vergeconsensus_SCRIPT_FLAGS_VERIFY_PQ_SINGLE_ANYONECANPAY = (1U << 19),
     vergeconsensus_SCRIPT_FLAGS_VERIFY_ALL                 = vergeconsensus_SCRIPT_FLAGS_VERIFY_P2SH | vergeconsensus_SCRIPT_FLAGS_VERIFY_DERSIG |
                                                                vergeconsensus_SCRIPT_FLAGS_VERIFY_NULLDUMMY | vergeconsensus_SCRIPT_FLAGS_VERIFY_CHECKLOCKTIMEVERIFY |
                                                                vergeconsensus_SCRIPT_FLAGS_VERIFY_CHECKSEQUENCEVERIFY | vergeconsensus_SCRIPT_FLAGS_VERIFY_WITNESS |

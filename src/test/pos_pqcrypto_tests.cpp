@@ -910,6 +910,83 @@ BOOST_AUTO_TEST_CASE(spending_binds_network_amount_script_and_transaction)
     }
 }
 
+BOOST_AUTO_TEST_CASE(pq_single_anyonecanpay_activation)
+{
+    const auto mainnet = CreateChainParams(CBaseChainParams::MAIN);
+    const auto testnet = CreateChainParams(CBaseChainParams::TESTNET);
+    const auto regtest = CreateChainParams(CBaseChainParams::REGTEST);
+    BOOST_CHECK(!mainnet->GetConsensus().IsPQSingleAnyoneCanPayActive(9759119));
+    BOOST_CHECK(mainnet->GetConsensus().IsPQSingleAnyoneCanPayActive(9759120));
+    BOOST_CHECK(!testnet->GetConsensus().IsPQSingleAnyoneCanPayActive(5000));
+    BOOST_CHECK(!regtest->GetConsensus().IsPQSingleAnyoneCanPayActive(0));
+    BOOST_CHECK(regtest->GetConsensus().IsPQSingleAnyoneCanPayActive(1));
+}
+
+BOOST_AUTO_TEST_CASE(pq_single_anyonecanpay_commits_to_seller_payout)
+{
+    if (!HaveBackend()) return;
+    pq::MLDSA44Key key;
+    BOOST_REQUIRE(key.MakeNewKey());
+    std::vector<unsigned char> public_key;
+    BOOST_REQUIRE(key.GetPublicKey(public_key));
+    CBasicKeyStore store;
+    BOOST_REQUIRE(store.AddPQKey(key, public_key));
+    const auto key_id = pq::GetMLDSA44KeyId(public_key);
+    const CScript script = GetPQScript(key_id);
+    const CScript unbond = pos::GetUnbondScript(pos::UnbondData{2, 100, {}, key_id});
+    BOOST_REQUIRE_GT(unbond.size(), script.size());
+    for (const int activation : {0, 1500}) {
+        CMutableTransaction tx;
+        tx.nVersion = activation ? CTransaction::POS_REPLAY_PROTECTED_VERSION : 1;
+        tx.vin.emplace_back(COutPoint(uint256S("1234"), 1));
+        tx.vout.emplace_back(5 * COIN, script);
+        const ReplayProtectionContext enabled(3, activation, true);
+        const ReplayProtectionContext disabled(3, activation);
+        const int fork_id = activation ? SIGHASH_POS_FORKID : 0;
+        const int listing_mode = SIGHASH_SINGLE | SIGHASH_ANYONECANPAY | fork_id;
+        const unsigned int flags = SCRIPT_VERIFY_PQ | (activation ? SCRIPT_VERIFY_POS_REPLAY_PROTECTION : 0);
+        auto sign = [&](const CScript& funding_script, int hash_type, const ReplayProtectionContext& context, SignatureData& data) {
+            return ProduceSignature(store, MutableTransactionSignatureCreator(
+                &tx, 0, 2 * COIN, hash_type, context), funding_script, data);
+        };
+        auto verifies = [&](const SignatureData& data, const ReplayProtectionContext& context) {
+            return VerifyScript(data.scriptSig, script, nullptr, STANDARD_SCRIPT_VERIFY_FLAGS | flags,
+                MutableTransactionSignatureChecker(&tx, 0, 2 * COIN, context));
+        };
+        SignatureData signature, refused, ordinary;
+        BOOST_REQUIRE(sign(script, SIGHASH_ALL | fork_id, disabled, ordinary));
+        BOOST_CHECK(verifies(ordinary, enabled));
+        BOOST_CHECK(!sign(script, listing_mode, disabled, refused));
+        BOOST_CHECK(!sign(unbond, listing_mode, enabled, refused));
+        BOOST_CHECK(!sign(script, SIGHASH_SINGLE | fork_id, enabled, refused));
+        BOOST_CHECK(!sign(script, SIGHASH_ALL | SIGHASH_ANYONECANPAY | fork_id, enabled, refused));
+        BOOST_CHECK(!sign(script, listing_mode ^ SIGHASH_POS_FORKID, enabled, refused));
+        BOOST_REQUIRE(sign(script, listing_mode, enabled, signature));
+        BOOST_CHECK(!verifies(signature, disabled));
+        tx.vin[0].scriptSig = signature.scriptSig;
+        tx.vin.emplace_back(COutPoint(uint256S("5678"), 0));
+        tx.vout.emplace_back(COIN, CScript() << OP_TRUE);
+        BOOST_CHECK(verifies(signature, enabled));
+        CDataStream encoded(SER_NETWORK, PROTOCOL_VERSION);
+        encoded << tx;
+        vergeconsensus_error error;
+        const auto* bytes = reinterpret_cast<const unsigned char*>(encoded.data());
+        BOOST_CHECK_EQUAL(vergeconsensus_verify_script_with_context(script.data(), script.size(),
+            2 * COIN, bytes, encoded.size(), 0, flags, 3, activation, &error), 0);
+        BOOST_CHECK_EQUAL(vergeconsensus_verify_script_with_context(script.data(), script.size(),
+            2 * COIN, bytes, encoded.size(), 0, flags | vergeconsensus_SCRIPT_FLAGS_VERIFY_PQ_SINGLE_ANYONECANPAY, 3, activation, &error), 1);
+        BOOST_CHECK(error == vergeconsensus_ERR_OK);
+        tx.vout[0].nValue--;
+        BOOST_CHECK(!verifies(signature, enabled));
+        tx.vout[0].nValue++;
+        std::swap(tx.vout[0], tx.vout[1]);
+        BOOST_CHECK(!verifies(signature, enabled));
+        tx.vout.clear();
+        BOOST_CHECK(!sign(script, listing_mode, enabled, refused));
+        BOOST_CHECK(!verifies(signature, enabled));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(hybrid_evidence_requires_registered_keys_and_both_signatures)
 {
     if (!HaveBackend()) return;

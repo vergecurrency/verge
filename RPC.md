@@ -130,6 +130,14 @@ selected network's PoS signature domain. A legacy transaction prepared before
 activation must be recreated and re-signed if it was not confirmed before the
 fork.
 
+For a fixed-price listing from a native PQ or PQ multisig output, use
+`signrawtransactionwithwallet "<txhex>" '[]' "SINGLE|ANYONECANPAY"`.
+Put the seller's payout at the same index as the seller's input. The buyer
+can append funding inputs and other outputs before signing the completed
+transaction with the default `ALL`. This option is scheduled for mainnet
+block 9,759,120 and is available on regtest. It requires a separate activation
+on public testnet.
+
 | Command | Usage | Example |
 | --- | --- | --- |
 | `getrawtransaction` | `getrawtransaction "txid" ( verbose "blockhash" )` | `verge-cli getrawtransaction <txid> true` |

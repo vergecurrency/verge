@@ -106,6 +106,7 @@ consensus.nPoSUnbondingBlocks = 20160;
 // Keep the pre-bonding window aligned when the mainnet activation is selected.
 consensus.nPoSBondRulesHeight = consensus.nPoSActivationHeight -
     consensus.nPoSUnbondingBlocks - consensus.nPoSStakeMaturity;
+consensus.nPQSingleAnyoneCanPayHeight = consensus.nPoSBondRulesHeight;
 consensus.nPoSTrustedCheckpointHeight = -1;
 consensus.hashPoSTrustedCheckpoint.SetNull();
 consensus.nSubsidyHalvingInterval = 500000;
@@ -539,6 +540,7 @@ consensus.FlexibleMiningAlgorithms = 2042000;
 consensus.CLOCK_DRIFT_FORK = 2218500;
 consensus.nPoSNetworkId = 3;
 consensus.nPoSBondRulesHeight = 1;
+consensus.nPQSingleAnyoneCanPayHeight = consensus.nPoSBondRulesHeight;
 consensus.nPoSActivationHeight = std::numeric_limits<int>::max();
 consensus.nPoSMinStake = 1000 * COIN;
 consensus.nPoSStakeMaturity = 720;
