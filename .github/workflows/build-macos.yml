@@ -396,7 +396,7 @@ jobs:
       - name: Bundle with macdeployqt
         run: |
           APP_NAME="Verge-Qt.app"
-          macdeployqt "$APP_NAME" -verbose=2
+          macdeployqt "$APP_NAME" "-libpath=$QT_PREFIX/lib" -verbose=2
 
       - name: Bundle QtWebEngine helper frameworks
         run: |
@@ -506,6 +506,12 @@ jobs:
               esac
             done < <(otool -L "$binary" | awk 'NR > 1 { print $1 }')
           }
+
+          # macdeployqt can copy the NMEA plugin without its Serial Port framework.
+          if [ -f "$APP_NAME/Contents/PlugIns/position/libqtposition_nmea.dylib" ]; then
+            copy_qt_framework "$QT_PREFIX/lib/QtSerialPort.framework"
+            test -f "$FRAMEWORKS_DIR/QtSerialPort.framework/Versions/A/QtSerialPort"
+          fi
 
           map_qt_refs "$HELPER_BIN"
           map_bundle_framework_refs "$HELPER_BIN"
@@ -635,39 +641,44 @@ jobs:
             install_name_tool -id "@loader_path/$dep_name" "$target"
           }
 
-          collect_boost_names() {
-            local file="$1"
-            otool -L "$file" | awk 'NR > 1 && /libboost_[^[:space:]]+\.dylib/ { n=$1; sub(/^.*\//, "", n); sub(/:$/, "", n); print n }'
+          # Match the basename in Bash so discovery and rewriting use the same portable filter.
+          collect_boost_refs() {
+            local dep_path
+            otool -L "$1" | awk 'NR > 1 { print $1 }' | while IFS= read -r dep_path; do
+              case "${dep_path##*/}" in
+                libboost_*.dylib) printf '%s\n' "$dep_path" ;;
+              esac
+            done
           }
 
           declare -a queue=()
           SEEN_FILE="$RUNNER_TEMP/boost-seen-$$.txt"
           : > "$SEEN_FILE"
-          while read -r dep_name; do
-            [ -n "$dep_name" ] || continue
-            if ! grep -Fxq "$dep_name" "$SEEN_FILE"; then
-              printf '%s\n' "$dep_name" >> "$SEEN_FILE"
-              queue+=("$dep_name")
-            fi
-          done < <(collect_boost_names "$APP_BIN")
+          enqueue_boost_deps() {
+            local refs dep_path dep_name
+            refs="$(collect_boost_refs "$1")"
+            while IFS= read -r dep_path; do
+              [ -n "$dep_path" ] || continue
+              dep_name="${dep_path##*/}"
+              if ! grep -Fxq "$dep_name" "$SEEN_FILE"; then
+                printf '%s\n' "$dep_name" >> "$SEEN_FILE"
+                queue+=("$dep_name")
+              fi
+            done <<< "$refs"
+          }
 
-          if [ "${#queue[@]}" -eq 0 ]; then
+          enqueue_boost_deps "$APP_BIN"
+          if [ ! -s "$SEEN_FILE" ]; then
             echo "::error::No Boost dylibs referenced by $APP_BIN"
             otool -L "$APP_BIN" || true
             exit 1
           fi
 
           index=0
-          while [ "$index" -lt "${#queue[@]}" ]; do
+          while [ -n "${queue[$index]:-}" ]; do
             dep_name="${queue[$index]}"
             copy_boost_dep "$dep_name"
-            while read -r child_name; do
-              [ -n "$child_name" ] || continue
-              if ! grep -Fxq "$child_name" "$SEEN_FILE"; then
-                printf '%s\n' "$child_name" >> "$SEEN_FILE"
-                queue+=("$child_name")
-              fi
-            done < <(collect_boost_names "$FRAMEWORKS_DIR/$dep_name")
+            enqueue_boost_deps "$FRAMEWORKS_DIR/$dep_name"
             index=$((index + 1))
           done
           rm -f "$SEEN_FILE"
@@ -677,7 +688,7 @@ jobs:
             if [ "$file" = "$APP_BIN" ]; then
               prefix="@executable_path/../Frameworks"
             fi
-            refs="$(otool -L "$file" | awk 'NR > 1 && $1 ~ /libboost_[^/]+\.dylib$/ { print $1 }')"
+            refs="$(collect_boost_refs "$file")"
             while read -r dep_path; do
               [ -n "$dep_path" ] || continue
               dep_name="${dep_path##*/}"
@@ -772,7 +783,7 @@ jobs:
           done < <(collect_local_dep_paths "$APP_BIN")
 
           index=0
-          while [ "$index" -lt "${#queue[@]}" ]; do
+          while [ -n "${queue[$index]:-}" ]; do
             dep_path="${queue[$index]}"
             dep_name="$(basename "$dep_path")"
             copy_local_dep "$dep_path"
