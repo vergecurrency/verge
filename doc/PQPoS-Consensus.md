@@ -12,7 +12,7 @@ This transition does not mint new XVG. A valid PoS block may claim at most the t
 
 ## Confirmed Parameters
 
-| Parameter | Initial value |
+| Parameter | Configured value |
 | --- | ---: |
 | Target slot duration | 30 seconds |
 | Minimum staking output | 1,000 XVG |
@@ -70,10 +70,8 @@ still has no subsidy. Mainnet and regtest subsidy schedules are unchanged.
 Testnet uses message-start bytes `b5 7a 5a 6e`. Network magic isolates P2P traffic; it does
 not reset stored blockchain or wallet data.
 
-Testnet minimum-chain-work, assume-valid and chain transaction estimates are
-zero. Bootstrap anchors must be selected from the canonical testnet history
-before those values are populated. Mainnet data and wallet backups must remain
-separate from testnet data.
+Testnet sets minimum chain work, assume-valid and chain transaction estimates
+to zero. Keep mainnet data and wallet backups separate from testnet data.
 
 Regtest activation is disabled by default and requires `-posactivationheight=<height>` (minimum 721). The override is rejected on testnet and mainnet. Automated tests use small explicit heights, while manual regtest networks may choose an upcoming height.
 
@@ -83,7 +81,10 @@ The same PoS implementation serves regtest, public testnet, and mainnet. Network
 
 Regtest exposes deterministic test controls and an activation-height override that are unavailable on public networks. Mainnet and public testnet use the same implementation with their configured network parameters.
 
-Database records, block serialization, wallet staking records, RPC schemas, and P2P messages must be forward-compatible across those environments so testnet exercises the actual production format. A node must log the configured activation height and reject ambiguous or conflicting activation settings at startup.
+Mainnet, testnet and regtest share the same database record formats, block
+serialization, wallet staking records, RPC schemas and P2P message formats.
+Network IDs and activation parameters determine where and when those rules
+apply.
 
 Wallet staking is explicitly opt-in and disabled by default. `setstaking true`
 persists the preference and automatically bonds all mature spendable funds above
@@ -108,7 +109,7 @@ At activation:
 
 1. The block at height `nPoSActivationHeight - 1` is the final PoW block.
 2. The block at `nPoSActivationHeight` must be PoS.
-3. Bond and unbond consensus rules activate at `nPoSBondRulesHeight`. Wallets refuse to create either transaction before that height. This permits a reviewed preparation interval while PoW still secures the chain without silently reinterpreting old scripts before the upgrade boundary.
+3. Bond and unbond consensus rules activate at `nPoSBondRulesHeight`. Wallets refuse to create either transaction before that height. The interval between bond activation and PoS activation lets operators prepare mature bonds while PoW still secures the chain.
 4. A bond must satisfy the 720-confirmation maturity rule and appear in the stake snapshot selected two epochs before its first eligible PoS epoch. Merely bonding immediately before activation does not bypass either delay.
 5. The initial epoch seed is a domain-separated SHA-256 commitment to the network identifier, activation height, network genesis hash, and an ordered accumulator of every accepted PoW block hash after the initial stake snapshot through the final PoW block. The validator set is therefore fixed before the seed is known. A final PoW producer can withhold its own candidate block, but cannot select new bond keys or outpoints after learning the completed seed without reorganizing the snapshot.
 6. Existing unbonded UTXOs remain spendable but are not eligible stake until explicitly bonded.
@@ -198,9 +199,9 @@ which are the reverse of the conventional big-endian hash hex displayed by
 RPCs. The ASCII domain tag has no terminating NUL byte.
 
 Network identifiers are `1` for mainnet, `2` for testnet, and `3` for regtest.
-An external signer must obtain the final activation height from the applicable
-release's chain parameters; signatures are intentionally invalid on a network
-or activation schedule other than the one to which they commit.
+An external signer must obtain the configured activation height from the
+applicable release's chain parameters. Each signature is valid only for the
+network and activation height to which it commits.
 
 The fixed transaction signature-hash vector in
 `src/test/pos_crypto_tests.cpp` uses these inputs. Its synthetic activation
@@ -242,8 +243,8 @@ final signature hash (displayed big-endian):
 f01c4c99170e98487365ecf490cdc61bd33840bed7ba6f44c2297bad31f4c289
 ```
 
-This vector is consensus test data and must be reproduced by hardware wallets,
-offline signers, and exchange signing systems before mainnet activation.
+Use this fixed consensus vector to verify the signature-hash implementation
+in hardware wallets, offline signers and exchange signing systems.
 
 Every signature evaluated after activation must additionally set hash-type bit
 `0x40` and use the versioned Verge PoS signature-hash domain. The legacy
@@ -257,25 +258,19 @@ retain their historical form. PQ script rules can activate earlier at the
 separate bond-rules height, as specified below. Existing pre-activation UTXOs
 remain spendable after activation without first moving balances.
 
-The wallet and all signing RPCs must select the correct signature domain from
-the height of the block for which the transaction is being prepared. At the
-activation boundary, nodes must revalidate the mempool and remove transactions
-whose signatures are valid only under the pre-activation rules. User-facing
-RPC results must distinguish a transaction that needs to be recreated from an
-ordinary policy rejection. Hardware wallets, offline signing, multisig, P2SH,
-bonding, unbonding, fee funding, and every other spend path must implement the
-same rule; no legacy-authorized transaction class may bypass the domain check.
+The wallet and signing RPCs select the signature domain for the block height
+at which the transaction is being prepared. At activation, nodes revalidate
+the mempool and remove transactions valid only under the pre-activation rules.
+Submitting one after activation returns `legacy-tx-after-pos-activation`.
+Recreate and sign the transaction for the new rules. The same signature-domain
+rule applies to hardware wallets, offline signers, multisig, P2SH, bonding,
+unbonding and fee funding.
 
-The exact signature-hash marker, domain tag, serialized preimage, and network
-commitment must remain covered by fixed cross-platform vectors before mainnet
-parameters are selected. Tests must prove both directions: a legacy
-PoW node rejects a post-activation transaction, and an upgraded node rejects a
-legacy-signed transaction in a post-activation block. Mainnet activation is
-blocked until this protection has passed functional fork-boundary tests and an
-independent consensus review. This requirement may be waived only if the
-project and every material exchange explicitly treat the legacy PoW branch as
-valueless and unsupported; the default release assumption is that it is not
-waived.
+The fixed vectors and replay tests in `src/test/pos_crypto_tests.cpp` cover the
+transaction encoding, signature domain and network commitment. The tests check
+replay protection in both directions. The functional test
+`test/functional/feature_pos_activation.py` checks transaction handling across
+the activation boundary.
 
 ## Block Representation
 
@@ -297,7 +292,7 @@ invalid. Conflicting unsigned candidate headers remain evidence-eligible.
 
 Historical blocks through activation height minus one retain their original header interpretation and proof-of-work validation. At and after activation, the PoS version bit is mandatory, proof-of-work blocks are invalid, and both nBits and nNonce must be zero. The in-memory null-header sentinel uses nVersion equal to zero so a valid PoS header with zero nBits is not mistaken for an empty object. PoS timestamps must be exact 30-second slot boundaries, must map to a slot strictly later than the parent block's slot, and cannot exceed the canonical slot containing network-adjusted time; skipped slots remain valid.
 
-The first transaction remains structurally coinbase-like so existing block indexing can be adapted incrementally. It creates no subsidy and may pay at most the block's transaction fees to the owner-controlled reward destination committed by the selected bond.
+The first transaction uses the coinbase structure. It creates no subsidy and may pay at most the block's transaction fees to the owner-controlled reward destination committed by the selected bond.
 
 A consensus-defined stake proof references one bond outpoint without itself spending or recreating principal. It commits to the outpoint, slot, stake snapshot, public eligibility output, and delegated staking public key; authorization and checkpoint votes are serialized separately. Unbonding moves principal to a locked withdrawal output while already frozen snapshots can still select its retained credentials.
 
@@ -465,8 +460,8 @@ epoch randomness with mandatory public eligibility:
 3. Each later seed commits to the previous seed, next epoch, delayed snapshot
    root and ordered accumulator of accepted eligibility outputs in the
    completed epoch. Signatures, transaction ordering, reward destinations and
-   arbitrary nonces are excluded. A selected producer can withhold a block;
-   this remaining bias and public-producer predictability require review.
+   arbitrary nonces are excluded. A selected producer can influence later
+   epoch randomness by withholding its block from the accepted sequence.
 4. Temporary fork choice uses deterministic, stake-weighted tree descent from
    the finalized checkpoint. Each branch is replayed against its own UTXO and
    PoS state; incompatible histories never have their vote support summed.
@@ -488,13 +483,15 @@ A block must contain a signature from the delegated block/vote signing key commi
 - fee-reward transaction hash; and
 - parent randomness.
 
-The design requires a restricted staking key delegated by the spending key. A staking key may authorize block production and checkpoint voting but must not authorize principal withdrawal or arbitrary payments. The bonded output is consensus-locked until a valid unbonding transition completes.
+Delegated staking credentials authorize block production and checkpoint voting.
+The separate withdrawal credential authorizes withdrawal once the unbonding
+lock expires.
 
 Delegated staking authorization is mandatory. A version-2 bond commits to a delegated Schnorr signing key, an independent ML-DSA signing-key ID, and separate PQ reward and withdrawal IDs. Its VRF field is zero because eligibility is public.
 
 Each bond also commits to an owner-controlled reward destination. Fee rewards may only be paid to that destination; neither delegated online key can redirect principal or rewards. Direct use of the unrestricted withdrawal key for online staking is not supported.
 
-Changing a delegated credential, owner credential, or reward destination requires completing unbonding and creating a new bond. In-place rotation is forbidden so stake snapshots identify one immutable credential set. The bond format, authorization domains, and revocation behavior are consensus-critical and require fixed vectors.
+Changing a delegated credential, owner credential, or reward destination requires completing unbonding and creating a new bond. Each stake snapshot therefore identifies one immutable credential set per bond.
 
 ## Post-Quantum Consensus
 
@@ -581,10 +578,10 @@ The accepted hash in `uint256::GetHex()` notation is
 ticket `6,132,027` chooses the third bond. This vector fixes byte order and
 arithmetic; its root is an authenticated-input fixture, not a real snapshot.
 
-Producer predictability, targeted denial of service, entropy withholding,
-initial-PoW seed grinding, validator-set changes and partitions remain review
-gates. Public selection removes the elliptic-curve eligibility dependency;
-it does not itself establish the security of the complete PQ consensus.
+Anyone with the authenticated snapshot and epoch seed can compute the slot
+winner in advance. This makes the selected producer identifiable for targeted
+denial of service. A slot can remain empty if its selected producer is unable
+to publish a block.
 
 ### Legacy Coin Ownership
 
@@ -593,8 +590,8 @@ arbitrary new PQ key from the next spender. Holders must authorize a transfer
 to a PQ output while their existing keys remain trustworthy. Wallet migration
 uses a user-confirmed self-transfer, not arbitrary credential registration.
 There is no automatic reassignment, forced freeze, migration deadline or
-destruction of unmigrated balances. Legacy spending preserves compatibility
-but leaves those unmigrated outputs exposed; release claims must say so.
+destruction of unmigrated balances. Legacy outputs retain classical ECDSA
+authorization until their holders move them to PQ outputs.
 
 ### Hybrid Authentication And Wire Format
 
@@ -1052,7 +1049,7 @@ OP_DUP OP_HASH160 withdrawal_key_id[20] OP_EQUALVERIFY OP_CHECKSIG
 
 The requested unlock height is an absolute accepted-block height encoded as an unsigned little-endian 32-bit integer. Creation rejects heights no greater than the unbonding interval or later than the containing block height plus that interval. Delayed inclusion is allowed, but never shortens the confirmation-based lock. Zero heights, zero withdrawal identifiers, malformed pushes, altered magic/version bytes, and trailing opcodes are rejected. The transaction may use separate ordinary inputs to pay its fee; the bonded principal may not be reduced to pay fees.
 
-The bond stops contributing eligibility and vote weight according to the approved delayed snapshot rules. Before the effective unlock height, spending the unbond output is invalid. At or after that height, the withdrawal credential may spend it normally or create a new bond. New bonding resets maturity and enters future snapshots normally.
+The bond stops contributing eligibility and vote weight according to the delayed snapshot rules. Before the effective unlock height, spending the unbond output is invalid. At or after that height, the withdrawal credential may spend it normally or create a new bond. New bonding resets maturity and enters future snapshots normally.
 The transaction-validation implementation enforces the lifecycle before and after PoS activation so stake may be prepared while the PoW history is still active:
 
 - every bond output is at least 1,000 XVG;
@@ -1175,11 +1172,11 @@ the requester can unambiguously continue, while post-activation relay still
 stops at one PoS locator header. This prevents two restarting nodes from
 refusing all progress without creating an unbounded response.
 
-Any legacy fixed-depth reorganization limiter must apply only before PoS
-activation. After activation, stake-weighted tree descent chooses among fully validated branches
-and the finalized-checkpoint barrier rejects reorganizations below finality.
-Retaining the fixed-depth limiter after activation would prevent convergence
-after a legitimate partition before those blocks become finalized.
+The legacy fixed-depth reorganization limit applies before PoS activation.
+After activation, stake-weighted tree descent chooses among fully validated
+branches, and the finalized-checkpoint barrier rejects reorganizations that
+would replace finalized history. Unfinalized branches can converge when peers
+reconnect after a partition.
 
 ## Vote And Checkpoint State Transitions
 
@@ -1218,16 +1215,29 @@ A supermajority link exists when votes for one exact source-target checkpoint pa
 A bond violates finality safety if it signs two different target checkpoint roots for one target epoch or signs surround votes as defined in the mandatory evidence rules. Merely updating the head on the same source-target link is not equivocation. Nodes retain only the latest valid head message per bond for fork choice while retaining sufficient signed history to prove finality violations.
 
 Votes are relayed independently and may be included until stale. Inclusion order is canonical by bond outpoint, with at most one vote per bond in a block. A bond's accepted target epoch may never regress. For the same source-target link, `head_slot` must strictly increase; altered or duplicate messages at the same or an older slot are rejected. Vote age is bounded by the eight-epoch state window minus the configured snapshot delay, ensuring the required snapshot is always retained; latest-vote state is pruned on the same bound. Vote signatures are verified against the signing key and weight from the vote's declared snapshot epoch; peer-supplied weight is ignored.
+
 ## Finality And Long-Range Protection
 
-PoS-only consensus requires protection against old keys constructing alternate history. The production design must include:
+Long-range protection combines justified and finalized checkpoints,
+equivocation detection, the unbonding and eligibility locks, and trusted
+checkpoints for new or long-offline nodes.
 
-- justified and finalized checkpoints;
-- conflicting-vote detection;
-- an unbonding or eligibility-lock period;
-- weak-subjectivity checkpoints for new or long-offline nodes; and
-- explicit bootstrap behavior for assume-valid and snapshots.
-Official releases must embed a recent finalized checkpoint for public networks as soon as post-activation finality exists, and subsequent releases must keep it current. A node can configure the exact trusted height and block hash with `-postrustedcheckpoint=<height>:<hash>`; startup rejects malformed values or heights before activation, verifies that a reached checkpoint is on the active chain and consistent with any local finality that has advanced past it, and warns when the chain advances one unbonding window without any trusted checkpoint or beyond a configured checkpoint. Checkpoint age controls warnings and the `getposinfo` refresh recommendation, not block validity or fork choice. Consensus rejects a different block at that height and every descendant whose ancestor does not match it. A node that has been offline longer than the 20,160-block unbonding period must obtain a newer release or configure a current trusted checkpoint. Peer majority alone cannot establish a weak-subjectivity root.
+Bootstrap a new node, or one that has been offline for longer than the
+20,160-block unbonding window, using a recent finalized checkpoint from a
+trusted source. Use a release that supplies one in its chain parameters or
+configure the exact height and block hash with
+`-postrustedcheckpoint=<height>:<hash>`. The current public-network defaults
+leave this checkpoint unset. Peer majority alone cannot establish a trusted
+checkpoint.
+
+Startup rejects malformed values and heights before activation. If the node
+has reached the configured height, it verifies that the checkpoint matches
+the active chain and is consistent with any newer local finality. Validation
+rejects a different block at that height and any descendant whose ancestor
+differs from the configured checkpoint. After one unbonding window beyond
+the checkpoint or, if none is configured, beyond PoS activation, the node
+warns and `getposinfo` reports whether a checkpoint refresh is recommended.
+Checkpoint age only affects those warnings and the refresh indicator.
 
 After activation, the legacy fixed-depth reorganization limit does not select the chain. Reorganizations may affect any unfinalized block according to stake-weighted fork choice, but no ordinary fork may replace or precede the latest finalized checkpoint.
 
@@ -1235,9 +1245,7 @@ Checkpoint epochs contain 120 slots, approximately one hour. Empty slots remain 
 
 Voting is automatic whenever staking is enabled and the delegated staking key is available. The wallet signs and relays checkpoint votes without user prompts. A vote does not spend XVG, change reward ownership, or grant general spending authority. Users make only the explicit lifecycle decisions to bond, enable or disable staking, and begin unbonding.
 
-Unbonding takes 20,160 accepted blocks: at least seven days at one accepted block per 30-second slot, and longer when slots are empty. Included equivocation evidence can lock withdrawal during that period. Monetary slashing is not implemented.
-
-Single-node finalization tests are not a substitute for independent multi-operator testing, partition recovery and an external consensus review.
+Unbonding takes 20,160 accepted blocks, which is at least seven days at one accepted block per 30-second slot. Empty slots extend the wait. Included equivocation evidence can lock withdrawal during that period.
 
 ## Equivocation
 
@@ -1260,9 +1268,9 @@ epoch 0; it is valid only as a source, never as a vote target.
 
 Transactions spending a withdrawal-locked bond are rejected from the mempool. When newly included evidence activates a lock, any conflicting mempool spend and all of its descendants are evicted so stale withdrawals cannot poison subsequent PoS block templates.
 
-The protocol uses an eligibility lockout rather than destruction of principal. Monetary slashing remains out of scope until it has been independently designed and audited.
+Equivocation penalties restrict staking, voting and withdrawal while preserving the bonded principal.
 
-## Mandatory Security Modernization
+## Consensus Security Rules
 
 The PoS implementation uses the following cryptographic and validation requirements.
 
@@ -1302,7 +1310,10 @@ It does not use the legacy double-SHA-256 object writer. As an initial cross-pla
 Every PoS object has an explicit version, fixed field order, fixed-width integer encoding, canonical public-key encoding, and strict maximum serialized size. Parsers reject trailing bytes, duplicate fields, unknown versions, non-canonical signatures, non-minimal encodings, and unsorted or duplicate vote entries. Consensus objects do not use permissive extension parsing.
 #### Version 1 Primitive Layouts
 
-Classical mode uses the network serializer's little-endian fixed-width integers and canonical 36-byte outpoints. Cryptographic byte strings have fixed sizes and no CompactSize prefixes. These layouts begin with version 1; hybrid version-2 layouts and network-selected version checks are specified above.
+Version 1 objects use the network serializer's little-endian fixed-width
+integers and canonical 36-byte outpoints. Cryptographic byte strings have fixed
+sizes with no CompactSize prefixes. The active PoS rules require the hybrid
+version-2 formats described above.
 
 The version 1 stake proof is exactly 295 bytes in this order:
 
@@ -1552,7 +1563,7 @@ as permanent network parameters.
 ElectrumX and other clients may cache the static capability objects and serve
 them without forwarding one RPC per browser or wallet request. Clients must
 pin the expected network/genesis and supported rules, reject incompatible
-schemas, and never let server-supplied metadata select an unreviewed algorithm,
+schemas, and never let server-supplied metadata select an unsupported algorithm,
 key derivation or signing domain. The response describes protocol support,
 not a guarantee of transaction acceptance, a fee estimate, a proof of finality
 or the Core wallet's seed derivation. `key_seed_bytes` is an algorithm size;
@@ -1569,7 +1580,7 @@ require a fully selected active chain. Before PoS, the active chain must
 contain the best known validated header. After PoS, readiness follows the
 candidate selected by the existing PoS fork-choice rules and requires the
 active UTXO-backed PoS state to match that candidate. A runtime-only readiness
-marker is cleared when a newly validated candidate needs fork-choice review,
+marker is cleared when a newly validated candidate needs fork-choice evaluation,
 when blocks are invalidated or reconsidered, and when state is reloaded. It
 becomes usable only when chain activation reaches the selected tip. Valid
 losing branches, including equal-height branches received earlier, cannot
@@ -1635,14 +1646,9 @@ durable UTXO tip and that a later successful flush can complete normally.
 
 ## Wallet Behavior
 
-Staking is opt-in. Merely owning XVG or opening a wallet does not automatically expose keys or begin staking. The wallet must show:
-
-- eligible and currently locked balances;
-- staking enabled/disabled state;
-- staking-key status;
-- estimated selection probability without promising rewards;
-- last attempted and accepted slots; and
-- earned fee rewards and their maturity.
+Staking is opt-in. `getstakinginfo` reports whether staking is enabled, whether
+the wallet is locked, the current operating status, and the amounts the wallet
+owns in bonded and eligible stake.
 
 The wallet options expose the automatic-staking policy, liquid reserve, owned
 bond totals, confirmations, eligibility state, and full outpoints. Users may
@@ -1662,11 +1668,9 @@ before inclusion. Conflicted, abandoned, and unaccepted transactions retain
 distinct red labels. These badges do not indicate PoS finality or coinbase
 maturity; the transaction details retain that additional information.
 
-Wallet locking, backup, encryption, hardware-wallet behavior, and delegated staking require explicit tests.
+## Consensus Regression Coverage
 
-## Required Test Coverage
-
-Fixed vectors and adversarial tests must cover:
+Use fixed vectors and adversarial tests to check changes involving:
 
 - activation boundary and rejection of post-activation PoW;
 - two-way transaction replay protection across the PoW/PoS boundary;
@@ -1828,6 +1832,16 @@ Use an isolated test directory, never a live wallet directory. Only a
 `pos-soak-results.json` artifact marked `passed` includes the final state/UTXO
 and reindex assertions. Test results and performance observations belong in
 separate validation records, not in this consensus specification.
+
+## Audit
+
+The repository’s [`audits/`](../audits/) directory keeps one folder per model.
+Each contains a reusable `prompt.md` and a `report.md` with dated, signed entries
+tied to the source revisions reviewed.
+
+| Model | Audit prompt | Audit report |
+| --- | --- | --- |
+| GPT (OpenAI Codex) | [Review procedure](../audits/gpt/prompt.md) | [Dated findings and evidence](../audits/gpt/report.md) |
 
 ## Documentation Discipline
 
