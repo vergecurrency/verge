@@ -9,10 +9,13 @@
 #include <qt/tradepage.h>
 
 #include <logging.h>
+#include <torcontroller.h>
+#include <util/system.h>
 
 #include <QLabel>
 #include <QDebug>
 #include <QNetworkAccessManager>
+#include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QShowEvent>
@@ -193,6 +196,11 @@ static bool TradeShouldBypassConnectivityProbe()
 #endif
 } // namespace
 
+quint16 TradePage::embeddedTorSocksPort()
+{
+    return gArgs.IsArgSet("-without-tor") ? 0 : GetTorSocksPort();
+}
+
 TradePage::TradePage(QWidget* parent) : QWidget(parent)
 {
     setObjectName("TradePage");
@@ -231,6 +239,12 @@ void TradePage::ensureInitialized()
 
 #if defined(HAVE_QTWEBENGINEWIDGETS) || defined(QT_WEBENGINEWIDGETS_LIB)
     m_networkAccessManager = new QNetworkAccessManager(this);
+    if (const auto port = embeddedTorSocksPort()) {
+        QNetworkProxy proxy(QNetworkProxy::Socks5Proxy, QStringLiteral("127.0.0.1"), port);
+        proxy.setCapabilities(QNetworkProxy::TunnelingCapability | QNetworkProxy::HostNameLookupCapability);
+        m_networkAccessManager->setProxy(proxy);
+        LogTradeDiagnostic(QStringLiteral("Trade widget using Tor SOCKS5 at 127.0.0.1:%1").arg(port));
+    }
     m_connectivityRetryTimer = new QTimer(this);
     m_connectivityRetryTimer->setSingleShot(true);
     connect(m_connectivityRetryTimer, &QTimer::timeout, this, [this]() {

@@ -24,6 +24,7 @@
 #include <qt/optionsmodel.h>
 #include <qt/platformstyle.h>
 #include <qt/splashscreen.h>
+#include <qt/tradepage.h>
 #include <qt/utilitydialog.h>
 #include <qt/winshutdownmonitor.h>
 #include <qt/wallettheme.h>
@@ -786,35 +787,22 @@ static void ConfigureQtWebEngineRuntimeBase(const char* argv0)
 #endif
 }
 
-static void ConfigureQtWebEngineProxy(bool use_tor_proxy)
+static void ConfigureQtWebEngineProxy()
 {
-#if defined(Q_OS_LINUX)
+#if defined(HAVE_QTWEBENGINEWIDGETS) || defined(QT_WEBENGINEWIDGETS_LIB)
+    const auto port = TradePage::embeddedTorSocksPort();
+    if (!port) return;
+
     QByteArray flags = BuildSanitizedWebEngineFlags();
-    AppendWebEngineFlag(flags, "--disable-gpu");
-    AppendWebEngineFlag(flags, "--disable-gpu-compositing");
-    AppendWebEngineFlag(flags, "--no-sandbox");
-    AppendWebEngineFlag(flags, "--disable-setuid-sandbox");
-
-    if (use_tor_proxy) {
-        AppendWebEngineFlag(flags, "--proxy-server=socks5://127.0.0.1:9090");
-    }
-
+    // Use a single SOCKS proxy without a direct fallback. Suppress local DNS
+    // lookups and non-proxied WebRTC UDP in the embedded browser.
+    const QByteArray proxy_flag = "--proxy-server=socks5://127.0.0.1:" + QByteArray::number(port);
+    AppendWebEngineFlag(flags, proxy_flag.constData());
+    AppendWebEngineFlag(flags, "--proxy-bypass-list=<-loopback>");
+    AppendWebEngineFlag(flags, "--host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\"");
+    AppendWebEngineFlag(flags, "--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
+    AppendWebEngineFlag(flags, "--disable-quic");
     qputenv("QTWEBENGINE_CHROMIUM_FLAGS", flags);
-#elif defined(Q_OS_MAC)
-    QByteArray flags = BuildSanitizedWebEngineFlags();
-
-    RemoveWebEngineFlag(flags, "--no-sandbox");
-    RemoveWebEngineFlag(flags, "--auto-reject-capture");
-    RemoveWebEngineFlag(flags, "--disable-features=ScreenCaptureKitMac,ScreenCaptureKitMacWindow,ScreenCaptureKitMacScreen,UseSCContentSharingPicker,UseScreenCaptureKitForSnapshots");
-    qputenv("QTWEBENGINE_CHROMIUM_FLAGS", flags);
-    const QString webengine_proxy_msg =
-        QStringLiteral("QtWebEngine: proxy configuration updated use_tor_proxy=%1 QTWEBENGINE_CHROMIUM_FLAGS=%2")
-            .arg(use_tor_proxy)
-            .arg(qEnvironmentVariable("QTWEBENGINE_CHROMIUM_FLAGS"));
-    qWarning().noquote() << webengine_proxy_msg;
-    LogPrintf("GUI: %s\n", webengine_proxy_msg.toStdString());
-#else
-    Q_UNUSED(use_tor_proxy);
 #endif
 }
 
@@ -873,11 +861,6 @@ int main(int argc, char *argv[])
             QObject::tr("Error parsing command line arguments: %1.").arg(QString::fromStdString(error)));
         return EXIT_FAILURE;
     }
-
-    // Trade WebEngine proxy behavior:
-    // default Tor SOCKS5 proxy, and explicit clearnet if --without-tor is set.
-    const bool without_tor = gArgs.GetBoolArg("-without-tor", false);
-    ConfigureQtWebEngineProxy(!without_tor);
 
     // Now that the QApplication is setup and we have parsed our parameters, we can set the platform style
 
@@ -944,6 +927,9 @@ int main(int argc, char *argv[])
     // Parse URIs on command line -- this can affect Params()
     PaymentServer::ipcParseCommandLine(*node, argc, argv);
 #endif
+
+    // Apply the selected network's SOCKS port before creating any WebEngine pages.
+    ConfigureQtWebEngineProxy();
 
     QScopedPointer<const NetworkStyle> networkStyle(NetworkStyle::instantiate(QString::fromStdString(Params().NetworkIDString())));
     assert(!networkStyle.isNull());

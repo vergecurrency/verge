@@ -22,6 +22,9 @@ class TradePage : public QWidget
 public:
     explicit TradePage(QWidget* parent = nullptr);
 
+    // A zero port means embedded Tor was explicitly disabled.
+    static quint16 embeddedTorSocksPort();
+
 protected:
     void showEvent(QShowEvent* event) override;
 
