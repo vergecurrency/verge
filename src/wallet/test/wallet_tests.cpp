@@ -1555,12 +1555,14 @@ BOOST_AUTO_TEST_CASE(LoadReceiveRequests)
 class ListCoinsTestingSetup : public TestChain100Setup
 {
 public:
-    ListCoinsTestingSetup()
+    explicit ListCoinsTestingSetup(bool file_backed = false)
     {
         CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
-        wallet = std::make_shared<CWallet>("mock", WalletDatabase::CreateMock());
+        auto database = file_backed ? WalletDatabase::Create(GetDataDir() / "list-coins-wallet")
+                                    : WalletDatabase::CreateMock();
+        wallet = std::make_shared<CWallet>("list-coins", std::move(database));
         bool firstRun;
-        wallet->LoadWallet(firstRun);
+        BOOST_REQUIRE(wallet->LoadWallet(firstRun) == DBErrors::LOAD_OK);
         AddKey(*wallet, coinbaseKey);
         WalletRescanReserver reserver(wallet.get());
         reserver.reserve();
@@ -1598,6 +1600,17 @@ public:
     }
 
     std::shared_ptr<CWallet> wallet;
+};
+
+class ListCoinsBackupTestingSetup : public ListCoinsTestingSetup
+{
+public:
+    ListCoinsBackupTestingSetup() : ListCoinsTestingSetup(/*file_backed=*/true) {}
+
+    ~ListCoinsBackupTestingSetup()
+    {
+        wallet->Flush(true);
+    }
 };
 
 BOOST_FIXTURE_TEST_CASE(pq_funding_and_change_require_active_rules, ListCoinsTestingSetup)
@@ -1731,7 +1744,7 @@ BOOST_FIXTURE_TEST_CASE(pq_balance_breakdown_and_legacy_migration, ListCoinsTest
     BOOST_CHECK(error.find("Unlock") != std::string::npos);
 }
 
-BOOST_FIXTURE_TEST_CASE(pq_multisig_owned_balance_and_wallet_spending, ListCoinsTestingSetup)
+BOOST_FIXTURE_TEST_CASE(pq_multisig_owned_balance_and_wallet_spending, ListCoinsBackupTestingSetup)
 {
     if (!pos::experimental::MLDSA44Available()) return;
     LOCK2(cs_main, wallet->cs_wallet);

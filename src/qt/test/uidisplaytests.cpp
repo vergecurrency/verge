@@ -1468,6 +1468,7 @@ void UIDisplayTests::walletShellLayout() try
     bool first_run = false;
     QVERIFY(wallet->LoadWallet(first_run) == DBErrors::LOAD_OK);
     QVERIFY(wallet->SetMaxVersion(FEATURE_LATEST));
+    QVERIFY(wallet->TopUpKeyPool(1));
     QVERIFY(wallet->EncryptWallet(SecureString{"isolated-layout-test"}));
     WalletModel model(interfaces::MakeWallet(wallet), *node, style.get(), &options);
     QSettings().setValue("SidebarCollapsed", false);
