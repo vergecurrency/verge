@@ -103,10 +103,14 @@ class PoSTransitionTest(PoSActivationTest):
         self.log.info("The last PoW block clears queued legacy parents and descendants")
         legacy_raws, legacy_ids = queue_chain()
         assert_equal(first.decoderawtransaction(legacy_raws[0])["version"], 1)
+        assert_equal(first.getblockchaininfo()["maxreorgdepth"], 6)
         first.prioritisetransaction(legacy_ids[0], 0, -1000 * COIN)
         self.mine_blocks(first, 1, mining)
         last_pow = first.getbestblockhash()
         for node in self.nodes:
+            info = node.getblockchaininfo()
+            assert_equal(info["reorgprotectionmode"], "pos-finality")
+            assert_equal(info["maxreorgdepth"], None)
             assert_equal(node.getrawmempool(), [])
             assert_raises_rpc_error(-26, "legacy-tx-after-pos-activation",
                                     node.sendrawtransaction, legacy_raws[0])

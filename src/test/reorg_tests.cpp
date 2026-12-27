@@ -56,6 +56,21 @@ BOOST_AUTO_TEST_CASE(bootstrap_extensions_and_short_chains)
     BOOST_CHECK(IsAutomaticReorgAllowed(&chain[300], &chain.back()));
 }
 
+BOOST_AUTO_TEST_CASE(pos_transition_respects_local_pow_depth_limit)
+{
+    const int activation = 40;
+    UpdatePoSActivationHeight(activation);
+    auto chain = MakeBranch(nullptr, activation + 1);
+    const CBlockIndex* early_tip = &chain[activation - 2];
+    const int protected_height = early_tip->nHeight - MAX_AUTOMATIC_REORG_DEPTH;
+    auto within_limit = MakeBranch(&chain[protected_height], MAX_AUTOMATIC_REORG_DEPTH + 2);
+    auto beyond_limit = MakeBranch(&chain[protected_height - 1], MAX_AUTOMATIC_REORG_DEPTH + 3);
+    BOOST_CHECK(IsAutomaticReorgAllowed(early_tip, &chain.back()));
+    BOOST_CHECK(IsAutomaticReorgAllowed(early_tip, &within_limit.back()));
+    BOOST_CHECK(!IsAutomaticReorgAllowed(early_tip, &beyond_limit.back()));
+    BOOST_CHECK(IsAutomaticReorgAllowed(&chain[activation - 1], &beyond_limit.back()));
+}
+
 BOOST_AUTO_TEST_CASE(pos_and_transition_candidates_use_finality)
 {
     const int activation = Params().GetConsensus().nPoSActivationHeight;

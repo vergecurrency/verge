@@ -1172,9 +1172,11 @@ the requester can unambiguously continue, while post-activation relay still
 stops at one PoS locator header. This prevents two restarting nodes from
 refusing all progress without creating an unbounded response.
 
-The legacy fixed-depth reorganization limit applies before PoS activation.
-After activation, stake-weighted tree descent chooses among fully validated
-branches, and the finalized-checkpoint barrier rejects reorganizations that
+The six-block reorganization limit applies until the local active chain
+reaches the final PoW height. During this period, a competing PoS branch must
+also have at least as much cumulative PoW work as the local tip.
+At the final PoW height and beyond, stake-weighted tree descent chooses among
+fully validated branches, and the finalized-checkpoint barrier rejects reorganizations that
 would replace finalized history. Unfinalized branches can converge when peers
 reconnect after a partition.
 

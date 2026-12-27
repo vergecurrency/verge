@@ -3010,8 +3010,8 @@ bool IsAutomaticReorgAllowed(const CBlockIndex* active_tip, const CBlockIndex* c
     if (!candidate) return false;
     if (!active_tip) return true;
     const Consensus::Params& params = Params().GetConsensus();
-    // PoS and transition candidates are governed by fork choice and finalized checkpoints.
-    if (params.IsPoSActive(active_tip->nHeight) || params.IsPoSActive(candidate->nHeight)) return true;
+    // The local chain must reach the final PoW height before the depth guard is lifted.
+    if (params.IsPoSActive(active_tip->nHeight + 1)) return true;
     const int protected_height = std::max(0, active_tip->nHeight - MAX_AUTOMATIC_REORG_DEPTH);
     return candidate->GetAncestor(protected_height) == active_tip->GetAncestor(protected_height);
 }
@@ -3163,11 +3163,22 @@ CBlockIndex* CChainState::FindMostWorkChain() {
         CBlockIndex *pindexNew = nullptr;
 
         // Find the best candidate header.
-        const int activation_height = Params().GetConsensus().nPoSActivationHeight;
-        const bool pos_candidate = std::any_of(
-            setBlockIndexCandidates.begin(), setBlockIndexCandidates.end(),
-            [](const CBlockIndex* index) { return pos::IsPoSHeader(index->nVersion, index->nBits); });
-        if (Params().GetConsensus().IsPoSActive(chainActive.Height() + 1) || pos_candidate) {
+        const auto& params = Params().GetConsensus();
+        const int activation_height = params.nPoSActivationHeight;
+        const CBlockIndex* active_tip = chainActive.Tip();
+        const bool at_transition = params.IsPoSActive(chainActive.Height() + 1);
+        const auto can_select_transition = [active_tip, at_transition](const CBlockIndex* candidate) {
+            // A PoS block adds no chainwork. Until the local chain reaches the
+            // boundary, its work still sets the minimum for a transition candidate.
+            return at_transition || !active_tip ||
+                (candidate->nChainWork >= active_tip->nChainWork &&
+                 IsAutomaticReorgAllowed(active_tip, candidate));
+        };
+        if (at_transition || std::any_of(setBlockIndexCandidates.begin(), setBlockIndexCandidates.end(),
+                [&can_select_transition](const CBlockIndex* candidate) {
+                    return pos::IsPoSHeader(candidate->nVersion, candidate->nBits) &&
+                        can_select_transition(candidate);
+                })) {
             const pos::Checkpoint& finalized = m_pos_state.Finalized();
             CBlockIndex* finalized_index = finalized.root.IsNull()
                 ? nullptr : LookupBlockIndex(finalized.root);
@@ -3179,6 +3190,7 @@ CBlockIndex* CChainState::FindMostWorkChain() {
                 if (candidate->nHeight < activation_height - 1 ||
                     (candidate->nStatus & BLOCK_FAILED_MASK) ||
                     !(candidate->nStatus & BLOCK_HAVE_DATA) ||
+                    !can_select_transition(candidate) ||
                     (finalized_index != nullptr &&
                      (candidate->nHeight < finalized_index->nHeight ||
                       candidate->GetAncestor(finalized_index->nHeight) != finalized_index))) {
@@ -3216,7 +3228,12 @@ CBlockIndex* CChainState::FindMostWorkChain() {
             if (pindexNew == nullptr && finalized_index == nullptr) pindexNew = anchor;
             if (pindexNew == nullptr) return nullptr;
         } else {
-            std::set<CBlockIndex*, CBlockIndexWorkComparator>::reverse_iterator it = setBlockIndexCandidates.rbegin();
+            // Ineligible PoS tips stay available for the transition, but cannot
+            // compete as proof-of-work candidates while the local guard applies.
+            const auto it = std::find_if(setBlockIndexCandidates.rbegin(), setBlockIndexCandidates.rend(),
+                [](const CBlockIndex* candidate) {
+                    return !pos::IsPoSHeader(candidate->nVersion, candidate->nBits);
+                });
             if (it == setBlockIndexCandidates.rend()) return nullptr;
             pindexNew = *it;
             if (!IsAutomaticReorgAllowed(chainActive.Tip(), pindexNew)) {

@@ -73,9 +73,9 @@ The implementation and activation parameters are defined in [chainparams.cpp](sr
 
 ### Reorganization Protection
 
-Before PoS, automatic PoW-to-PoW branch switches may disconnect at most **6 blocks from the local active tip**. This is a local history-dependent safeguard, not cryptographic finality; blocked branches remain available for operator review. Initial synchronization and active-chain extensions are not limited to six new blocks. `preciousblock` and `reconsiderblock` do not bypass the limit.
+Until the local active chain reaches the final PoW block, automatic branch switches may disconnect at most **6 blocks from the local tip**. A candidate that already includes PoS blocks must obey the same limit and have at least the local tip’s cumulative PoW work. Initial synchronization and active-chain extensions can continue across the transition. `preciousblock` and `reconsiderblock` cannot bypass the limit.
 
-PoS and transition candidates use stake-weighted fork choice and finalized checkpoints instead of the fixed PoW rollback limit. `getblockchaininfo` reports the active protection mode and protected height/hash; `maxreorgdepth` is null under PoS finality.
+Once the local chain reaches the final PoW height, PoS fork choice governs branch selection and finalized checkpoints protect history. `getblockchaininfo` reports the active protection mode and protected height and hash. `maxreorgdepth` is null in `pos-finality` mode.
 
 ## The Next Chapter Of Verge
 

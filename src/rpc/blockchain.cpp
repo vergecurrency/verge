@@ -1550,7 +1550,7 @@ UniValue getblockchaininfo(const JSONRPCRequest& request)
     obj.pushKV("blocks",                (int)chainActive.Height());
     obj.pushKV("headers",               pindexBestHeader ? pindexBestHeader->nHeight : -1);
     obj.pushKV("bestblockhash",         chainActive.Tip()->GetBlockHash().GetHex());
-    const bool pos_finality = Params().GetConsensus().IsPoSActive(chainActive.Height());
+    const bool pos_finality = Params().GetConsensus().IsPoSActive(chainActive.Height() + 1);
     const CBlockIndex* protected_block = nullptr;
     if (pos_finality) {
         const pos::Checkpoint& finalized = GetPoSStateView().Finalized();
