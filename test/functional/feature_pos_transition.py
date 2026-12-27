@@ -128,6 +128,13 @@ class PoSTransitionTest(PoSActivationTest):
             assert_raises_rpc_error(-26, "legacy-tx-after-pos-activation",
                                     node.sendrawtransaction, legacy_raws[0])
 
+        self.log.info("The wallet can abandon the cleared transactions and reuse their inputs")
+        source_outpoint = (source["txid"], source["vout"])
+        assert source_outpoint not in {(c["txid"], c["vout"]) for c in first.listunspent()}
+        first.syncwithvalidationinterfacequeue()
+        first.abandontransaction(legacy_ids[0])
+        assert source_outpoint in {(c["txid"], c["vout"]) for c in first.listunspent()}
+
         protected_raws, protected_ids = queue_chain()
         assert_equal(first.decoderawtransaction(protected_raws[0])["version"], 0x05475658)
         self.timestamp = self.next_slot(first.getblockheader(last_pow)["time"])
