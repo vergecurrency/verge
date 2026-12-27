@@ -18,9 +18,10 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up MSYS2
+        id: msys2
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
             base-devel
@@ -42,7 +43,7 @@ jobs:
             tar
             perl
             python
-            mingw-w64-x86_64-nsis
+            mingw-w64-ucrt-x86_64-nsis
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -118,6 +119,8 @@ jobs:
 
       - name: Build Windows installer
         shell: pwsh
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
         run: |
           $template = Join-Path $PWD "contrib/windows-msvc/verge-installer.nsi.in"
           $script = Join-Path $PWD "build-msvc/verge-installer.nsi"
@@ -126,45 +129,39 @@ jobs:
           $icon = (Resolve-Path (Join-Path $PWD "share/pixmaps/verge.ico")).Path
           $wizardSource = (Resolve-Path (Join-Path $PWD "share/pixmaps/nsis-wizard.png")).Path
           $wizard = Join-Path $PWD "build-msvc/verge-installer.bmp"
-          $header = (Resolve-Path (Join-Path $PWD "share/pixmaps/nsis-header.bmp")).Path
+          $headerSource = (Resolve-Path (Join-Path $PWD "share/pixmaps/nsis-header.bmp")).Path
+          $header = Join-Path $PWD "build-msvc/verge-installer-header.bmp"
           $license = (Resolve-Path (Join-Path $PWD "COPYING")).Path
-          $makensisCandidates = @()
-          $makensisCommand = Get-Command makensis.exe -ErrorAction SilentlyContinue
-          if ($makensisCommand) {
-            $makensisCandidates += $makensisCommand.Source
-          }
-          $makensisCandidates += @(
-            (Join-Path $env:RUNNER_TEMP "msys64/mingw64/bin/makensis.exe"),
-            (Join-Path $env:RUNNER_TEMP "msys64/usr/bin/makensis.exe"),
-            "C:/msys64/mingw64/bin/makensis.exe",
-            "C:/msys64/usr/bin/makensis.exe"
-          )
-          $makensis = $makensisCandidates |
-            Where-Object { $_ -and (Test-Path $_) } |
-            Select-Object -First 1
-          if (-not $makensis) {
-            throw "makensis.exe was not found in PATH or an MSYS2 installation"
+          $makensis = Join-Path $env:MSYS2_LOCATION "ucrt64/bin/makensis.exe"
+          if (!(Test-Path -LiteralPath $makensis -PathType Leaf)) {
+            throw "NSIS compiler not found at $makensis"
           }
 
-          $nsisPrefix = Split-Path (Split-Path $makensis -Parent) -Parent
-          $nsDialogs = Get-ChildItem $nsisPrefix -Filter "nsDialogs.dll" -File -Recurse -ErrorAction SilentlyContinue |
-            Where-Object { $_.DirectoryName -match '[\\/]Plugins[\\/]' } |
-            Select-Object -First 1
-          if (-not $nsDialogs) {
-            throw "NSIS nsDialogs plugin not found under installed prefix $nsisPrefix"
+          $pluginDir = Join-Path $env:MSYS2_LOCATION "ucrt64/share/nsis/Plugins/amd64-unicode"
+          if (!(Test-Path -LiteralPath (Join-Path $pluginDir "nsDialogs.dll") -PathType Leaf)) {
+            throw "NSIS amd64 nsDialogs plugin not found in $pluginDir"
           }
-          $pluginDir = $nsDialogs.DirectoryName
           Write-Host "Using NSIS compiler $makensis"
           Write-Host "Using NSIS plugin directory $pluginDir"
 
           Add-Type -AssemblyName System.Drawing
-          $wizardImage = [System.Drawing.Image]::FromFile($wizardSource)
-          $wizardBitmap = New-Object System.Drawing.Bitmap $wizardImage
-          try {
-            $wizardBitmap.Save($wizard, [System.Drawing.Imaging.ImageFormat]::Bmp)
-          } finally {
-            $wizardBitmap.Dispose()
-            $wizardImage.Dispose()
+          # Re-encode the header because NSIS rejects the source's V5 BMP header.
+          $bitmapSources = @{
+            $wizard = $wizardSource
+            $header = $headerSource
+          }
+          foreach ($asset in $bitmapSources.GetEnumerator()) {
+            $sourceImage = [System.Drawing.Image]::FromFile($asset.Value)
+            try {
+              $bitmap = [System.Drawing.Bitmap]::new($sourceImage)
+              try {
+                $bitmap.Save($asset.Key, [System.Drawing.Imaging.ImageFormat]::Bmp)
+              } finally {
+                $bitmap.Dispose()
+              }
+            } finally {
+              $sourceImage.Dispose()
+            }
           }
 
           $scriptBody = Get-Content $template -Raw
