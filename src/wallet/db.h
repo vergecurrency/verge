@@ -73,11 +73,12 @@ public:
     bool Salvage(const std::string& strFile, bool fAggressive, std::vector<KeyValPair>& vResult);
 
     bool Open(bool retry);
-    void Close();
+    bool Close();
     void Flush(bool fShutdown);
-    void CheckpointLSN(const std::string& strFile);
+    bool CheckpointLSN(const std::string& strFile);
 
-    void CloseDb(const std::string& strFile);
+    bool CloseDb(const std::string& strFile);
+    bool ResetAfterRewrite();
 
     DbTxn* TxnBegin(int flags = DB_TXN_WRITE_NOSYNC)
     {
@@ -140,13 +141,15 @@ public:
 
     /** Back up the entire database to a file.
      */
-    bool Backup(const std::string& strDest);
+    bool Backup(const std::string& strDest, bool clean_copy = false);
 
     /** Make sure all changes are flushed to disk.
      */
     void Flush(bool shutdown);
 
     void IncrementUpdateCounter();
+
+    bool IsDummy() const { return env == nullptr; }
 
     std::atomic<unsigned int> nUpdateCounter;
     unsigned int nLastSeen;
@@ -158,11 +161,6 @@ private:
     BerkeleyEnvironment *env;
     std::string strFile;
 
-    /** Return whether this database handle is a dummy for testing.
-     * Only to be used at a low level, application should ideally not care
-     * about this.
-     */
-    bool IsDummy() { return env == nullptr; }
 };
 
 

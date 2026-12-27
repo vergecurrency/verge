@@ -300,6 +300,8 @@ public:
     bool WriteStealthPQScanPoint(const CBlockLocator& locator);
     bool NeedsStealthPQRewrite();
     bool SetStealthPQRewrite(bool needed);
+    bool HasEncryptionCleanupMarker();
+    bool WriteEncryptionCleanupMarker();
     bool WriteStealthPQAddress(const uint256& request, const uint256& id);
 
     bool WriteMinVersion(int nVersion);

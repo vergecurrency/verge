@@ -85,9 +85,8 @@ bool WalletBatch::WriteCryptedKey(const CPubKey& vchPubKey,
     if (!WriteIC(std::make_pair(std::string("ckey"), vchPubKey), vchCryptedSecret, false)) {
         return false;
     }
-    EraseIC(std::make_pair(std::string("key"), vchPubKey));
-    EraseIC(std::make_pair(std::string("wkey"), vchPubKey));
-    return true;
+    return EraseIC(std::make_pair(std::string("key"), vchPubKey)) &&
+           EraseIC(std::make_pair(std::string("wkey"), vchPubKey));
 }
 
 bool WalletBatch::WriteMasterKey(unsigned int nID, const CMasterKey& kMasterKey)
@@ -192,6 +191,16 @@ bool WalletBatch::NeedsStealthPQRewrite()
 bool WalletBatch::SetStealthPQRewrite(bool needed)
 {
     return needed ? WriteIC(std::string("spqrewrite"), uint8_t{1}) : EraseIC(std::string("spqrewrite"));
+}
+
+bool WalletBatch::HasEncryptionCleanupMarker()
+{
+    return m_batch.Exists(std::string("walletencclean"));
+}
+
+bool WalletBatch::WriteEncryptionCleanupMarker()
+{
+    return WriteIC(std::string("walletencclean"), uint8_t{1});
 }
 
 bool WalletBatch::WriteStealthPQAddress(const uint256& request, const uint256& id)

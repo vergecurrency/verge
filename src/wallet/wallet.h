@@ -780,7 +780,8 @@ private:
     bool m_spq_scan_pending GUARDED_BY(cs_wallet){false};
     bool EncryptStealthPQRecords(WalletBatch& batch, const CKeyingMaterial& view_key);
     bool UnlockStealthPQ(const CKeyingMaterial& master);
-    void RewriteStealthPQRecords(bool force = false);
+    bool RewriteEncryptedWallet();
+    bool UnlockWallet(const SecureString& passphrase, bool cleanup);
     bool WriteStealthPQProfile(WalletBatch& batch, const uint256& txid, const stealthpq::Profile& profile);
     // Keep both recovery cursors behind any confirmed transaction we could not scan or save.
     std::set<uint256> m_spq_failed_scans GUARDED_BY(cs_wallet);
@@ -1005,7 +1006,7 @@ public:
     bool CatchUpStealthPQ();
     stealthpq::ScanStatus GetStealthPQScanStatus() const;
     bool StealthPQScanNeedsUnlock() const;
-    bool StealthPQBackupBlocked() const;
+    bool EncryptionBackupBlocked() const;
     std::vector<stealthpq::Registration> ListStealthPQCodes() const;
     bool GeneratePQKey(uint256& id, bool internal = false);
     StealthPQReceiveStatus CreateStealthPQAddress(const std::string& label, const uint256& request, uint256& id);

@@ -1044,6 +1044,11 @@ bool CWallet::LoadWatchOnly(const CScript &dest)
 
 bool CWallet::Unlock(const SecureString& strWalletPassphrase)
 {
+    return UnlockWallet(strWalletPassphrase, /*cleanup=*/true);
+}
+
+bool CWallet::UnlockWallet(const SecureString& strWalletPassphrase, bool cleanup)
+{
     CCrypter crypter;
     CKeyingMaterial _vMasterKey;
 
@@ -1061,6 +1066,7 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase)
                     return false;
                 }
                 UnlockStealthAddresses(_vMasterKey);
+                if (cleanup) RewriteEncryptedWallet();
                 return true;
             }
         }
@@ -1333,7 +1339,6 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
 
     {
         LOCK(cs_wallet);
-        mapMasterKeys[++nMasterKeyMaxID] = kMasterKey;
         assert(!encrypted_batch);
         encrypted_batch = new WalletBatch(*database);
         if (!encrypted_batch->TxnBegin()) {
@@ -1341,7 +1346,14 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
             encrypted_batch = nullptr;
             return false;
         }
-        encrypted_batch->WriteMasterKey(nMasterKeyMaxID, kMasterKey);
+        mapMasterKeys[++nMasterKeyMaxID] = kMasterKey;
+        if (!encrypted_batch->WriteMasterKey(nMasterKeyMaxID, kMasterKey)) {
+            encrypted_batch->TxnAbort();
+            delete encrypted_batch;
+            encrypted_batch = nullptr;
+            mapMasterKeys.erase(nMasterKeyMaxID--);
+            return false;
+        }
 
         auto view_key = stealthpq::WalletViewKey(_vMasterKey);
         if (!EncryptKeys(_vMasterKey) || !EncryptSmsgPQKeys(_vMasterKey) || !EncryptPQHDSeeds(_vMasterKey) ||
@@ -1386,7 +1398,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         // Encryption was introduced in version 0.4.0
         SetMinVersion(FEATURE_WALLETCRYPT, encrypted_batch, true);
 
-        if (!encrypted_batch->TxnCommit()) {
+        if (!encrypted_batch->TxnCommit(true)) {
             delete encrypted_batch;
             // We now have keys encrypted in memory, but not on disk...
             // die to avoid confusion and let the user reload the unencrypted wallet.
@@ -1404,11 +1416,13 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         }
 
         Lock();
-        Unlock(strWalletPassphrase);
+        if (!UnlockWallet(strWalletPassphrase, /*cleanup=*/false)) return false;
 
         // if we are using HD, replace the HD seed with a new one
         if (IsHDEnabled()) {
             if (!SetHDSeed(GenerateNewSeed())) {
+                Lock();
+                LockStealthAddresses();
                 return false;
             }
         }
@@ -1417,10 +1431,8 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         Lock();
         LockStealthAddresses();
 
-        // Need to completely rewrite the wallet file; if we don't, bdb might keep
-        // bits of the unencrypted private key in slack space in the database file.
-        RewriteStealthPQRecords(/*force=*/true);
-
+        // Write the new keypool before rebuilding the file into a clean cache.
+        if (!RewriteEncryptedWallet()) return false;
     }
     NotifyStatusChanged(this);
 
@@ -4844,6 +4856,13 @@ DBErrors CWallet::LoadWallet(bool& fFirstRunRet)
     if (nLoadWalletRet != DBErrors::LOAD_OK)
         return nLoadWalletRet;
 
+    // Earlier releases did not guarantee a clean rewrite of encrypted wallets.
+    // Legacy plaintext StealthPQ records still need an unlock to migrate.
+    if (IsCrypted() && m_spq_profiles.empty() && m_spq_children.empty() &&
+        !WalletBatch(*database).NeedsStealthPQRewrite()) {
+        RewriteEncryptedWallet();
+    }
+
     return DBErrors::LOAD_OK;
 }
 
@@ -5030,15 +5049,23 @@ bool CWallet::EncryptStealthPQRecords(WalletBatch& batch, const CKeyingMaterial&
         batch.SetStealthPQRewrite(true);
 }
 
-void CWallet::RewriteStealthPQRecords(bool force)
+bool CWallet::RewriteEncryptedWallet()
 {
-    const bool pending = WalletBatch(*database).NeedsStealthPQRewrite();
-    if (!pending && !force) return;
-    if (database->Rewrite() && (!pending || WalletBatch(*database).SetStealthPQRewrite(false))) return;
-    LogPrintf("Could not finish rewriting encrypted wallet storage.\n");
-    if (pending && !uiInterface.ThreadSafeMessageBox.empty()) {
-        InitWarning(_("StealthPQ encryption cleanup is incomplete. Backups are disabled until cleanup succeeds. Check wallet storage and unlock again."));
+    AssertLockHeld(cs_wallet);
+    if (database->IsDummy()) return true;
+    if (!EncryptionBackupBlocked()) return true;
+    if (database->Rewrite()) {
+        WalletBatch batch(*database);
+        if (batch.TxnBegin() && batch.WriteEncryptionCleanupMarker() &&
+            (!batch.NeedsStealthPQRewrite() || batch.SetStealthPQRewrite(false)) && batch.TxnCommit(true)) {
+            return true;
+        }
     }
+    LogPrintf("Could not finish rewriting encrypted wallet storage.\n");
+    if (!uiInterface.ThreadSafeMessageBox.empty()) {
+        InitWarning(_("Wallet encryption cleanup is incomplete. Backups are disabled until cleanup succeeds. Check wallet storage and unlock again."));
+    }
+    return false;
 }
 
 bool CWallet::UnlockStealthPQ(const CKeyingMaterial& master)
@@ -5083,7 +5110,6 @@ bool CWallet::UnlockStealthPQ(const CKeyingMaterial& master)
         m_spq_view_key = std::move(view_key);
         m_spq_scan_pending = !m_spq_profiles.empty();
     }
-    RewriteStealthPQRecords();
     return true;
 }
 
@@ -6433,26 +6459,27 @@ void CWallet::postInitProcess()
     ReacceptWalletTransactions();
 }
 
-bool CWallet::StealthPQBackupBlocked() const
+bool CWallet::EncryptionBackupBlocked() const
 {
     LOCK2(cs_wallet, cs_KeyStore);
-    // Older encrypted wallets migrate plaintext profiles on first unlock.
-    // A logical erase alone can leave secret bytes in unused database pages.
-    return (IsCrypted() && m_spq_view_key.empty() && (!m_spq_profiles.empty() || !m_spq_children.empty())) ||
-           WalletBatch(*database).NeedsStealthPQRewrite();
+    if (!IsCrypted()) return false;
+    // Older encrypted wallets migrate plaintext StealthPQ records on first unlock.
+    if (m_spq_view_key.empty() && (!m_spq_profiles.empty() || !m_spq_children.empty())) return true;
+    WalletBatch batch(*database);
+    return batch.NeedsStealthPQRewrite() || !batch.HasEncryptionCleanupMarker();
 }
 
 bool CWallet::BackupWallet(const std::string& strDest)
 {
     LOCK(cs_wallet);
-    if (StealthPQBackupBlocked()) {
-        LogPrintf("Backup blocked until StealthPQ encryption cleanup completes. Unlock the wallet to retry.\n");
+    if (EncryptionBackupBlocked()) {
+        LogPrintf("Backup blocked until wallet encryption cleanup completes. Unlock the wallet to retry.\n");
         return false;
     }
     if (!IsLocked() && pos::experimental::MLDSA44Available()) {
         if (!EnsurePQHDSeed() || !TopUpPQHDPool(0, DEFAULT_KEYPOOL_SIZE) || !TopUpPQKeyPool()) return false;
     }
-    if (!database->Backup(strDest)) return false;
+    if (!database->Backup(strDest, /*clean_copy=*/IsCrypted())) return false;
     if (m_pq_internal_pool.empty() && m_pq_hd_seeds.empty()) return true;
     // Only keys already present in the successful full backup become eligible.
     WalletBatch batch(*database);

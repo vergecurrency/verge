@@ -2700,8 +2700,8 @@ static UniValue backupwallet(const JSONRPCRequest& request)
 
     std::string strDest = request.params[0].get_str();
     if (!pwallet->BackupWallet(strDest)) {
-        if (pwallet->StealthPQBackupBlocked()) {
-            throw JSONRPCError(RPC_WALLET_ERROR, "StealthPQ encryption cleanup is incomplete. Check wallet storage and unlock the wallet before retrying the backup.");
+        if (pwallet->EncryptionBackupBlocked()) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Wallet encryption cleanup is incomplete. Check wallet storage and unlock the wallet before retrying the backup.");
         }
         throw JSONRPCError(RPC_WALLET_ERROR, "Error: Wallet backup failed!");
     }
@@ -2986,6 +2986,9 @@ static UniValue encryptwallet(const JSONRPCRequest& request)
             "Encrypts the wallet with <passphrase>.");
 
     if (!pwallet->EncryptWallet(strWalletPass)) {
+        if (pwallet->EncryptionBackupBlocked()) {
+            throw JSONRPCError(RPC_WALLET_ENCRYPTION_FAILED, "Wallet records were encrypted, but storage cleanup failed. Check wallet storage and unlock the wallet to retry.");
+        }
         throw JSONRPCError(RPC_WALLET_ENCRYPTION_FAILED, "Error: Failed to encrypt the wallet.");
     }
 

@@ -9,9 +9,11 @@
 #include <addrman.h>
 #include <hash.h>
 #include <protocol.h>
+#include <random.h>
 #include <util/strencodings.h>
 #include <wallet/walletutil.h>
 
+#include <cstdlib>
 #include <stdint.h>
 
 #ifndef WIN32
@@ -84,18 +86,19 @@ BerkeleyEnvironment* GetWalletEnv(const fs::path& wallet_path, std::string& data
 // BerkeleyBatch
 //
 
-void BerkeleyEnvironment::Close()
+bool BerkeleyEnvironment::Close()
 {
     if (!fDbEnvInit)
-        return;
+        return true;
 
     fDbEnvInit = false;
 
+    bool success = true;
     for (auto& db : mapDb) {
         auto count = mapFileUseCount.find(db.first);
         assert(count == mapFileUseCount.end() || count->second == 0);
         if (db.second) {
-            db.second->close(0);
+            if (db.second->close(0) != 0) success = false;
             delete db.second;
             db.second = nullptr;
         }
@@ -107,10 +110,18 @@ void BerkeleyEnvironment::Close()
     m_error_file.reset();
     if (!fMockDb)
         DbEnv((u_int32_t)0).remove(strPath.c_str(), 0);
+    return success && ret == 0;
 }
 
 void BerkeleyEnvironment::Reset()
 {
+    // A private Berkeley DB cache gets pages from its heap allocator. A new
+    // cache must not pick up bytes that were freed with the previous cache.
+    static const bool initialized =
+        db_env_set_func_malloc([](size_t size) { return std::calloc(1, size); }) == 0 &&
+        db_env_set_func_realloc(std::realloc) == 0 &&
+        db_env_set_func_free(std::free) == 0;
+    if (!initialized) throw std::runtime_error("Unable to configure Berkeley DB allocation");
     dbenv.reset(new DbEnv(DB_CXX_NO_EXCEPTIONS));
     m_error_file.reset();
     fDbEnvInit = false;
@@ -449,12 +460,10 @@ bool BerkeleyEnvironment::Salvage(const std::string& strFile, bool fAggressive, 
 }
 
 
-void BerkeleyEnvironment::CheckpointLSN(const std::string& strFile)
+bool BerkeleyEnvironment::CheckpointLSN(const std::string& strFile)
 {
-    dbenv->txn_checkpoint(0, 0, 0);
-    if (fMockDb)
-        return;
-    dbenv->lsn_reset(strFile.c_str(), 0);
+    return dbenv->txn_checkpoint(0, 0, 0) == 0 &&
+           (fMockDb || dbenv->lsn_reset(strFile.c_str(), 0) == 0);
 }
 
 
@@ -577,102 +586,119 @@ void BerkeleyBatch::Close()
     }
 }
 
-void BerkeleyEnvironment::CloseDb(const std::string& strFile)
+bool BerkeleyEnvironment::CloseDb(const std::string& strFile)
 {
-    {
-        LOCK(cs_db);
-        if (mapDb[strFile] != nullptr) {
-            // Close the database handle
-            Db* pdb = mapDb[strFile];
-            pdb->close(0);
-            delete pdb;
-            mapDb[strFile] = nullptr;
-        }
+    LOCK(cs_db);
+    Db*& handle = mapDb[strFile];
+    if (!handle) return true;
+    const int result = handle->close(0);
+    delete handle;
+    handle = nullptr;
+    return result == 0;
+}
+
+bool BerkeleyEnvironment::ResetAfterRewrite()
+{
+    AssertLockHeld(cs_db);
+    for (const auto& file : mapFileUseCount) {
+        if (file.second != 0) return false;
     }
+    for (const auto& file : mapFileUseCount) {
+        if (!CloseDb(file.first) || !CheckpointLSN(file.first)) return false;
+    }
+    mapFileUseCount.clear();
+    const bool closed = Close();
+    Reset();
+    if (!closed) return false;
+    boost::system::error_code ec;
+    fs::remove_all(Directory() / "database", ec);
+    return !ec;
+}
+
+static bool CopyWalletRecords(BerkeleyBatch& source, Db& dest, const char* skip, bool update_version)
+{
+    const auto close_cursor = [](Dbc* cursor) { cursor->close(); };
+    std::unique_ptr<Dbc, decltype(close_cursor)> cursor(source.GetCursor(), close_cursor);
+    if (!cursor) return false;
+    const size_t skip_size = skip ? strlen(skip) : 0;
+    const char version_key[] = "\x07version";
+    while (true) {
+        CDataStream key(SER_DISK, CLIENT_VERSION);
+        CDataStream value(SER_DISK, CLIENT_VERSION);
+        const int result = source.ReadAtCursor(cursor.get(), key, value);
+        if (result == DB_NOTFOUND) return cursor.release()->close() == 0;
+        if (result != 0) return false;
+        if (skip_size && key.size() >= skip_size && memcmp(key.data(), skip, skip_size) == 0) continue;
+        if (update_version && key.size() == sizeof(version_key) - 1 && memcmp(key.data(), version_key, key.size()) == 0) {
+            value.clear();
+            value << CLIENT_VERSION;
+        }
+        Dbt db_key(key.data(), key.size());
+        Dbt db_value(value.data(), value.size());
+        if (dest.put(nullptr, &db_key, &db_value, DB_NOOVERWRITE) != 0) return false;
+    }
+}
+
+// Stage the output alongside its destination to keep the replacement on one
+// filesystem. Never copy unused pages or use the source wallet's cache.
+static bool WriteCleanWallet(BerkeleyDatabase& database, const fs::path& destination,
+                             const char* skip, BerkeleyEnvironment* reset_environment)
+{
+    const fs::path staging = destination.parent_path() / (".wallet-rewrite-" + GetRandHash().ToString().substr(0, 16));
+    boost::system::error_code ec;
+    if (!fs::create_directory(staging, ec)) return false;
+
+    const char* const filename = "wallet.dat";
+    bool copied = false;
+    try {
+        // A fresh file-backed pool starts with zeroed pages. The destination
+        // cache only handles the logical records written by the copy.
+        DbEnv clean_env(DB_CXX_NO_EXCEPTIONS);
+        if (clean_env.open(staging.string().c_str(), DB_CREATE | DB_INIT_MPOOL, 0600) == 0) {
+            {
+                Db dest(&clean_env, DB_CXX_NO_EXCEPTIONS);
+                if (dest.open(nullptr, filename, "main", DB_BTREE, DB_CREATE | DB_EXCL, 0600) == 0) {
+                    BerkeleyBatch source(database, "r", /*fFlushOnCloseIn=*/false);
+                    copied = CopyWalletRecords(source, dest, skip, reset_environment != nullptr) && dest.sync(0) == 0;
+                }
+                copied = dest.close(0) == 0 && copied;
+            }
+            copied = clean_env.close(0) == 0 && copied;
+        }
+        if (copied && reset_environment) {
+            // Drop the source cache and its old transaction logs before the
+            // replacement is opened for writes in the regular environment.
+            copied = reset_environment->ResetAfterRewrite();
+        }
+    } catch (const std::exception& e) {
+        copied = false;
+        LogPrintf("Could not copy wallet records: %s\n", e.what());
+    }
+    const bool replaced = copied && RenameOver(staging / filename, destination);
+    fs::remove_all(staging, ec);
+    if (ec) LogPrintf("Could not remove wallet copy staging directory: %s\n", ec.message());
+    return replaced;
 }
 
 bool BerkeleyBatch::Rewrite(BerkeleyDatabase& database, const char* pszSkip)
 {
-    if (database.IsDummy()) {
-        return true;
-    }
+    if (database.IsDummy()) return true;
     BerkeleyEnvironment *env = database.env;
+    if (env->IsMock()) return pszSkip == nullptr;
     const std::string& strFile = database.strFile;
     while (true) {
         {
             LOCK(cs_db);
             if (!env->mapFileUseCount.count(strFile) || env->mapFileUseCount[strFile] == 0) {
-                // Flush log data to the dat file
-                env->CloseDb(strFile);
-                env->CheckpointLSN(strFile);
+                if (!env->CloseDb(strFile) || !env->CheckpointLSN(strFile)) {
+                    LogPrintf("BerkeleyBatch::Rewrite: Could not checkpoint database %s\n", strFile);
+                    return false;
+                }
                 env->mapFileUseCount.erase(strFile);
 
-                bool fSuccess = true;
-                LogPrintf("BerkeleyBatch::Rewrite: Rewriting %s...\n", strFile);
-                std::string strFileRes = strFile + ".rewrite";
-                { // surround usage of db with extra {}
-                    BerkeleyBatch db(database, "r");
-                    std::unique_ptr<Db> pdbCopy = MakeUnique<Db>(env->dbenv.get(), 0);
-
-                    int ret = pdbCopy->open(nullptr,               // Txn pointer
-                                            strFileRes.c_str(), // Filename
-                                            "main",             // Logical db name
-                                            DB_BTREE,           // Database type
-                                            DB_CREATE,          // Flags
-                                            0);
-                    if (ret > 0) {
-                        LogPrintf("BerkeleyBatch::Rewrite: Can't create database file %s\n", strFileRes);
-                        fSuccess = false;
-                    }
-
-                    Dbc* pcursor = db.GetCursor();
-                    if (pcursor)
-                        while (fSuccess) {
-                            CDataStream ssKey(SER_DISK, CLIENT_VERSION);
-                            CDataStream ssValue(SER_DISK, CLIENT_VERSION);
-                            int ret1 = db.ReadAtCursor(pcursor, ssKey, ssValue);
-                            if (ret1 == DB_NOTFOUND) {
-                                pcursor->close();
-                                break;
-                            } else if (ret1 != 0) {
-                                pcursor->close();
-                                fSuccess = false;
-                                break;
-                            }
-                            if (pszSkip &&
-                                strncmp(ssKey.data(), pszSkip, std::min(ssKey.size(), strlen(pszSkip))) == 0)
-                                continue;
-                            if (strncmp(ssKey.data(), "\x07version", 8) == 0) {
-                                // Update version:
-                                ssValue.clear();
-                                ssValue << CLIENT_VERSION;
-                            }
-                            Dbt datKey(ssKey.data(), ssKey.size());
-                            Dbt datValue(ssValue.data(), ssValue.size());
-                            int ret2 = pdbCopy->put(nullptr, &datKey, &datValue, DB_NOOVERWRITE);
-                            if (ret2 > 0)
-                                fSuccess = false;
-                        }
-                    if (fSuccess) {
-                        db.Close();
-                        env->CloseDb(strFile);
-                        if (pdbCopy->close(0))
-                            fSuccess = false;
-                    } else {
-                        pdbCopy->close(0);
-                    }
-                }
-                if (fSuccess) {
-                    Db dbA(env->dbenv.get(), 0);
-                    if (dbA.remove(strFile.c_str(), nullptr, 0))
-                        fSuccess = false;
-                    Db dbB(env->dbenv.get(), 0);
-                    if (dbB.rename(strFileRes.c_str(), nullptr, strFile.c_str(), 0))
-                        fSuccess = false;
-                }
-                if (!fSuccess)
-                    LogPrintf("BerkeleyBatch::Rewrite: Failed to rewrite database file %s\n", strFileRes);
-                return fSuccess;
+                const bool replaced = WriteCleanWallet(database, env->Directory() / strFile, pszSkip, env);
+                if (!replaced) LogPrintf("BerkeleyBatch::Rewrite: Failed to rewrite database file %s\n", strFile);
+                return replaced;
             }
         }
         UninterruptibleSleep(std::chrono::milliseconds{100});
@@ -768,7 +794,7 @@ bool BerkeleyDatabase::Rewrite(const char* pszSkip)
     return BerkeleyBatch::Rewrite(*this, pszSkip);
 }
 
-bool BerkeleyDatabase::Backup(const std::string& strDest)
+bool BerkeleyDatabase::Backup(const std::string& strDest, bool clean_copy)
 {
     if (IsDummy()) {
         return false;
@@ -780,8 +806,7 @@ bool BerkeleyDatabase::Backup(const std::string& strDest)
             if (!env->mapFileUseCount.count(strFile) || env->mapFileUseCount[strFile] == 0)
             {
                 // Flush log data to the dat file
-                env->CloseDb(strFile);
-                env->CheckpointLSN(strFile);
+                if (!env->CloseDb(strFile) || !env->CheckpointLSN(strFile)) return false;
                 env->mapFileUseCount.erase(strFile);
 
                 // Copy wallet file
@@ -794,6 +819,14 @@ bool BerkeleyDatabase::Backup(const std::string& strDest)
                     if (fs::exists(pathDest) && fs::equivalent(pathSrc, pathDest)) {
                         LogPrintf("cannot backup to wallet source file %s\n", pathDest.string());
                         return false;
+                    }
+
+                    if (clean_copy) {
+                        if (!WriteCleanWallet(*this, pathDest, nullptr, /*reset_environment=*/nullptr)) {
+                            LogPrintf("could not create encrypted wallet backup %s\n", pathDest.string());
+                            return false;
+                        }
+                        return true;
                     }
 
                     if (fs::exists(pathDest)) fs::remove(pathDest);
