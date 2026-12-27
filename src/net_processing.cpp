@@ -2771,7 +2771,7 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
             const uint64_t current_slot = slot_seconds == 0 ? 0 :
                 (static_cast<uint64_t>(std::max<int64_t>(0, GetAdjustedTime())) /
                  slot_seconds) * slot_seconds;
-            if (block->nTime > current_slot || IsAdditionalPoSEquivocation(*block)) {
+            if (block->nTime > current_slot) {
                 LOCK(cs_main);
                 FallbackPoSPrefetch(pfrom, connman);
                 return true;
@@ -3438,14 +3438,6 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
                 LOCK(cs_main);
                 mapBlockSource.emplace(pblock->GetHash(), std::make_pair(pfrom->GetId(), false));
             }
-            if (IsAdditionalPoSEquivocation(*pblock)) {
-                LOCK(cs_main);
-                mapBlockSource.erase(pblock->GetHash());
-                LogPrint(BCLog::NET,
-                         "ignored additional compact PoS equivocation %s peer=%d\n",
-                         pblock->GetHash().ToString(), pfrom->GetId());
-                return true;
-            }
             bool fNewBlock = false;
             // Setting fForceProcessing to true means that we bypass some of
             // our anti-DoS protections in AcceptBlock, which filters
@@ -3534,14 +3526,6 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
             }
         } // Don't hold cs_main when we call into ProcessNewBlock
         if (fBlockRead) {
-            if (IsAdditionalPoSEquivocation(*pblock)) {
-                LOCK(cs_main);
-                mapBlockSource.erase(pblock->GetHash());
-                LogPrint(BCLog::NET,
-                         "ignored additional compact PoS equivocation %s peer=%d\n",
-                         pblock->GetHash().ToString(), pfrom->GetId());
-                return true;
-            }
             bool fNewBlock = false;
             // Since we requested this block (it was in mapBlocksInFlight), force it to be processed,
             // even if it would not be a candidate for new tip (missing previous block, chain not long enough, etc)
@@ -3627,11 +3611,13 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
             // so the race between here and cs_main in ProcessNewBlock is fine.
             mapBlockSource.emplace(hash, std::make_pair(pfrom->GetId(), true));
         }
-        if (IsAdditionalPoSEquivocation(*pblock)) {
+        // A locally observed conflict limits unsolicited traffic. Requested
+        // blocks still need validation so the node can follow the best chain.
+        if (!forceProcessing && IsAdditionalPoSEquivocation(*pblock)) {
             LOCK(cs_main);
             mapBlockSource.erase(hash);
             LogPrint(BCLog::NET,
-                     "ignored additional PoS equivocation %s peer=%d\n",
+                     "ignored unsolicited additional PoS equivocation %s peer=%d\n",
                      hash.ToString(), pfrom->GetId());
             return true;
         }
