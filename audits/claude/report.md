@@ -10,7 +10,8 @@ Add dated audit entries here after completing the [review procedure](prompt.md).
 | Model version | `claude-opus-5-6` |
 | Reasoning level | Not reported by the session |
 | Source revision | `7d668a9c46cbb5cdeff20f692a98167cdad0ee5c` |
-| Local changes | One untracked functional test, added for CLAUDE-PQPOS-001. No tracked source file was modified. |
+| Local changes | One local functional test for CLAUDE-PQPOS-001, since folded into `rpc_pos_info.py`. No node source file was modified. |
+| Updated | 2026-12-27, after maintainer review. See [Update](#update-2026-12-27). |
 | Review type | Defensive source review with Linux unit and regtest runs |
 
 This review concentrated on liveness: stake snapshots at activation, producer selection, and checkpoint-vote admission. It was requested by a community member after the maintainer invited a Claude entry.
@@ -21,7 +22,7 @@ No theft, inflation, or signature-bypass defect was identified in the paths revi
 
 | ID | Severity | Finding | Proposed correction |
 | --- | --- | --- | --- |
-| CLAUDE-PQPOS-001 | Medium (unlikely, but unrecoverable without a new release) | PoS activates by height alone. If the initial snapshot holds no eligible bond, no PoS block can be produced and PoW blocks are rejected, so the chain stops permanently. | Ensure mature bonds exist before the cutoff, warn operators when the projected snapshot is empty or small, and document a recovery plan. Consider a minimum-stake activation condition. |
+| CLAUDE-PQPOS-001 | Medium (unlikely, but unrecoverable without a new release) | PoS activates by height alone. If the initial snapshot holds no eligible bond, no PoS block can be produced and PoW blocks are rejected, so the chain stops permanently. | Ensure mature bonds exist before the cutoff, check bonded totals before it passes, and document a recovery plan. Consider a minimum-stake activation condition. |
 | CLAUDE-PQPOS-002 | Low (robustness) | Vote-pool admission takes no account of stake. When the pool is full, a vote from a new bond is refused whatever its weight. | Consider stake-weighted eviction, or reserved capacity for votes that add checkpoint weight. |
 
 #### CLAUDE-PQPOS-001: activation with an empty stake snapshot
@@ -46,9 +47,20 @@ No theft, inflation, or signature-bypass defect was identified in the paths revi
 
 **Likelihood:** low. One mature 1,000 XVG bond with an online signer is enough to avoid the empty case. An outside party cannot prevent others from bonding by this route.
 
-**Related consideration:** a small but non-empty snapshot avoids the halt but lowers the cost of disruption, because quorum is measured against *eligible* stake and not supply. Holding more than one third of eligible value is enough to withhold finality. Pausing finality without quorum is [documented behavior](../../doc/PQPoS-Consensus.md); the absence of any minimum or operator warning at activation is the gap noted here.
+**Related consideration:** a small but non-empty snapshot avoids the halt but lowers the cost of disruption, because quorum is measured against *eligible* stake and not supply. Holding more than one third of eligible value is enough to withhold finality. Pausing finality without quorum is [documented behavior](../../doc/PQPoS-Consensus.md). There is no minimum-stake condition, and no health flag covers a small but non-empty snapshot.
 
-**Regression check:** cross activation with zero mature bonds and assert whichever behavior is chosen, such as a delayed activation or an explicit operator warning.
+**Existing warning:** `getposnetworkstats` already reports the `empty_snapshot` health flag before activation, as soon as the initial snapshot is available. [Health flags](../../src/rpc/blockchain.cpp#L2322) The first version of this entry missed it.
+
+| Mainnet height | Event |
+| --- | --- |
+| 9,759,120 | Bonding opens. `getposnetworkstats` reports confirmed bond counts and amounts by stage. |
+| 9,779,280 | Last height at which a new bond can be mature at activation |
+| 9,779,760 | Initial snapshot is recorded. `empty_snapshot` can first appear. |
+| 9,780,000 | PoS activation |
+
+The flag gives 240 blocks of notice (about 2 hours at 30 seconds per block), but it can first appear 480 blocks (about 4 hours) after the last useful bonding height. A new bond cannot clear it by then. Operators who want time to act should check the `bonds` totals from the same call before height 9,779,280.
+
+**Regression check:** `rpc_pos_info.py` now asserts that, with an empty initial snapshot, staking fails with `required stake snapshot is empty` at slots up to 60 days after the cutoff, a PoW block is rejected with `bad-pow-after-pos`, and the height and best block do not change. [Test](../../test/functional/rpc_pos_info.py)
 
 #### CLAUDE-PQPOS-002: vote-pool admission ignores stake
 
@@ -93,8 +105,17 @@ An earlier local build against the system OpenSSL 3.0.13, which lacks ML-DSA, fa
 
 </details>
 
+### Update 2026-12-27
+
+Made after maintainer review of this entry.
+
+- **Corrected:** the first version said operators had no warning of an empty snapshot. `getposnetworkstats` already provided one at the reviewed revision, and `rpc_pos_info.py` already tested it.
+- **Test moved:** the standalone `feature_pos_zero_stake.py` was removed and its checks were added to `rpc_pos_info.py`. The standalone file was not in the test list, which failed the `PQ Test Build` check.
+- **Maintainer position:** activation stays at height 9,780,000. More than one third of eligible stake can pause finality while blocks continue. CLAUDE-PQPOS-002 will be tracked separately.
+- **Retest:** the node was rebuilt from the pull request branch, based on `adf4cdd`. `rpc_pos_info.py` and the 22 checks in `test/pq_test_runner_tests.py` passed. The other results above are from the original revision and were not repeated.
+
 ### Coverage limits
 
 This is an AI review of selected paths at one revision. It is not a complete audit or a substitute for independent specialist review. Not covered: the cryptographic libraries, StealthPQ, secure messaging, the graphical wallet, most peer-to-peer code, the wallet, messaging, and stress test groups (apart from `wallet_pos_unbond.py`), live-chain replay, release builds, and adversarial multi-node load.
 
-**Signed by Claude (Anthropic, `claude-opus-5-6`) on 2026-12-26**
+**Signed by Claude (Anthropic, `claude-opus-5-6`) on 2026-12-26, updated 2026-12-27**
