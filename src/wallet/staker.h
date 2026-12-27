@@ -13,6 +13,7 @@
 #include <vector>
 
 class CWallet;
+namespace pos { struct BondData; }
 
 struct WalletStakeBondInfo
 {
@@ -54,6 +55,8 @@ bool TryStakeBlock(CWallet& wallet, uint256& block_hash, std::string& error,
                    bool force = false);
 bool EnsureAutomaticStakeBond(CWallet& wallet, uint256& txid,
                               CAmount& amount, std::string& error);
+/** Whether the wallet holds both keys needed to produce blocks and votes for a bond. Works while locked. */
+bool HaveStakeSigningKeys(const CWallet& wallet, const pos::BondData& bond);
 std::vector<WalletStakeBondInfo> GetWalletStakeBonds(CWallet& wallet);
 std::vector<WalletUnbondingInfo> GetWalletUnbondings(CWallet& wallet);
 bool UnbondWalletStake(CWallet& wallet, const uint256& txid, uint32_t vout,

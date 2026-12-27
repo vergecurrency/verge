@@ -615,6 +615,22 @@ bool EnsureAutomaticStakeBond(CWallet& wallet, uint256& txid,
     return true;
 }
 
+bool HaveStakeSigningKeys(const CWallet& wallet, const pos::BondData& bond)
+{
+    if (bond.version == 2 && !wallet.HavePQKey(bond.pq_signing_key_id)) return false;
+    // The bond records only the X coordinate, so try both possible Y parities,
+    // and the uncompressed form still used by very old wallets.
+    for (const unsigned char prefix : {0x02, 0x03}) {
+        std::array<unsigned char, 1 + sizeof(bond.signing_public_key)> bytes;
+        bytes[0] = prefix;
+        std::copy(std::begin(bond.signing_public_key), std::end(bond.signing_public_key), bytes.begin() + 1);
+        CPubKey pubkey(bytes.begin(), bytes.end());
+        if (wallet.HaveKey(pubkey.GetID())) return true;
+        if (pubkey.Decompress() && wallet.HaveKey(pubkey.GetID())) return true;
+    }
+    return false;
+}
+
 static std::vector<WalletUnbondingInfo> GetWalletUnbondingsLocked(CWallet& wallet)
 {
     AssertLockHeld(cs_main);
