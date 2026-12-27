@@ -52,6 +52,18 @@ class PoSInfoTest(VergeTestFramework):
         assert_equal(stats["health"]["status"], "warning")
         assert_equal(set(stats["health"]["flags"]), {"empty_snapshot", "stale_tip"})
 
+        self.log.info("No block of either proof type can extend a chain with an empty initial snapshot")
+        best = node.getbestblockhash()
+        first_slot = (tip_time // 30 + 1) * 30
+        # Cover the first slot, later epochs and a 60-day gap. Waiting does not mature a bond.
+        for slot in [0, 1, 119, 120, 240, 360, 2880, 172800]:
+            node.setmocktime(first_slot + slot * 30)
+            assert_raises_rpc_error(-1, "required stake snapshot is empty", node.generatestake)
+            assert_equal(node.getblockcount(), 720)
+        assert_raises_rpc_error(-1, "bad-pow-after-pos", node.generatetoaddress, 1, mining)
+        assert_equal(node.getblockcount(), 720)
+        assert_equal(node.getbestblockhash(), best)
+
     def check_counts(self, bonds, rewards, withdrawals):
         self.check_pq_contract()
         info = self.nodes[0].getposinfo()
