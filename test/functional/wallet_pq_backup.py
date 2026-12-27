@@ -61,6 +61,17 @@ class PQBackupTest(VergeTestFramework):
         owned = {b["txid"] for b in restored.listbonds()}
         assert bond["txid"] in owned
         assert automatic["bond_txid"] in owned
+
+        self.log.info("Restored bonds without their signing key are not reported as staking")
+        for wallet, available in ((sender, True), (restored, False)):
+            assert_equal({b["signing_key_available"] for b in wallet.listbonds()}, {available})
+            wallet.setstaking(True, wallet.getbalance())
+            info = wallet.getstakinginfo()
+            wallet.setstaking(False)
+            assert_equal(info["owned_bonds"], 2)
+            assert_equal(info["bonds_missing_signing_key"], 0 if available else 2)
+            assert_equal(info["status"], "bond_maturing" if available else "missing_signing_key")
+            assert_equal(info["active"], False)
         assert_equal(restored.getwalletinfo()["pq_backed_up_internal_keys"], 0)
         assert restored.getwalletinfo()["pq_internal_keypool_size"] < 1000
         restored.backupwallet(str(Path(observer.datadir) / "renewed-pq-backup.dat"))

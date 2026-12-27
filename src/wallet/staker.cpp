@@ -615,6 +615,28 @@ bool EnsureAutomaticStakeBond(CWallet& wallet, uint256& txid,
     return true;
 }
 
+StakeSigningKeys GetStakeSigningKeys(const CWallet& wallet)
+{
+    StakeSigningKeys keys;
+    for (const CKeyID& id : wallet.GetKeys()) {
+        CPubKey pubkey;
+        if (!wallet.GetPubKey(id, pubkey) || pubkey.size() < 33) continue;
+        // A Schnorr public key is the X coordinate that follows the prefix byte.
+        std::array<unsigned char, 32> key;
+        std::copy(pubkey.begin() + 1, pubkey.begin() + 33, key.begin());
+        keys.insert(key);
+    }
+    return keys;
+}
+
+bool HaveStakeSigningKeys(const CWallet& wallet, const StakeSigningKeys& keys, const pos::BondData& bond)
+{
+    std::array<unsigned char, 32> key;
+    static_assert(sizeof(bond.signing_public_key) == sizeof(key), "Schnorr public key size");
+    std::copy(std::begin(bond.signing_public_key), std::end(bond.signing_public_key), key.begin());
+    return keys.count(key) != 0 && (bond.version != 2 || wallet.HavePQKey(bond.pq_signing_key_id));
+}
+
 static std::vector<WalletUnbondingInfo> GetWalletUnbondingsLocked(CWallet& wallet)
 {
     AssertLockHeld(cs_main);

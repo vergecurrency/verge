@@ -8,11 +8,14 @@
 #include <uint256.h>
 #include <amount.h>
 
+#include <array>
 #include <cstdint>
+#include <set>
 #include <string>
 #include <vector>
 
 class CWallet;
+namespace pos { struct BondData; }
 
 struct WalletStakeBondInfo
 {
@@ -54,6 +57,11 @@ bool TryStakeBlock(CWallet& wallet, uint256& block_hash, std::string& error,
                    bool force = false);
 bool EnsureAutomaticStakeBond(CWallet& wallet, uint256& txid,
                               CAmount& amount, std::string& error);
+using StakeSigningKeys = std::set<std::array<unsigned char, 32>>;
+/** Public halves of this wallet's possible Schnorr staking keys. Works while the wallet is locked. */
+StakeSigningKeys GetStakeSigningKeys(const CWallet& wallet);
+/** Whether the wallet holds both keys needed to produce blocks and votes for a bond. */
+bool HaveStakeSigningKeys(const CWallet& wallet, const StakeSigningKeys& keys, const pos::BondData& bond);
 std::vector<WalletStakeBondInfo> GetWalletStakeBonds(CWallet& wallet);
 std::vector<WalletUnbondingInfo> GetWalletUnbondings(CWallet& wallet);
 bool UnbondWalletStake(CWallet& wallet, const uint256& txid, uint32_t vout,
