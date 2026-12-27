@@ -14,14 +14,45 @@ from test_framework.util import assert_equal, assert_raises_rpc_error
 
 class PoSInfoTest(VergeTestFramework):
     def set_test_params(self):
-        self.num_nodes = 2
+        self.num_nodes = 3
         self.setup_clean_chain = True
         self.extra_args = [["-without-tor", "-posactivationheight=1500"],
-                           ["-without-tor", "-posactivationheight=721"]]
+                           ["-without-tor", "-posactivationheight=721"],
+                           ["-without-tor"]]
 
     def setup_network(self):
         # Keep the empty-stake chain separate from the normal activation test.
         self.setup_nodes()
+
+    def check_late_unbond(self):
+        self.restart_node(2, ["-without-tor", "-posactivationheight=1500"])
+        node = self.nodes[2]
+        node.setstaking(False)
+        node.backupwallet(str(Path(node.datadir) / "pq-internal-backup.dat"))
+        mining = node.getnewaddress("mining", "legacy")
+
+        def mine_to(height):
+            while node.getblockcount() < height:
+                node.generatetoaddress(min(100, height - node.getblockcount()), mining)
+
+        mine_to(779)
+        bond = node.createbond(1000)
+        mine_to(780)  # The last useful height.
+        late = node.createbond(1000)
+        mine_to(1260)
+        stats = node.getposnetworkstats()
+        # The forecast matches the snapshot consensus recorded at this height.
+        assert_equal(stats["eligible_snapshot"]["bonds"], 1)
+        assert_equal(stats["activation_readiness"]["projected_stake"], {"count": 1, "amount": 1000})
+        assert_equal(stats["health"]["flags"], [])
+        node.unbond(bond["txid"], bond["vout"])
+        mine_to(1261)
+        stats = node.getposnetworkstats()
+        assert_equal(stats["eligible_snapshot"]["bonds"], 1)
+        assert_equal(stats["bonds"]["total"]["count"], 1)
+        assert_equal(node.getbondinfo(late["txid"], late["vout"])["creation_height"], 781)
+        assert_equal(stats["activation_readiness"]["projected_stake"], {"count": 0, "amount": 0})
+        assert_equal(stats["health"]["flags"], ["no_projected_stake"])
 
     def check_empty_snapshot(self):
         node = self.nodes[1]
@@ -32,7 +63,12 @@ class PoSInfoTest(VergeTestFramework):
             node.generatetoaddress(count, mining)
         stats = node.getposnetworkstats()
         assert_equal(stats["eligible_snapshot"]["available"], False)
-        assert_equal(stats["health"]["status"], "ok")
+        # Activation at 721 leaves height 1 as the last useful bonding height.
+        assert_equal(stats["activation_readiness"]["last_bond_height"], 1)
+        assert_equal(stats["activation_readiness"]["blocks_remaining"], 0)
+        assert_equal(stats["activation_readiness"]["projected_stake"], {"count": 0, "amount": 0})
+        assert_equal(stats["health"]["flags"], ["no_projected_stake"])
+        assert_equal(stats["health"]["status"], "warning")
         snapshot_block = node.generatetoaddress(1, mining)[0]
         stats = node.getposnetworkstats()
         assert_equal(stats["eligible_snapshot"]["available"], True)
@@ -40,7 +76,7 @@ class PoSInfoTest(VergeTestFramework):
         assert_equal(stats["health"]["flags"], ["empty_snapshot"])
         assert_equal(stats["health"]["status"], "warning")
         node.invalidateblock(snapshot_block)
-        assert_equal(node.getposnetworkstats()["health"]["flags"], [])
+        assert_equal(node.getposnetworkstats()["health"]["flags"], ["no_projected_stake"])
         node.reconsiderblock(snapshot_block)
         for count in [100, 100, 39]:
             node.generatetoaddress(count, mining)
@@ -63,6 +99,13 @@ class PoSInfoTest(VergeTestFramework):
         assert_raises_rpc_error(-1, "bad-pow-after-pos", node.generatetoaddress, 1, mining)
         assert_equal(node.getblockcount(), 720)
         assert_equal(node.getbestblockhash(), best)
+
+    def check_readiness(self, bonds, remaining, flags, low_stake=False):
+        stats = self.nodes[0].getposnetworkstats()
+        assert_equal(stats["activation_readiness"], {
+            "last_bond_height": 780, "blocks_remaining": remaining,
+            "projected_stake": {"count": bonds, "amount": bonds * 2000}, "low_stake": low_stake})
+        assert_equal(stats["health"]["flags"], flags)
 
     def check_counts(self, bonds, rewards, withdrawals):
         self.check_pq_contract()
@@ -192,6 +235,16 @@ class PoSInfoTest(VergeTestFramework):
         return finalized
 
     def run_test(self):
+        self.log.info("No stake warning is given when activation is not scheduled")
+        unscheduled = self.nodes[2]
+        unscheduled.generatetoaddress(1, unscheduled.getnewaddress("mining", "legacy"))
+        stats = unscheduled.getposnetworkstats()
+        assert "activation_readiness" not in stats
+        assert_equal(stats["health"]["flags"], [])
+
+        self.log.info("Withdrawing all stake after the snapshot is reported before activation")
+        self.check_late_unbond()
+
         self.log.info("An empty initial snapshot warns before activation and while waiting for PoS")
         self.check_empty_snapshot()
         node = self.nodes[0]
@@ -210,6 +263,9 @@ class PoSInfoTest(VergeTestFramework):
         for count in [100] * 7 + [31]:
             node.generatetoaddress(count, mining)
 
+        self.log.info("Missing stake is reported while there is still time to bond")
+        self.check_readiness(0, 49, ["no_projected_stake"])
+
         self.log.info("Count full PQ IDs and deduplicate each owner credential separately")
         node.backupwallet(str(Path(node.datadir) / "pq-internal-backup.dat"))
         bonds = [node.createbond(2000) for _ in range(2)]
@@ -218,10 +274,13 @@ class PoSInfoTest(VergeTestFramework):
         assert_equal(block["output_stats"]["bonds_created"], {"count": 2, "amount": 4000})
         stats = self.check_counts(2, 2, 2)
         assert_equal(stats["bonds"]["immature"]["count"], 2)
+        self.check_readiness(2, 48, [])
         node.generatetoaddress(48, mining)
+        self.check_readiness(2, 0, [])
         bonds.append(node.createbond(2000, bonds[1]["reward_address"], bonds[0]["withdrawal_address"]))
         node.generatetoaddress(1, mining)
         self.check_counts(3, 2, 2)
+        self.check_readiness(2, 0, [])  # Height 781 is one block too late.
         for bond in bonds:
             info = node.getbondinfo(bond["txid"], bond["vout"])
             assert_equal(info["credential_version"], 2)
@@ -234,6 +293,10 @@ class PoSInfoTest(VergeTestFramework):
             assert_equal(decoded["reward_address"], bond["reward_address"])
             assert_equal(decoded["withdrawal_address"], bond["withdrawal_address"])
             assert_equal(node.decoderawtransaction(tx["hex"])["vout"][bond["vout"]]["scriptPubKey"]["pos"], decoded)
+        self.restart_node(0, self.extra_args[0] + ["-poslowstakewarning=4000.000001"])
+        self.check_readiness(2, 0, ["low_projected_stake"], low_stake=True)
+        self.restart_node(0, self.extra_args[0] + ["-poslowstakewarning=4000"])
+        self.check_readiness(2, 0, [])
         self.restart_node(0)
         self.check_counts(3, 2, 2)
 
@@ -260,6 +323,7 @@ class PoSInfoTest(VergeTestFramework):
         self.timestamp = deadline // 30 * 30
         first_pos = self.stake()
         first_stats = node.getposnetworkstats()
+        assert "activation_readiness" not in first_stats
         assert_equal(first_stats["health"]["status"], "ok")
         # The delay deliberately skipped the first six slots of epoch zero.
         assert_equal(first_stats["production"]["missed_slots"], 6)

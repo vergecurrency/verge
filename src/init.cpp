@@ -487,6 +487,7 @@ void SetupServerArgs()
     gArgs.AddArg("-limitdescendantcount=<n>", strprintf("Do not accept transactions if any ancestor would have <n> or more in-mempool descendants (default: %u)", DEFAULT_DESCENDANT_LIMIT), true, OptionsCategory::DEBUG_TEST);
     gArgs.AddArg("-limitdescendantsize=<n>", strprintf("Do not accept transactions if any ancestor would have more than <n> kilobytes of in-mempool descendants (default: %u).", DEFAULT_DESCENDANT_SIZE_LIMIT), true, OptionsCategory::DEBUG_TEST);
     gArgs.AddArg("-vbparams=deployment:start:end", "Use given start/end times for specified version bits deployment (regtest-only)", true, OptionsCategory::DEBUG_TEST);
+    gArgs.AddArg("-poslowstakewarning=<amt>", "Before activation, report low_projected_stake in getposnetworkstats when less than this amount of XVG will be mature in time (monitoring only, default: 0, disabled)", false, OptionsCategory::RPC);
     gArgs.AddArg("-posactivationheight=<n>", "Activate proof of stake at height <n> (regtest-only, minimum: 721)", true, OptionsCategory::DEBUG_TEST);
     gArgs.AddArg("-posunbondingblocks=<n>", "Override the unbonding delay for isolated regtest tests (minimum: snapshot delay in slots; regtest-only)", true, OptionsCategory::DEBUG_TEST);
     gArgs.AddArg("-postrustedcheckpoint=<height>:<hash>", "Require this finalized PoS checkpoint and all descendants to build on it", true, OptionsCategory::OPTIONS);
@@ -1207,6 +1208,13 @@ bool AppInitParameterInteraction()
         }
         UpdatePoSActivationHeight(activationHeight);
         LogPrintf("Setting regtest PoS activation height to %d\n", activationHeight);
+    }
+    g_pos_low_stake_warning = 0;
+    if (gArgs.IsArgSet("-poslowstakewarning")) {
+        const std::string value = gArgs.GetArg("-poslowstakewarning", "");
+        if (!ParseMoney(value, g_pos_low_stake_warning)) {
+            return InitError(strprintf("Invalid amount for -poslowstakewarning=<amt>: '%s'", value));
+        }
     }
     if (gArgs.IsArgSet("-posunbondingblocks")) {
         int32_t blocks;
