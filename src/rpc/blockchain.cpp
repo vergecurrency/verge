@@ -102,6 +102,8 @@ static int64_t PoSEpochToJSON(uint64_t epoch)
     return epoch == pos::INITIAL_SNAPSHOT_EPOCH ? -1 : static_cast<int64_t>(epoch);
 }
 
+CAmount g_pos_low_stake_warning = 0;
+
 struct PoSAmountStats {
     uint64_t count{0};
     CAmount amount{0};
@@ -2136,7 +2138,9 @@ static UniValue BuildPoSNetworkStats(const CBlockIndex* tip, const pos::State& s
 
     uint64_t eligibility_epoch = 0;
     const pos::StakeSnapshot* snapshot = GetReportingSnapshot(state, params, eligibility_epoch);
-    PoSAmountStats total, immature, awaiting_activation, awaiting_snapshot, eligible, locked;
+    PoSAmountStats total, immature, awaiting_activation, awaiting_snapshot, eligible, locked, projected;
+    // A bond created after this height cannot mature by activation.
+    const int64_t last_bond_height = static_cast<int64_t>(params.nPoSActivationHeight) - params.nPoSStakeMaturity;
     // Both collections are ordered by outpoint, allowing a linear merge rather
     // than a snapshot scan for every bond. No wallet or UTXO-set scan is needed.
     size_t snapshot_position = 0;
@@ -2144,6 +2148,7 @@ static UniValue BuildPoSNetworkStats(const CBlockIndex* tip, const pos::State& s
         const COutPoint& outpoint = item.first;
         const pos::BondRecord& bond = item.second;
         total.Add(bond.value);
+        if (bond.creation_height <= last_bond_height) projected.Add(bond.value);
         while (snapshot != nullptr && snapshot_position < snapshot->entries.size() &&
                snapshot->entries[snapshot_position].outpoint < outpoint) {
             ++snapshot_position;
@@ -2172,6 +2177,17 @@ static UniValue BuildPoSNetworkStats(const CBlockIndex* tip, const pos::State& s
     bonds.pushKV("unbonding_totals_available", false);
     bonds.pushKV("mempool_included", false);
     result.pushKV("bonds", bonds);
+
+    // Regtest leaves activation unscheduled by default, so there is nothing to prepare for.
+    const bool scheduled = params.nPoSActivationHeight != std::numeric_limits<int>::max();
+    if (scheduled && !next_pos && params.ArePoSBondRulesActive(tip->nHeight + 1)) {
+        UniValue readiness(UniValue::VOBJ);
+        readiness.pushKV("last_bond_height", last_bond_height);
+        readiness.pushKV("blocks_remaining", std::max<int64_t>(0, last_bond_height - tip->nHeight));
+        readiness.pushKV("projected_stake", projected.ToJSON());
+        readiness.pushKV("low_stake", projected.amount < g_pos_low_stake_warning);
+        result.pushKV("activation_readiness", readiness);
+    }
 
     UniValue snapshot_info(UniValue::VOBJ);
     snapshot_info.pushKV("available", snapshot != nullptr);
@@ -2323,6 +2339,16 @@ static void AddPoSNetworkHealth(UniValue& result, const CBlockIndex* tip,
             // The initial snapshot is known before activation. Warn as soon as it is empty.
             flags.push_back("empty_snapshot");
         }
+        // Before the snapshot exists there may still be time to bond, so warn early. A later
+        // snapshot can also list bonds that have since been withdrawn. An empty one has its own flag.
+        const UniValue& readiness = result["activation_readiness"];
+        if (!readiness.isNull()) {
+            if (readiness["projected_stake"]["count"].get_int64() == 0) {
+                if (!snapshot["available"].get_bool() || snapshot["bonds"].get_int64() > 0) flags.push_back("no_projected_stake");
+            } else if (readiness["low_stake"].get_bool()) {
+                flags.push_back("low_projected_stake");
+            }
+        }
         if (!production["clock_behind_tip"].isNull() && production["clock_behind_tip"].get_bool()) flags.push_back("clock_behind_tip");
         const UniValue& lag = result["finality"]["wallclock_lag_epochs"];
         if (!lag.isNull() && lag.get_int64() > 3) flags.push_back("finality_delayed");
@@ -2352,7 +2378,8 @@ static UniValue getposnetworkstats(const JSONRPCRequest& request)
             "Bond lifecycle groups are disjoint counts and XVG amounts. Unbonding UTXO totals and mempool transactions are not included.\n"
             "Voting reports latest stored support for individual source/target checkpoint links, not online stake.\n"
             "Production separates the chain-tip epoch from the wall-clock epoch; missed slots exclude the open slot.\n"
-            "Health flags include empty_snapshot as soon as the stake snapshot is empty and stale_tip while waiting for the first or subsequent PoS blocks.\n"
+            "Before activation, activation_readiness reports the last useful bonding height, blocks remaining and stake that will be mature in time.\n"
+            "Health flags include no_projected_stake while no bond will be mature at activation, low_projected_stake below -poslowstakewarning, empty_snapshot as soon as the stake snapshot is empty and stale_tip while waiting for the first or subsequent PoS blocks.\n"
             "Results include network, height, bestblockhash, state_block_hash, rules, bonds, eligible_snapshot, voting, finality and production.\n"
             "Chain-derived aggregates are cached for one tip. Collectors must store history and roll back unfinalized reorganizations.\n"
             + HelpExampleCli("getposnetworkstats", "")
