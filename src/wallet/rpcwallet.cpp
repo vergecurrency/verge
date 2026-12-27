@@ -5653,12 +5653,11 @@ static UniValue getstakinginfo(const JSONRPCRequest& request)
     CAmount eligible_owned_value = 0;
     uint64_t signable_owned_bonds = 0;
     uint64_t signable_eligible_bonds = 0;
-    const StakeSigningKeys signing_keys = GetStakeSigningKeys(*pwallet);
     for (const auto& item : state.Bonds()) {
         if (!(item.second.data.version == 2 ? pwallet->HavePQKey(item.second.data.pq_withdrawal_key_id) : pwallet->HaveKey(CKeyID(item.second.data.withdrawal_key_id)))) continue;
         ++owned_bonds;
         owned_bond_value += item.second.value;
-        const bool signable = HaveStakeSigningKeys(*pwallet, signing_keys, item.second.data);
+        const bool signable = HaveStakeSigningKeys(*pwallet, item.second.data);
         if (signable) ++signable_owned_bonds;
         if (eligible_snapshot != nullptr) {
             const auto eligible = std::find_if(
@@ -5772,7 +5771,6 @@ static UniValue listbonds(const JSONRPCRequest& request)
         }
     }
 
-    const StakeSigningKeys signing_keys = GetStakeSigningKeys(*pwallet);
     UniValue result(UniValue::VARR);
     for (const auto& item : state.Bonds()) {
         const COutPoint& outpoint = item.first;
@@ -5811,7 +5809,7 @@ static UniValue listbonds(const JSONRPCRequest& request)
                      state.IsWithdrawalLocked(outpoint, tip->nHeight + 1));
         entry.pushKV("eligible", in_snapshot && !eligibility_locked);
         entry.pushKV("unbond_pending", pwallet->IsSpent(outpoint.hash, outpoint.n));
-        entry.pushKV("signing_key_available", HaveStakeSigningKeys(*pwallet, signing_keys, bond.data));
+        entry.pushKV("signing_key_available", HaveStakeSigningKeys(*pwallet, bond.data));
         entry.pushKV("signing_public_key",
                      HexStr(bond.data.signing_public_key,
                             bond.data.signing_public_key +

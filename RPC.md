@@ -404,10 +404,12 @@ saved reserve; unbonding remains an explicit transaction.
 | `generatestake` | `generatestake` | `verge-cli generatestake` |
 
 A bond's signing key is separate from the recovery phrase. After restoring a phrase, or a
-backup made before bonding, the wallet still owns its bonds and can unbond them but cannot
-stake them. `getstakinginfo` then reports `status: "missing_signing_key"` and counts them in
-`bonds_missing_signing_key`; `listbonds` shows `signing_key_available: false`. Restore a
-wallet backup made after bonding, with the original wallet offline, or unbond and bond again.
+backup made before bonding, the wallet can still own its bonds but cannot stake them.
+`getstakinginfo` reports `status: "missing_signing_key"` when it cannot sign for any of its
+bonds, and `bonds_missing_signing_key` counts the affected ones; `listbonds` shows
+`signing_key_available: false`. To recover, keep the original wallet offline and either
+restore a wallet backup made after bonding, or unbond and bond again. Unbonding requires the
+bond's withdrawal key and remains subject to the normal withdrawal lock and unbonding delay.
 
 `listunbondings` includes `status` (`unbond_pending`, `unbonding`, or `unlocked`),
 actual confirmations, `blocks_until_unlock`, and the effective `unlock_height`.
