@@ -6,6 +6,11 @@
 #ifndef VERGE_RPC_BLOCKCHAIN_H
 #define VERGE_RPC_BLOCKCHAIN_H
 
+#include <amount.h>
+
+/** Monitoring only: flag projected stake at PoS activation below this amount. Zero disables it. */
+extern CAmount g_pos_low_stake_warning;
+
 class CBlock;
 class CBlockIndex;
 class UniValue;

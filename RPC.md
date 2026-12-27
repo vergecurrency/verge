@@ -432,6 +432,7 @@ It does not change consensus, require a new index, or require reindexing.
 | Activation | `active` describes the tip; `next_block_proof`, `bond_rules_active`, and `pq_spending_active` describe the next block. |
 | `rules` | Activation heights, minimum bond, maturity, withdrawal delay, slot/epoch lengths, snapshot delay, next-block byte/weight limits, and PoS vote/evidence limits. |
 | `bonds` | Each lifecycle group contains `count` and `amount` in XVG. The disjoint groups below sum to `total`. Only confirmed, unspent active bonds are counted. |
+| `activation_readiness` | Present only while activation is scheduled, bonding is open and the next block is still PoW. `last_bond_height` is the last height at which a new bond can mature by activation, `blocks_remaining` counts down to it, `projected_stake` is the count and XVG amount of confirmed, still active bonds that will be mature in time, and `low_stake` compares that amount with `-poslowstakewarning`. |
 | `eligible_snapshot` | Snapshot source epoch/height/root, bond count, XVG amount, and largest-bond/largest-ten concentration. This is the snapshot associated with the tip's eligibility epoch, not a prediction of a future wall-clock snapshot. |
 | `voting` | Latest stored support for the newest checkpoint, separated by justified source checkpoint. Each link has a bond count, XVG amount, participation percentage, and `quorum_reached`. `required_amount` is the exact rounded-up two-thirds snapshot quorum. |
 | `finality` | Latest checkpoint, latest justified checkpoint, finalized checkpoint, its block time, and `unfinalized_blocks`. `wallclock_lag_epochs`, when available, continues advancing without new blocks. |
@@ -571,9 +572,14 @@ inventory is not a historical replacement rate.
 
 `health` reports `scope: "local_observer"`, status (`ok`, `syncing`, `warning`),
 and reason-coded flags including `initial_sync`, `stale_tip`, `missing_snapshot`,
-`empty_snapshot`, `clock_behind_tip`, `finality_delayed`, `low_checkpoint_participation`, and
+`empty_snapshot`, `no_projected_stake`, `low_projected_stake`, `clock_behind_tip`, `finality_delayed`, `low_checkpoint_participation`, and
 `utxo_index_unavailable`. An available stake snapshot with no bonds triggers
 `empty_snapshot` as soon as the snapshot is taken, including before activation.
+On mainnet that is after the last useful bonding height, so `no_projected_stake`
+warns earlier: from the opening of bonding, while no active confirmed bond will be
+mature at activation. It also appears if every bond in the snapshot is unbonded
+before activation, because later snapshots would then be empty. `low_projected_stake` reports a non-zero total
+below the optional `-poslowstakewarning=<amt>`, which is disabled by default.
 If the next block requires PoS and the snapshot is unavailable, the flag is
 `missing_snapshot`. A tip older than six slot intervals triggers `stale_tip`
 starting with the last PoW block, so a delayed first PoS block is visible.
