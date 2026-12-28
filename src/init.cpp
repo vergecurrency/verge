@@ -226,11 +226,6 @@ void Shutdown()
     // using the other before destroying them.
     if (peerLogic) UnregisterValidationInterface(peerLogic.get());
     if (g_connman) g_connman->Stop();
-    peerLogic.reset();
-    g_connman.reset();
-    if (g_txindex) {
-        g_txindex.reset();
-    }
 
     StopTorControl();
     StopTorController();
@@ -239,6 +234,18 @@ void Shutdown()
     // CScheduler/checkqueue threadGroup
     threadGroup.interrupt_all();
     threadGroup.join_all();
+
+    // The index's catch-up thread writes to a database that is destroyed before
+    // the base class destructor could join it, so stop it explicitly first.
+    if (g_txindex) {
+        g_txindex->Interrupt();
+        g_txindex->Stop();
+    }
+
+    // The scheduler may have been using these until its thread was joined.
+    peerLogic.reset();
+    g_connman.reset();
+    g_txindex.reset();
 
     if (g_is_mempool_loaded && gArgs.GetArg("-persistmempool", DEFAULT_PERSIST_MEMPOOL)) {
         DumpMempool();
