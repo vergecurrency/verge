@@ -9,6 +9,7 @@
 #include <pos/crypto.h>
 #include <pos/state.h>
 #include <pos/storage.h>
+#include <pos/validation.h>
 #include <pos/votepool.h>
 #include <pos/vrf.h>
 #include <primitives/block.h>
@@ -642,6 +643,68 @@ BOOST_AUTO_TEST_CASE(final_pow_anchor_bootstraps_finality)
     BOOST_CHECK(state.UndoBlock(epoch_zero_undo));
     BOOST_CHECK(state.FindJustified(0) == nullptr);
     BOOST_CHECK(state.Finalized().root.IsNull());
+}
+
+BOOST_AUTO_TEST_CASE(finality_requires_consecutive_epochs)
+{
+    Consensus::Params params = Params().GetConsensus();
+    params.nPoSActivationHeight = 1000;
+    params.nPoSEpochSlots = 120;
+    params.nPoSSnapshotDelayEpochs = 2;
+    params.nPoSStakeMaturity = 720;
+
+    pos::State state;
+    CMutableTransaction create;
+    create.vin.emplace_back(COutPoint(uint256S("20"), 0));
+    create.vout.emplace_back(params.nPoSMinStake, pos::GetBondScript(MakeBond()));
+    const COutPoint bond(create.GetHash(), 0);
+    pos::StateUndo creation_undo, snapshot_undo;
+    BOOST_REQUIRE(state.ApplyBlock(MakeBlock({MakeCoinbase(), MakeTransactionRef(create)}),
+                                   1, false, 0, 0, params, creation_undo));
+    BOOST_REQUIRE(state.ApplyBlock(MakeBlock({MakeCoinbase()}), 760, false,
+                                   0, 0, params, snapshot_undo));
+
+    const uint256 final_pow = uint256S("aa");
+    const auto justify = [&](int height, const uint256& parent, uint64_t epoch,
+                             pos::StateUndo& undo) {
+        CBlock block = MakeBlock({MakeCoinbase()});
+        block.hashPrevBlock = parent;
+        block.posExtension.stake_proof.slot = epoch * params.nPoSEpochSlots + 1;
+        block.posExtension.stake_proof.vrf_output[31] = epoch + 1;
+        BOOST_REQUIRE(state.ApplyBlock(block, height, true, epoch, 1, params, undo));
+        const pos::Checkpoint* source = state.LatestJustified();
+        BOOST_REQUIRE(source != nullptr);
+
+        pos::CheckpointVote vote;
+        vote.bond_outpoint = bond;
+        vote.snapshot_epoch = pos::GetRequiredSnapshotEpoch(epoch, params.nPoSSnapshotDelayEpochs);
+        vote.source_epoch = source->epoch;
+        vote.source_checkpoint_root = source->root;
+        vote.target_epoch = epoch;
+        vote.target_checkpoint_root = block.GetHash();
+        vote.head_slot = block.posExtension.stake_proof.slot;
+        vote.head_block_root = vote.target_checkpoint_root;
+        BOOST_REQUIRE(state.ApplyVotes({vote}, undo));
+        BOOST_REQUIRE(state.FindJustified(epoch) != nullptr);
+        return vote.target_checkpoint_root;
+    };
+
+    pos::StateUndo epoch_zero_undo, epoch_two_undo, epoch_three_undo;
+    BOOST_REQUIRE(state.SetEpochSeed(0, uint256S("03"), epoch_zero_undo));
+    const uint256 epoch_zero = justify(1000, final_pow, 0, epoch_zero_undo);
+    BOOST_CHECK(state.Finalized().root == final_pow);
+
+    // Epoch 1 has no blocks. The link can justify epoch 2 without finalizing epoch 0.
+    const uint256 epoch_two = justify(1001, epoch_zero, 2, epoch_two_undo);
+    BOOST_CHECK(state.FindCheckpoint(1) == nullptr);
+    BOOST_CHECK(state.Finalized().root == final_pow);
+    BOOST_CHECK(!epoch_two_undo.finalized_changed);
+
+    justify(1002, epoch_two, 3, epoch_three_undo);
+    BOOST_CHECK_EQUAL(state.Finalized().epoch, 2U);
+    BOOST_CHECK(state.Finalized().root == epoch_two);
+    BOOST_REQUIRE(state.UndoBlock(epoch_three_undo));
+    BOOST_CHECK(state.Finalized().root == final_pow);
 }
 
 BOOST_AUTO_TEST_CASE(incremental_vote_tallies_match_rebuild_after_replace_prune_and_undo)

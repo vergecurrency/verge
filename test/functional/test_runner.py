@@ -90,6 +90,7 @@ BASE_SCRIPTS = [
     'feature_pos_crash_recovery.py',
     'feature_pos_storage.py',
     'feature_pos_soak.py --large-wallet-bonds=1000',
+    'feature_pos_finality_split.py',
     'feature_pos_vote_heads.py',
     'feature_pos_sync_readiness.py',
     'feature_pos_worker.py',

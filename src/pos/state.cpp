@@ -756,17 +756,10 @@ bool State::ApplyVotes(const std::vector<CheckpointVote>& votes,
             undo.added_justified.push_back(target_epoch);
             changed = true;
 
-            const Checkpoint* next = nullptr;
-            if (source_epoch == FINAL_POW_CHECKPOINT_EPOCH) {
-                const auto it = m_checkpoints.begin();
-                if (it != m_checkpoints.end() &&
-                    it->first != FINAL_POW_CHECKPOINT_EPOCH) next = &it->second;
-            } else {
-                const auto it = m_checkpoints.upper_bound(source_epoch);
-                if (it != m_checkpoints.end() &&
-                    it->first != FINAL_POW_CHECKPOINT_EPOCH) next = &it->second;
-            }
-            if (next != nullptr && next->epoch == target_epoch &&
+            // Empty epochs still count when deciding whether a link finalizes its source.
+            const uint64_t next_epoch = source_epoch == FINAL_POW_CHECKPOINT_EPOCH
+                ? 0 : source_epoch + 1;
+            if (target_epoch == next_epoch &&
                 (m_finalized.root.IsNull() ||
                  m_finalized.epoch == FINAL_POW_CHECKPOINT_EPOCH ||
                  source_epoch > m_finalized.epoch)) {
