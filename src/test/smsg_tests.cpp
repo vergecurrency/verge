@@ -84,4 +84,27 @@ BOOST_AUTO_TEST_CASE(decrypted_payload_shape_rejects_malformed_inputs)
     BOOST_CHECK_EQUAL(lenPlain, 5U);
 }
 
+BOOST_AUTO_TEST_CASE(purged_marker_serialization_stays_in_bounds)
+{
+    smsg::SecMsgPurged marker(1700000000, 1700000060);
+    for (size_t i = 0; i < sizeof(marker.sample); ++i) marker.sample[i] = i + 1;
+    CDataStream stream(SER_DISK, CLIENT_VERSION);
+    stream << marker;
+    BOOST_CHECK_EQUAL(stream.size(), 24U);
+
+    // Earlier versions copied 33 bytes from the 8-byte sample. In those records
+    // timepurged still follows the sample, so existing databases remain readable.
+    CDataStream old_record(stream.begin(), stream.end(), SER_DISK, CLIENT_VERSION);
+    const std::vector<char> tail(25, '\x7f');
+    old_record.write(tail.data(), tail.size());
+
+    for (CDataStream* source : {&stream, &old_record}) {
+        smsg::SecMsgPurged loaded;
+        *source >> loaded;
+        BOOST_CHECK_EQUAL(loaded.timestamp, marker.timestamp);
+        BOOST_CHECK_EQUAL(loaded.timepurged, marker.timepurged);
+        BOOST_CHECK(memcmp(loaded.sample, marker.sample, sizeof(marker.sample)) == 0);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
