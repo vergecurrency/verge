@@ -78,6 +78,8 @@ static constexpr int MAX_AUTOMATIC_REORG_DEPTH = 6;
 
 /** Local PoW history protection; PoS uses fork choice and finality instead. */
 bool IsAutomaticReorgAllowed(const CBlockIndex* active_tip, const CBlockIndex* candidate);
+/** Check the local PoW depth and work requirements for a transition candidate. */
+bool IsTransitionCandidateAllowed(const CBlockIndex* active_tip, const CBlockIndex& candidate);
 /** The maximum size of a blk?????.dat file (since 0.8) */
 static const unsigned int MAX_BLOCKFILE_SIZE = 0x8000000; // 128 MiB
 /** The pre-allocation chunk size for blk?????.dat files (since 0.8) */

@@ -3016,6 +3016,14 @@ bool IsAutomaticReorgAllowed(const CBlockIndex* active_tip, const CBlockIndex* c
     return candidate->GetAncestor(protected_height) == active_tip->GetAncestor(protected_height);
 }
 
+bool IsTransitionCandidateAllowed(const CBlockIndex* active_tip, const CBlockIndex& candidate)
+{
+    if (!active_tip || Params().GetConsensus().IsPoSActive(active_tip->nHeight + 1)) return true;
+    // PoS blocks add no chainwork. Compare the accumulated PoW of both branches.
+    return candidate.nChainWork >= active_tip->nChainWork &&
+        IsAutomaticReorgAllowed(active_tip, &candidate);
+}
+
 /**
  * Validate a PoS branch against its parent's state and the finalized checkpoint.
  */
@@ -3167,17 +3175,10 @@ CBlockIndex* CChainState::FindMostWorkChain() {
         const int activation_height = params.nPoSActivationHeight;
         const CBlockIndex* active_tip = chainActive.Tip();
         const bool at_transition = params.IsPoSActive(chainActive.Height() + 1);
-        const auto can_select_transition = [active_tip, at_transition](const CBlockIndex* candidate) {
-            // A PoS block adds no chainwork. Until the local chain reaches the
-            // boundary, its work still sets the minimum for a transition candidate.
-            return at_transition || !active_tip ||
-                (candidate->nChainWork >= active_tip->nChainWork &&
-                 IsAutomaticReorgAllowed(active_tip, candidate));
-        };
         if (at_transition || std::any_of(setBlockIndexCandidates.begin(), setBlockIndexCandidates.end(),
-                [&can_select_transition](const CBlockIndex* candidate) {
+                [active_tip](const CBlockIndex* candidate) {
                     return pos::IsPoSHeader(candidate->nVersion, candidate->nBits) &&
-                        can_select_transition(candidate);
+                        IsTransitionCandidateAllowed(active_tip, *candidate);
                 })) {
             const pos::Checkpoint& finalized = m_pos_state.Finalized();
             CBlockIndex* finalized_index = finalized.root.IsNull()
@@ -3190,7 +3191,7 @@ CBlockIndex* CChainState::FindMostWorkChain() {
                 if (candidate->nHeight < activation_height - 1 ||
                     (candidate->nStatus & BLOCK_FAILED_MASK) ||
                     !(candidate->nStatus & BLOCK_HAVE_DATA) ||
-                    !can_select_transition(candidate) ||
+                    !IsTransitionCandidateAllowed(active_tip, *candidate) ||
                     (finalized_index != nullptr &&
                      (candidate->nHeight < finalized_index->nHeight ||
                       candidate->GetAncestor(finalized_index->nHeight) != finalized_index))) {
