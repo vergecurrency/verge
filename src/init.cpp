@@ -235,6 +235,13 @@ void Shutdown()
     threadGroup.interrupt_all();
     threadGroup.join_all();
 
+    // The index's catch-up thread writes to a database that is destroyed before
+    // the base class destructor could join it, so stop it explicitly first.
+    if (g_txindex) {
+        g_txindex->Interrupt();
+        g_txindex->Stop();
+    }
+
     // The scheduler may have been using these until its thread was joined.
     peerLogic.reset();
     g_connman.reset();
