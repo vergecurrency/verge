@@ -178,6 +178,26 @@ static UniValue ValueFromString(const std::string &str)
     return value;
 }
 
+BOOST_AUTO_TEST_CASE(rpc_send_amounts_are_exact)
+{
+    // These went out one unit short when the double was cut instead of rounded
+    BOOST_CHECK_EQUAL(SafeAmountFromValue(ValueFromString("16.4")), 16400000LL);
+    BOOST_CHECK_EQUAL(SafeAmountFromValue(ValueFromString("64.1")), 64100000LL);
+
+    // Every two-decimal amount up to 10,000
+    for (CAmount amount = COIN / 100; amount <= 10000 * COIN; amount += COIN / 100) {
+        const CAmount parsed = SafeAmountFromValue(ValueFromAmount(amount));
+        if (parsed != amount) BOOST_ERROR(strprintf("%d became %d", amount, parsed));
+    }
+
+    // More than six decimals is still accepted, as it was before
+    BOOST_CHECK_EQUAL(SafeAmountFromValue(ValueFromString("0.30000000000000004")), 300000LL);
+
+    BOOST_CHECK_THROW(SafeAmountFromValue(ValueFromString("0")), UniValue);
+    BOOST_CHECK_THROW(SafeAmountFromValue(ValueFromString("-1")), UniValue);
+    BOOST_CHECK_THROW(SafeAmountFromValue(ValueFromString("16555000001")), UniValue);
+}
+
 /*BOOST_AUTO_TEST_CASE(rpc_parse_monetary_values)
 {
     BOOST_CHECK_THROW(AmountFromValue(ValueFromString("-0.00000001")), UniValue);
