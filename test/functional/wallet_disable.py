@@ -25,10 +25,14 @@ class DisableWalletTest (VergeTestFramework):
         x = self.nodes[0].validateaddress('mneYUmWYsuk7kySiURxCi3AGxrAqZxLgPZ')
         assert(x['isvalid'] == True)
 
-        # Checking mining to an address without a wallet. Generating to a valid address should succeed
-        # but generating to an invalid address will fail.
-        self.nodes[0].generatetoaddress(1, 'mneYUmWYsuk7kySiURxCi3AGxrAqZxLgPZ')
-        assert_raises_rpc_error(-5, "Invalid address", self.nodes[0].generatetoaddress, 1, '3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy')
+        # generatetoaddress is a wallet command in Verge, so it is gone too
+        assert_raises_rpc_error(-32601, 'Method not found', self.nodes[0].generatetoaddress, 1, 'mneYUmWYsuk7kySiURxCi3AGxrAqZxLgPZ')
+
+        # With two wallets loaded, a request that names neither has no wallet to use either.
+        self.restart_node(0, ["-wallet=w1", "-wallet=w2"])
+        x = self.nodes[0].validateaddress('mneYUmWYsuk7kySiURxCi3AGxrAqZxLgPZ')
+        assert_equal(x['isvalid'], True)
+        assert_equal(x['ismine'], False)
 
 if __name__ == '__main__':
     DisableWalletTest ().main ()
