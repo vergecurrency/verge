@@ -55,19 +55,59 @@ jobs:
         with:
           arch: x64
 
-      - name: Cache MSVC bootstrap artifacts
+      - name: Identify MSVC toolchain
+        id: toolchain
+        shell: pwsh
+        run: |
+          $sdk = $env:WindowsSDKVersion.TrimEnd('\')
+          "version=$env:VCToolsVersion-sdk$sdk" >> $env:GITHUB_OUTPUT
+
+      - name: Cache installed MSVC dependencies
+        id: msvc-deps
         uses: actions/cache@v4
         with:
           path: |
-            build-msvc
-          key: windows64-msvc-bootstrap-v1-${{ hashFiles('contrib/windows-msvc/**', 'depends/patches/openssl/**') }}
-          restore-keys: |
-            windows64-msvc-bootstrap-v1-
+            build-msvc/deps
+            build-msvc/vcpkg-*/installed
+          key: windows64-msvc-${{ steps.toolchain.outputs.version }}-${{ hashFiles('.github/workflows/build-windows.yml', 'contrib/windows-msvc/bootstrap.ps1', 'contrib/windows-msvc/vcpkg-ports/**', 'depends/patches/openssl/**') }}
 
       - name: Bootstrap native Windows MSVC dependencies
         shell: pwsh
+        env:
+          CACHE_HIT: ${{ steps.msvc-deps.outputs.cache-hit }}
         run: |
-          ./contrib/windows-msvc/bootstrap.ps1
+          $required = @(
+            'deps/qt/*/*/bin/windeployqt.exe'
+            'deps/qt/*/*/bin/Qt6WebEngineCore.dll'
+            'deps/boost/include/boost/version.hpp'
+            'deps/boost/lib/boost_filesystem*.lib'
+            'deps/boost/lib/boost_thread*.lib'
+            'deps/boost/lib/boost_chrono*.lib'
+            'deps/boost/lib/boost_program_options*.lib'
+            'deps/openssl/include/openssl/ssl.h'
+            'deps/openssl/lib/libcrypto.lib'
+            'deps/openssl/lib/libssl.lib'
+            'deps/bdb/include/db_cxx.h'
+            'deps/bdb/lib/db_cxx-4.8.lib'
+            'vcpkg-*/installed/*/tools/protobuf/protoc.exe'
+            'vcpkg-*/installed/x64-windows-static-md/lib/protobuf.lib'
+            'vcpkg-*/installed/x64-windows-static-md/lib/event.lib'
+            'vcpkg-*/installed/x64-windows-static-md/lib/z.lib'
+            'vcpkg-*/installed/x64-windows-static-md/lib/qrencode.lib'
+            'vcpkg-*/installed/x64-windows-static-md/lib/miniupnpc.lib'
+            'vcpkg-*/installed/x64-windows-static-md/lib/zmq*.lib'
+          )
+          $missing = $required | Where-Object { !(Test-Path "build-msvc/$_" -PathType Leaf) }
+          if ($env:CACHE_HIT -eq 'true' -and !$missing) {
+            # Regenerate the path-dependent environment and pkg-config files.
+            ./contrib/windows-msvc/bootstrap.ps1 -SkipQt -SkipBoost -SkipOpenSSL -SkipBdb -SkipVcpkg
+          } else {
+            if (Test-Path -LiteralPath build-msvc) {
+              Write-Warning "Discarding partial dependency restore. Missing files: $missing"
+              Rename-Item -LiteralPath build-msvc -NewName build-msvc-incomplete
+            }
+            ./contrib/windows-msvc/bootstrap.ps1
+          }
           . ./build-msvc/env-msvc.ps1
           @(
             "QTDIR=$env:QTDIR"
@@ -89,15 +129,14 @@ jobs:
           ) | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Build native Windows64 with MSVC dependencies
+        env:
+          VERGE_BUILD_JOBS: '2'
         run: |
           set -euo pipefail
           BUNDLE="$PWD/release/windows64"
           bash ./contrib/windows-msvc/build-msys.sh
           mkdir -p "$BUNDLE"
-          cp "$PWD/src/verged.exe" "$BUNDLE/" || true
-          cp "$PWD/src/verge-cli.exe" "$BUNDLE/" || true
-          cp "$PWD/src/verge-tx.exe" "$BUNDLE/" || true
-          cp "$PWD/src/qt/verge-qt.exe" "$BUNDLE/" || true
+          cp src/verged.exe src/verge-cli.exe src/verge-tx.exe src/qt/verge-qt.exe "$BUNDLE/"
 
       - name: Bundle Qt runtime
         shell: pwsh

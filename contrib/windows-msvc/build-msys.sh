@@ -848,4 +848,4 @@ patch_generated_makefiles_for_windows() {
 
 patch_generated_makefiles_for_windows
 
-make -j1 V=1
+make -j"${VERGE_BUILD_JOBS:-1}" V=1

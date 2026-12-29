@@ -53,13 +53,22 @@ jobs:
         run: sudo xcode-select -switch "/Applications/Xcode_$XCODE_VERSION.app"
 
       - name: Install dependencies
+        id: dependencies
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          RECIPE: ${{ hashFiles('.github/workflows/build-macos.yml', 'contrib/install-release-macos-deps.sh', 'contrib/install_db4.sh', 'depends/packages/openssl.mk', 'depends/packages/boost.mk', 'depends/packages/zlib.mk', 'depends/packages/libevent.mk') }}
         run: |
-          brew install automake autoconf pkg-config libtool \
-            zeromq miniupnpc gperf qrencode \
-            libevent protobuf
+          set -euo pipefail
+          packages=(automake autoconf pkg-config libtool zeromq miniupnpc gperf qrencode)
+          key="macos26-${{ matrix.arch }}-xcode$XCODE_VERSION-$RECIPE"
+          if [ "$(uname -m)" = x86_64 ]; then
+            key="$key-cmake$(cmake --version | awk 'NR == 1 { print $3 }')"
+          else
+            packages+=(libevent protobuf)
+          fi
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          brew install "${packages[@]}"
 
       - name: Cache native macOS dependencies
         id: native-deps
@@ -69,13 +78,37 @@ jobs:
             ${{ runner.temp }}/verge-deps
             ${{ runner.temp }}/db4/include
             ${{ runner.temp }}/db4/lib
-          key: macos26-${{ matrix.arch }}-xcode${{ env.XCODE_VERSION }}-v1-${{ hashFiles('contrib/install-release-macos-deps.sh', 'contrib/install_db4.sh', 'depends/packages/openssl.mk', 'depends/packages/boost.mk', 'depends/packages/zlib.mk') }}
+          key: ${{ steps.dependencies.outputs.key }}
 
-      - name: Build OpenSSL, Boost, zlib and Berkeley DB 4.8
-        if: steps.native-deps.outputs.cache-hit != 'true'
+      - name: Verify or build native dependencies
+        env:
+          CACHE_HIT: ${{ steps.native-deps.outputs.cache-hit }}
         run: |
-          bash contrib/install-release-macos-deps.sh "$RUNNER_TEMP/verge-deps"
-          CFLAGS="-Wno-error=implicit-function-declaration" ./contrib/install_db4.sh "$RUNNER_TEMP"
+          set -euo pipefail
+          deps="$RUNNER_TEMP/verge-deps"
+          check_deps() {
+            test -f "$deps/openssl/lib/libcrypto.dylib" &&
+              test -f "$deps/openssl/lib/libssl.dylib" &&
+              test -f "$deps/boost/lib/libboost_filesystem.dylib" &&
+              test -f "$deps/zlib/lib/libz.a" &&
+              test -f "$RUNNER_TEMP/db4/lib/libdb_cxx-4.8.a" || return 1
+            if [ "$(uname -m)" = x86_64 ]; then
+              test -f "$deps/intel/lib/libevent.dylib" &&
+                test -f "$deps/intel/lib/libevent_pthreads.dylib" &&
+                test -f "$deps/intel/lib/libprotobuf.dylib" &&
+                "$deps/intel/bin/protoc" --version &&
+                "$deps/intel/bin/ccache" --version &&
+                PKG_CONFIG_LIBDIR="$deps/intel/lib/pkgconfig" pkg-config --exists protobuf libevent libevent_pthreads
+            fi
+          }
+          if [ "$CACHE_HIT" != true ] || ! check_deps; then
+            for dir in "$deps" "$RUNNER_TEMP/db4"; do
+              if [ -d "$dir" ]; then mv "$dir" "$dir-incomplete"; fi
+            done
+            bash contrib/install-release-macos-deps.sh "$deps"
+            CFLAGS="-Wno-error=implicit-function-declaration" ./contrib/install_db4.sh "$RUNNER_TEMP"
+            check_deps
+          fi
 
       - name: Set native dependency paths
         run: |
@@ -83,13 +116,57 @@ jobs:
           echo "BOOST_PREFIX=$RUNNER_TEMP/verge-deps/boost" >> "$GITHUB_ENV"
           echo "ZLIB_PREFIX=$RUNNER_TEMP/verge-deps/zlib" >> "$GITHUB_ENV"
           echo "BDB_PREFIX=$RUNNER_TEMP/db4" >> "$GITHUB_ENV"
+          if [ "$(uname -m)" = x86_64 ]; then
+            intel="$RUNNER_TEMP/verge-deps/intel"
+            echo "LIBEVENT_PREFIX=$intel" >> "$GITHUB_ENV"
+            echo "PROTOBUF_PREFIX=$intel" >> "$GITHUB_ENV"
+            echo "$intel/bin" >> "$GITHUB_PATH"
+            echo "CCACHE_DIR=$RUNNER_TEMP/verge-ccache" >> "$GITHUB_ENV"
+            echo "CCACHE_MAXSIZE=512M" >> "$GITHUB_ENV"
+            echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+          else
+            echo "LIBEVENT_PREFIX=$(brew --prefix libevent)" >> "$GITHUB_ENV"
+            echo "PROTOBUF_PREFIX=$(brew --prefix protobuf)" >> "$GITHUB_ENV"
+          fi
+
+      - name: Cache Intel Qt and WebEngine
+        if: matrix.arch == 'x86_64'
+        id: intel-qt
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/qt/*/macos
+          key: macos26-qt-${{ matrix.arch }}-${{ env.XCODE_VERSION }}-${{ hashFiles('.github/workflows/build-macos.yml', 'contrib/install-release-qt.sh', 'contrib/release-qt.ini') }}
 
       - name: Install Qt and WebEngine for macOS
+        env:
+          CACHE_HIT: ${{ steps.intel-qt.outputs.cache-hit }}
         run: |
-          bash contrib/install-release-qt.sh mac "$RUNNER_TEMP/qt"
-          QT_PREFIX="$RUNNER_TEMP/qt/6.12.1/macos"
-          PKG_CONFIG_PATH="$QT_PREFIX/lib/pkgconfig" pkg-config --exists Qt6WebEngineWidgets
+          set -euo pipefail
+          qt_version="$(sed -n 's/^qt_version=//p' contrib/install-release-qt.sh)"
+          webengine_version="$(sed -n 's/^webengine_version=//p' contrib/install-release-qt.sh)"
+          QT_PREFIX="$RUNNER_TEMP/qt/$qt_version/macos"
+          check_qt() {
+            test -x "$QT_PREFIX/bin/qmake" &&
+              test -x "$QT_PREFIX/bin/macdeployqt" &&
+              test -f "$QT_PREFIX/lib/QtSerialPort.framework/Versions/A/QtSerialPort" &&
+              test -f "$QT_PREFIX/lib/QtWebEngineCore.framework/Versions/A/QtWebEngineCore" &&
+              test "$(PKG_CONFIG_PATH="$QT_PREFIX/lib/pkgconfig" pkg-config --modversion Qt6WebEngineWidgets)" = "$webengine_version"
+          }
+          if [ "$CACHE_HIT" != true ] || ! check_qt; then
+            if [ -d "$QT_PREFIX" ]; then mv "$QT_PREFIX" "$QT_PREFIX-incomplete"; fi
+            bash contrib/install-release-qt.sh mac "$RUNNER_TEMP/qt"
+            check_qt
+          fi
           echo "QT_PREFIX=$QT_PREFIX" >> "$GITHUB_ENV"
+
+      - name: Cache Intel compiler outputs
+        if: matrix.arch == 'x86_64'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/verge-ccache
+          key: ccache-${{ steps.dependencies.outputs.key }}-${{ hashFiles('contrib/install-release-qt.sh', 'contrib/release-qt.ini') }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ steps.dependencies.outputs.key }}-${{ hashFiles('contrib/install-release-qt.sh', 'contrib/release-qt.ini') }}-
 
       - name: Add Qt tools to PATH
         run: |
@@ -188,8 +265,6 @@ jobs:
         run: |
           set -euo pipefail
           BREW_PREFIX="$(brew --prefix)"
-          LIBEVENT_PREFIX="$(brew --prefix libevent)"
-          PROTOBUF_PREFIX="$(brew --prefix protobuf)"
           QMAKE_BIN="$(command -v qmake6 || command -v qmake)"
           QT_INCLUDE_DIR="$("$QMAKE_BIN" -query QT_INSTALL_HEADERS)"
           QT_LIB_DIR="$("$QMAKE_BIN" -query QT_INSTALL_LIBS)"
@@ -243,7 +318,11 @@ jobs:
           fi
 
       - name: Build
-        run: make -j4
+        run: |
+          make -j4
+          if [ "$(uname -m)" = x86_64 ]; then
+            ccache --show-stats
+          fi
 
       - name: Verify binary architectures and Boost runpaths
         env:
