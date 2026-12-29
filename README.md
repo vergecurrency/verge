@@ -137,6 +137,8 @@ Migration requires spendable coins, the applicable transaction fees, an unlocked
 
 > [!WARNING]
 > **Back up after the PQ seed exists.** A complete `wallet.dat` backup containing that seed can recover later addresses derived from it; a backup taken before seed creation cannot. The phrase is not a full wallet backup: legacy and independent PQ keys, StealthPQ profiles, messaging identities, staking records, and address labels are separate. Keep full backups and never run duplicate copies of active staking credentials simultaneously.
+>
+> **Using a shared (PQ multisig) wallet?** The recovery phrase does not bring it back on its own. Every owner should make a new full `wallet.dat` backup after adding the shared address, and keep a copy of the policy: how many signatures it needs and every owner's PQ address. If only the phrase and the policy are left, restore the phrase, add the policy again with `addpqmultisigaddress`, then run `rescanblockchain`.
 
 ## Hybrid Proof Of Stake
 
