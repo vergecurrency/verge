@@ -22,7 +22,7 @@ The reference implementation of the Verge blockchain, with hybrid staking, post-
 
 **11 dedicated PQ test groups**, from individual signatures to a 1,000-bond staking wallet. Automated tests cover cryptography, multisig, payments, wallets, messaging, and consensus.
 
-| PQ test | What it verifies | Live CI result |
+| <img src="doc/assets/readme-tables/pq-test.png" alt="PQ test" width="81" height="26"> | What it verifies | Live CI result |
 | :-- | :-- | :-- |
 | [**Cryptography**](src/test/pos_pqcrypto_tests.cpp) | NIST ACVP vectors, ML-DSA-44 signing, hybrid key/domain binding, concurrent signing, and encrypted keys | [![Cryptography result][pq-ci-crypto]][pq-ci-runs] |
 | [**PQ multisig**](src/test/pos_pqcrypto_tests.cpp) | Canonical policies, 1/2/5-of-5 thresholds, partial-signature merging, malformed signatures, and replay rejection | [![Multisig result][pq-ci-multisig]][pq-ci-runs] |
@@ -44,7 +44,7 @@ Each [PQ workflow run][pq-ci-runs] publishes commit-tagged JSON results, test re
 
 Verge transitions directly from PoW to public, stake-weighted PQ PoS at each network's configured height. PoS blocks and checkpoint votes require both Schnorr and ML-DSA-44 signatures.
 
-| Network | PQ spending / bond rules | PoS transition | Purpose |
+| <img src="doc/assets/readme-tables/network.png" alt="Network" width="81" height="26"> | PQ spending / bond rules | PoS transition | Purpose |
 | :-- | :-- | :-- | :-- |
 | **Mainnet** | Active from height **9,759,120** | Height **9,780,000** | Production PoW-to-PQ-PoS transition |
 | **Testnet** | Active from height **1** | Height **5,000** | Public PoW-to-PoS transition and PQ testing |
@@ -64,7 +64,7 @@ Once the local chain reaches the final PoW height, PoS fork choice governs branc
 
 ## The next chapter of Verge
 
-| Layer | Verge Core support |
+| <img src="doc/assets/readme-tables/layer.png" alt="Layer" width="64" height="26"> | Verge Core support |
 | :-- | :-- |
 | **Payments** | Native PQ outputs, ML-DSA-44 spending, PQ receiving and change, and native PQ multisig |
 | **Staking** | Bonded, stake-weighted public eligibility with hybrid Schnorr + ML-DSA-44 block and vote authentication |
@@ -82,11 +82,11 @@ Post-quantum cryptography protects the operations that actually use it. Legacy c
 
 PQ coin addresses use **Bech32m** encoding with network-specific prefixes:
 
-| Network | PQ coin address starts with |
+| <img src="doc/assets/readme-tables/network.png" alt="Network" width="81" height="26"> | PQ coin address starts with |
 | :-- | :-- |
-| Mainnet | `vergeqx1` |
-| Testnet | `vergeqxtest1` |
-| Regtest | `vergeqxreg1` |
+| **Mainnet** | `vergeqx1` |
+| **Testnet** | `vergeqxtest1` |
+| **Regtest** | `vergeqxreg1` |
 
 These are native PQ destinations, not SegWit addresses. Both single-key destinations and PQ multisig policies use the network's PQ address family.
 
@@ -127,7 +127,7 @@ There is no centrally approved validator list. Anyone who satisfies the bond and
 
 The PQ mode uses public, deterministic stake-weighted eligibility instead of an elliptic-curve VRF. This avoids that classical cryptographic dependency, but the resulting producer schedule is publicly predictable. Block authorizations and checkpoint votes require both Schnorr and ML-DSA-44 signatures.
 
-| Parameter | Current testnet / regtest setting |
+| <img src="doc/assets/readme-tables/parameter.png" alt="Parameter" width="98" height="26"> | Current testnet / regtest setting |
 | :-- | :-- |
 | Minimum bond | **1,000 XVG** |
 | Bond maturity | **720 blocks** |
@@ -142,7 +142,7 @@ The PQ mode uses public, deterministic stake-weighted eligibility instead of an 
 
 **Manual control:** `createbond` creates and broadcasts a bond even while automatic staking is disabled. It is not a queued transaction waiting for the staking toggle.
 
-| RPC | Purpose |
+| <img src="doc/assets/readme-tables/rpc.png" alt="RPC" width="48" height="26"> | Purpose |
 | :-- | :-- |
 | `getposinfo` | Network stake, snapshots, slot occupancy, peers, justification, and finality |
 | `getstakinginfo` | This wallet's staking policy, owned bonds, and eligible value |
@@ -166,7 +166,7 @@ QXchat1...
 
 The send dialog has **one recipient field for the complete chatkey**. It contains the public identity and network information needed to derive the routing address; users do not need to split it into an address and a public key. A messaging chatkey is distinct from a `vergeqx1` PQ coin address.
 
-| Protection | Implementation |
+| <img src="doc/assets/readme-tables/protection.png" alt="Protection" width="106" height="26"> | Implementation |
 | :-- | :-- |
 | Key establishment | **ML-KEM-768 + ephemeral secp256k1 ECDH** |
 | Message encryption | **HKDF-SHA256 + AES-256-GCM** |
@@ -214,7 +214,7 @@ The values in capitals and the backup path are placeholders. See the [RPC refere
 
 **Download only from the [official releases](https://github.com/vergecurrency/verge/releases) or [official website](https://vergecurrency.com).** Select the build for your operating system and intended network, and follow the activation schedule above.
 
-| Program | Role |
+| <img src="doc/assets/readme-tables/program.png" alt="Program" width="81" height="26"> | Role |
 | :-- | :-- |
 | `verge-qt` | Desktop wallet, balances, receiving, migration, staking, messaging, and RPC console |
 | `verged` | Headless full node for operators and services |
@@ -239,11 +239,11 @@ On macOS, install the application from its DMG into Applications before launchin
 
 Testnet uses a separate `testnet3` data directory. Regtest uses `regtest`. Use a dedicated `-datadir` when running separate instances; do not open one wallet or data directory in multiple processes. Testnet coins have no mainnet value.
 
-| Network | ![Default P2P][table-p2p] | Default RPC |
+| <img src="doc/assets/readme-tables/network.png" alt="Network" width="81" height="26"> | Default P2P | Default RPC |
 | :-- | --: | --: |
-| Mainnet | `21102` | `20102` |
-| Testnet | `21104` | `20104` |
-| Regtest | `31102` | `18334` |
+| **Mainnet** | `21102` | `20102` |
+| **Testnet** | `21104` | `20104` |
+| **Regtest** | `31102` | `18334` |
 
 Local RPC clients use cookie authentication. For remote access, use [`rpcauth`](share/rpcauth/README.md), restrict `rpcbind` and `rpcallowip`, and keep RPC behind a firewall. Never expose a wallet RPC endpoint directly to the public internet.
 
@@ -251,12 +251,12 @@ Local RPC clients use cookie authentication. For remote access, use [`rpcauth`](
 
 The main node uses **Autotools + Make**. Use the platform instructions and CI recipes for the selected architecture; there is no top-level CMake build for Verge Core.
 
-| Build target in CI | Architecture | Instructions |
+| <img src="doc/assets/readme-tables/ci-target.png" alt="CI target" width="98" height="26"> | Architecture | Instructions |
 | :-- | :-- | :-- |
-| Ubuntu 24.04 / 26.04 | x86_64 | [Unix](doc/build-unix.md) |
-| Raspberry Pi / Ubuntu ARM | aarch64 | [ARM64](doc/build-pi-aarch64.md) |
-| macOS 26 | Intel x86_64 / Apple Silicon arm64 | [macOS](doc/build-osx.md) |
-| Windows | x86_64, native MSVC toolchain | [Windows](doc/build-windows.md) / [MSVC tooling](contrib/windows-msvc) |
+| **Ubuntu 24.04 / 26.04** | x86_64 | [Unix](doc/build-unix.md) |
+| **Raspberry Pi / Ubuntu ARM** | aarch64 | [ARM64](doc/build-pi-aarch64.md) |
+| **macOS 26** | Intel x86_64 / Apple Silicon arm64 | [macOS](doc/build-osx.md) |
+| **Windows** | x86_64, native MSVC toolchain | [Windows](doc/build-windows.md) / [MSVC tooling](contrib/windows-msvc) |
 
 **Dependencies matter:** PQ-enabled networks require working **ML-DSA-44** support, and PQ messaging additionally requires **ML-KEM-768**. The pinned [OpenSSL dependency](depends/packages/openssl.mk) is **4.0.3 with repository security patches**. Use the maintained dependency/CI recipes rather than assuming a distribution's system OpenSSL includes the required algorithms. There is no classical fallback when the required PQ backend is unavailable.
 
@@ -309,7 +309,7 @@ For the detailed historical subsidy schedule, see [GetBlockSubsidy](src/validati
 
 ## Documentation and infrastructure
 
-| Resource | Link |
+| <img src="doc/assets/readme-tables/resource.png" alt="Resource" width="90" height="26"> | Link |
 | :-- | :-- |
 | PoS / PQ protocol | [Consensus specification](doc/PQPoS-Consensus.md) |
 | Node and wallet commands | [RPC reference](RPC.md) |
@@ -324,7 +324,7 @@ Explorers and other integrations need support for the active transaction formats
 
 ### Development libraries
 
-| Library | Use |
+| <img src="doc/assets/readme-tables/library.png" alt="Library" width="81" height="26"> | Use |
 | :-- | :-- |
 | [`bitcore-lib-xvg`](https://github.com/vergecurrency/bitcore-lib-xvg) · [npm](https://www.npmjs.com/package/bitcore-lib-xvg) | JavaScript tools for deriving keys, working with Verge addresses, and building transactions offline. Requires Node.js 22.12 or later. Install with `npm install bitcore-lib-xvg`. |
 | [`@vergecurrency/nodejs-verge`](https://github.com/vergecurrency/nodejs-verge) | Verge Core RPC client for JavaScript and TypeScript. |
@@ -347,7 +347,7 @@ Verge is community-driven and open source. Read the [contribution guide](CONTRIB
 
 Donations support the open-source development effort:
 
-| Network | Donation address |
+| <img src="doc/assets/readme-tables/network.png" alt="Network" width="81" height="26"> | Donation address |
 | :-- | :-- |
 | Verge / XVG | `DDd1pVWr8PPAw1z7DRwoUW6maWh5SsnCcp` |
 | Bitcoin / BTC | `bc1qay9r9ujxhz28dae5kjuq4jfhdjj5e3xmn0mmqt` |
@@ -376,4 +376,3 @@ Open source since 2014 · [MIT License](LICENSE) · [Contributors](https://githu
 [pq-ci-recovery]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Recovery&label=CI&labelColor=171A1F&style=flat-square
 [pq-ci-network]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Networking&label=CI&labelColor=171A1F&style=flat-square
 [pq-ci-stress]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Stress&label=CI&labelColor=171A1F&style=flat-square
-[table-p2p]: https://img.shields.io/badge/DEFAULT%20P2P-7B2CBF?style=flat-square
