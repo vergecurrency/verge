@@ -507,6 +507,7 @@ fMineBlocksOnDemand = false;
 checkpointData = {
 {
 {0, uint256S("000005e0bb94e3a30a565d1a14ad95a189d47ca45c5bbbe48ee7a32eab8cb980")},
+{70000, uint256S("3c67db91b246ff41279c39fe4d0f6f6f82fbd9354fdbad20100d4e874416b273")},
 }
 };
 
