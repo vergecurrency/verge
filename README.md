@@ -1,43 +1,28 @@
-<!-- Verge Core | shared visual identity from vergecurrency/.github -->
-<p align="center">
-  <a href="https://vergecurrency.com"><img src="https://raw.githubusercontent.com/vergecurrency/.github/main/profile/assets/header.svg" alt="Verge Currency - decentralized, open source, built to evolve" width="100%"></a>
+<!-- Banner and buttons use vergecurrency.com's artwork, Space Grotesk, and JetBrains Mono. -->
+<h1><img src="doc/assets/readme-hero.webp" alt="Verge Core · XVG full node and wallet" width="100%"></h1>
+
+The reference implementation of the Verge blockchain, with hybrid staking, post-quantum payments, and encrypted messaging.
+
+<p>
+  <a href="https://github.com/vergecurrency/verge/releases"><img src="doc/assets/readme-download.png" alt="Download Verge Core" width="124" height="40"></a>
+  <a href="https://vergecurrency.com"><img src="doc/assets/readme-website.png" alt="Official website" width="112" height="40"></a>
+  <a href="https://mempool.vergecurrency.com"><img src="doc/assets/readme-explorer.png" alt="Mainnet block explorer" width="157" height="40"></a>
 </p>
 
-<h1 align="center">VERGE CORE</h1>
+[![master branch][badge-branch]](https://github.com/vergecurrency/verge/tree/master)
+[![master CI status][badge-ci]](https://github.com/vergecurrency/verge/actions/workflows/check-commit.yml?query=branch%3Amaster)
+[![MIT license][badge-license]](LICENSE)
+[![Verge Core release downloads][badge-downloads]](https://github.com/vergecurrency/verge/releases)
 
-<p align="center"><strong>THE XVG FULL NODE // WALLET // POST-QUANTUM DEVELOPMENT</strong><br>
-The reference implementation of the Verge blockchain, building the next chapter of XVG with hybrid staking, post-quantum payments, and encrypted messaging.</p>
-
-<p align="center">
-  <a href="https://github.com/vergecurrency/verge/tree/master"><img src="https://img.shields.io/badge/branch-master-9D4EDD?style=for-the-badge&amp;labelColor=0D0221" alt="master branch"></a>
-  <a href="https://github.com/vergecurrency/verge/actions/workflows/check-commit.yml?query=branch%3Amaster"><img src="https://github.com/vergecurrency/verge/actions/workflows/check-commit.yml/badge.svg?branch=master" alt="master CI status"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-05D9E8?style=for-the-badge&amp;labelColor=0D0221" alt="MIT license"></a>
-  <a href="https://github.com/vergecurrency/verge/releases"><img src="https://img.shields.io/github/downloads/vergecurrency/verge/total?style=for-the-badge&amp;labelColor=0D0221&amp;color=FF2A6D&amp;label=downloads" alt="Verge Core release downloads"></a>
-</p>
-
-<p align="center">
-  <a href="https://vergecurrency.com"><img src="https://raw.githubusercontent.com/vergecurrency/.github/main/profile/assets/link-website.svg" alt="Official website"></a>
-  <a href="https://github.com/vergecurrency/verge/releases"><img src="https://raw.githubusercontent.com/vergecurrency/.github/main/profile/assets/link-download.svg" alt="Wallet releases"></a>
-  <a href="https://mempool.vergecurrency.com"><img src="https://raw.githubusercontent.com/vergecurrency/.github/main/profile/assets/link-explorer.svg" alt="Mainnet block explorer"></a>
-</p>
-
-<p align="center">
-  <a href="#network-status">NETWORK STATUS</a> &nbsp;//&nbsp;
-  <a href="#post-quantum-test-coverage">PQ TESTS</a> &nbsp;//&nbsp;
-  <a href="#post-quantum-payments">PQ PAYMENTS</a> &nbsp;//&nbsp;
-  <a href="#hybrid-proof-of-stake">PQ STAKING</a> &nbsp;//&nbsp;
-  <a href="#pq-secure-messaging">PQ SMSG</a> &nbsp;//&nbsp;
-  <a href="#get-started">GET STARTED</a> &nbsp;//&nbsp;
-  <a href="#build-from-source">BUILD</a>
-</p>
+[Get started](#get-started) · [Network status](#network-status) · [PQ tests](#post-quantum-test-coverage) · [PQ payments](#post-quantum-payments) · [Staking](#hybrid-proof-of-stake) · [Messaging](#pq-secure-messaging) · [Build](#build-from-source) · [Development libraries](#development-libraries)
 
 ---
 
-## Post-Quantum Test Coverage
+## Post-quantum test coverage
 
-**11 dedicated PQ validation lanes // from individual signatures to a 1,000-bond staking wallet.** Cryptography, multisig, payments, wallets, messaging, and consensus are exercised by automated tests, not just compilation.
+**11 dedicated PQ test groups**, from individual signatures to a 1,000-bond staking wallet. Automated tests cover cryptography, multisig, payments, wallets, messaging, and consensus.
 
-| ![PQ test][table-pq-test] | ![What it verifies][table-pq-checks] | ![Live CI result][table-pq-result] |
+| PQ test | What it verifies | Live CI result |
 | :-- | :-- | :-- |
 | [**Cryptography**](src/test/pos_pqcrypto_tests.cpp) | NIST ACVP vectors, ML-DSA-44 signing, hybrid key/domain binding, concurrent signing, and encrypted keys | [![Cryptography result][pq-ci-crypto]][pq-ci-runs] |
 | [**PQ multisig**](src/test/pos_pqcrypto_tests.cpp) | Canonical policies, 1/2/5-of-5 thresholds, partial-signature merging, malformed signatures, and replay rejection | [![Multisig result][pq-ci-multisig]][pq-ci-runs] |
@@ -55,11 +40,11 @@ The reference implementation of the Verge blockchain, building the next chapter 
 
 Each [PQ workflow run][pq-ci-runs] publishes commit-tagged JSON results, test reports, readable summaries, and diagnostic logs. The [test runner](test/pq_test_runner.py) lists the exact unit suites and functional regressions behind every row. These results demonstrate regression coverage, not a guarantee that software is free of vulnerabilities.
 
-## Network Status
+## Network status
 
 Verge transitions directly from PoW to public, stake-weighted PQ PoS at each network's configured height. PoS blocks and checkpoint votes require both Schnorr and ML-DSA-44 signatures.
 
-| ![Network][table-network] | ![PQ spending / bond rules][table-bond-rules] | ![PoS transition][table-pos-transition] | ![Purpose][table-purpose] |
+| Network | PQ spending / bond rules | PoS transition | Purpose |
 | :-- | :-- | :-- | :-- |
 | **Mainnet** | Active from height **9,759,120** | Height **9,780,000** | Production PoW-to-PQ-PoS transition |
 | **Testnet** | Active from height **1** | Height **5,000** | Public PoW-to-PoS transition and PQ testing |
@@ -71,21 +56,15 @@ Public testnet pays 500,000 test XVG per PoW block at heights 1 through 4,999. F
 
 The implementation and activation parameters are defined in [chainparams.cpp](src/chainparams.cpp). The [PoS/PQ consensus specification](doc/PQPoS-Consensus.md) documents the protocol, formats, and operational requirements.
 
-### Reorganization Protection
+### Reorganization protection
 
 Until the local active chain reaches the final PoW block, automatic branch switches may disconnect at most **6 blocks from the local tip**. A candidate that already includes PoS blocks must obey the same limit and have at least the local tip’s cumulative PoW work. Initial synchronization and active-chain extensions can continue across the transition. `preciousblock` and `reconsiderblock` cannot bypass the limit.
 
 Once the local chain reaches the final PoW height, PoS fork choice governs branch selection and finalized checkpoints protect history. `getblockchaininfo` reports the active protection mode and protected height and hash. `maxreorgdepth` is null in `pos-finality` mode.
 
-## The Next Chapter Of Verge
+## The next chapter of Verge
 
-<p align="center">
-  <img src="https://img.shields.io/badge/PQ%20payments-ML--DSA--44-05D9E8?style=for-the-badge&amp;labelColor=0D0221" alt="PQ payments using ML-DSA-44">
-  <img src="https://img.shields.io/badge/PQ%20staking-Schnorr%20%2B%20ML--DSA--44-FF2A6D?style=for-the-badge&amp;labelColor=0D0221" alt="Hybrid Schnorr and ML-DSA-44 staking">
-  <img src="https://img.shields.io/badge/PQ%20messaging-ML--KEM--768-9D4EDD?style=for-the-badge&amp;labelColor=0D0221" alt="PQ messaging using ML-KEM-768">
-</p>
-
-| ![Layer][table-layer] | ![What this branch adds][table-features] |
+| Layer | Verge Core support |
 | :-- | :-- |
 | **Payments** | Native PQ outputs, ML-DSA-44 spending, PQ receiving and change, and native PQ multisig |
 | **Staking** | Bonded, stake-weighted public eligibility with hybrid Schnorr + ML-DSA-44 block and vote authentication |
@@ -97,13 +76,13 @@ Once the local chain reaches the final PoW height, PoS fork choice governs branc
 
 Post-quantum cryptography protects the operations that actually use it. Legacy coins are not automatically converted, and cryptography does not eliminate network outages, stake concentration, software defects, or metadata exposure.
 
-## Post-Quantum Payments
+## Post-quantum payments
 
-### One Wallet, Two Generations Of Addresses
+### One wallet, two generations of addresses
 
 PQ coin addresses use **Bech32m** encoding with network-specific prefixes:
 
-| ![Network][table-network] | ![PQ coin address starts with][table-pq-prefix] |
+| Network | PQ coin address starts with |
 | :-- | :-- |
 | Mainnet | `vergeqx1` |
 | Testnet | `vergeqxtest1` |
@@ -113,13 +92,13 @@ These are native PQ destinations, not SegWit addresses. Both single-key destinat
 
 **In Verge-Qt:** select the PQ option on the **Receive** tab. Where PQ rules are active, a newly created wallet defaults to PQ receiving and change. Existing wallets retain their legacy keys and transaction history.
 
-### One Phrase For PQ Receiving And Change
+### One phrase for PQ receiving and change
 
 New wallets store a **24-word recovery phrase** in `wallet.dat`. New single-key PQ receiving addresses, change addresses, and the destination used by **Move legacy balance to PQ** derive from that wallet's active PQ seed. Upgrading an existing wallet does not change its legacy balances or convert older independent PQ keys.
 
 On a trusted local console, `getwalletinfo` shows nonsecret PQ seed status. `getpqhdseed` reveals the secret phrase after unlock if the wallet is encrypted. To restore automatic derivation, use `setpqhdseed` with the original **18- or 24-word** phrase and account on the same network. This supports vergexvr's 18-word phrases without an extra seed passphrase. See [recovery instructions and rescan limits](RPC.md#mnemonic-recovery).
 
-### StealthPQ Receiving Codes
+### StealthPQ receiving codes
 
 [StealthPQ](doc/pq-stealth-addresses.md) lets you share one reusable code and receive each payment at a fresh PQ address. Mainnet codes begin with **`vergespqmain`**. The wallet enables StealthPQ alongside regular PQ addresses when bonding opens at block **9,759,120**.
 
@@ -129,7 +108,7 @@ The reusable code stays off chain. Amounts and individual destinations remain pu
 
 Services issuing a fresh PQ address per invoice can use the [independent PQ address pool](contrib/pq-address-pool/README.md). The issuer holds public addresses and keeps a durable allocation record. The signing wallet holds the spending keys.
 
-### Move Legacy Balance To PQ
+### Move legacy balance to PQ
 
 The **Move legacy balance to PQ** action creates an on-chain transaction to a wallet-owned PQ destination. The destination appears in the address book and migration request history, so ownership and the transaction can be inspected afterward.
 
@@ -138,15 +117,15 @@ Migration requires spendable coins, the applicable transaction fees, an unlocked
 > [!WARNING]
 > **Back up after the PQ seed exists.** A complete `wallet.dat` backup containing that seed can recover later addresses derived from it; a backup taken before seed creation cannot. The phrase is not a full wallet backup: legacy and independent PQ keys, StealthPQ profiles, messaging identities, staking records, and address labels are separate. Keep full backups and never run duplicate copies of active staking credentials simultaneously.
 
-## Hybrid Proof Of Stake
+## Hybrid proof of stake
 
-### Permissionless Participation
+### Permissionless participation
 
 There is no centrally approved validator list. Anyone who satisfies the bond and consensus rules can participate. Producer selection is weighted by **eligible XVG value**, not by wallet, node, or bond count.
 
 The PQ mode uses public, deterministic stake-weighted eligibility instead of an elliptic-curve VRF. This avoids that classical cryptographic dependency, but the resulting producer schedule is publicly predictable. Block authorizations and checkpoint votes require both Schnorr and ML-DSA-44 signatures.
 
-| ![Parameter][table-parameter] | ![Current testnet / regtest setting][table-setting] |
+| Parameter | Current testnet / regtest setting |
 | :-- | :-- |
 | Minimum bond | **1,000 XVG** |
 | Bond maturity | **720 blocks** |
@@ -161,7 +140,7 @@ The PQ mode uses public, deterministic stake-weighted eligibility instead of an 
 
 **Manual control:** `createbond` creates and broadcasts a bond even while automatic staking is disabled. It is not a queued transaction waiting for the staking toggle.
 
-| ![RPC][table-rpc] | ![Purpose][table-purpose] |
+| RPC | Purpose |
 | :-- | :-- |
 | `getposinfo` | Network stake, snapshots, slot occupancy, peers, justification, and finality |
 | `getstakinginfo` | This wallet's staking policy, owned bonds, and eligible value |
@@ -171,9 +150,11 @@ The PQ mode uses public, deterministic stake-weighted eligibility instead of an 
 
 Staking requires an online, synchronized node and access to its signing keys. Disabling staking or closing the wallet **does not unbond its funds or remove eligible bonds from snapshots**. Missed producers leave empty slots. If sufficient eligible voting weight is unavailable, finality pauses even if other producers continue building blocks. A transaction's confirmation badge is not a finality certificate.
 
-## PQ Secure Messaging
+## PQ secure messaging
 
-### A Chatkey, Not A Coin Address
+<a name="a-chatkey-not-a-coin-address"></a>
+
+### Chatkey format
 
 **SMSG** provides paid, encrypted wallet-to-wallet messaging. Create an identity through **Messages > My Chatkeys**, complete the wallet backup, and share the generated chatkey:
 
@@ -183,7 +164,7 @@ QXchat1...
 
 The send dialog has **one recipient field for the complete chatkey**. It contains the public identity and network information needed to derive the routing address; users do not need to split it into an address and a public key. A messaging chatkey is distinct from a `vergeqx1` PQ coin address.
 
-| ![Protection][table-protection] | ![Implementation][table-implementation] |
+| Protection | Implementation |
 | :-- | :-- |
 | Key establishment | **ML-KEM-768 + ephemeral secp256k1 ECDH** |
 | Message encryption | **HKDF-SHA256 + AES-256-GCM** |
@@ -202,7 +183,7 @@ Message funding uses the wallet's ordinary spendable coins, separately from the 
 Verge-Qt enables SMSG by default. The daemon leaves it disabled by default for infrastructure operators; opt in with `-smsg=1` or `smsg=1` in `verge.conf`. Compatible messaging peers must advertise PQ SMSG support. Running without wallet support does not provide message decryption or sending.
 
 <details>
-<summary><strong>Terminal workflow // PQ messaging on testnet</strong></summary>
+<summary><strong>PQ messaging on testnet from the terminal</strong></summary>
 
 Use an updated build with the PQ backend available. Unlock an encrypted wallet before generating messaging keys or sending. The wallet needs spendable funds for the message payment and transaction fee.
 
@@ -227,11 +208,11 @@ The values in capitals and the backup path are placeholders. See the [RPC refere
 
 </details>
 
-## Get Started
+## Get started
 
 **Download only from the [official releases](https://github.com/vergecurrency/verge/releases) or [official website](https://vergecurrency.com).** Select the build for your operating system and intended network, and follow the activation schedule above.
 
-| ![Program][table-program] | ![Role][table-role] |
+| Program | Role |
 | :-- | :-- |
 | `verge-qt` | Desktop wallet, balances, receiving, migration, staking, messaging, and RPC console |
 | `verged` | Headless full node for operators and services |
@@ -256,7 +237,7 @@ On macOS, install the application from its DMG into Applications before launchin
 
 Testnet uses a separate `testnet3` data directory. Regtest uses `regtest`. Use a dedicated `-datadir` when running separate instances; do not open one wallet or data directory in multiple processes. Testnet coins have no mainnet value.
 
-| ![Network][table-network] | ![Default P2P][table-p2p] | ![Default RPC][table-rpc-port] |
+| Network | ![Default P2P][table-p2p] | Default RPC |
 | :-- | --: | --: |
 | Mainnet | `21102` | `20102` |
 | Testnet | `21104` | `20104` |
@@ -264,11 +245,11 @@ Testnet uses a separate `testnet3` data directory. Regtest uses `regtest`. Use a
 
 Local RPC clients use cookie authentication. For remote access, use [`rpcauth`](share/rpcauth/README.md), restrict `rpcbind` and `rpcallowip`, and keep RPC behind a firewall. Never expose a wallet RPC endpoint directly to the public internet.
 
-## Build From Source
+## Build from source
 
 The main node uses **Autotools + Make**. Use the platform instructions and CI recipes for the selected architecture; there is no top-level CMake build for Verge Core.
 
-| ![Build target in CI][table-build-target] | ![Architecture][table-architecture] | ![Instructions][table-instructions] |
+| Build target in CI | Architecture | Instructions |
 | :-- | :-- | :-- |
 | Ubuntu 24.04 / 26.04 | x86_64 | [Unix](doc/build-unix.md) |
 | Raspberry Pi / Ubuntu ARM | aarch64 | [ARM64](doc/build-pi-aarch64.md) |
@@ -280,7 +261,7 @@ The main node uses **Autotools + Make**. Use the platform instructions and CI re
 The core supports C++14, with `--enable-cxx17` available; Qt 6 requires C++17. Wallet-enabled builds use Berkeley DB, and release builds use 4.8 for wallet compatibility. GUI builds also need Qt and their selected optional components. See [dependencies](doc/dependencies.md), [depends](depends/README.md), and the [current CI workflow](.github/workflows/check-commit.yml).
 
 <details>
-<summary><strong>Linux x86_64 // headless wallet-enabled build with pinned dependencies</strong></summary>
+<summary><strong>Headless wallet build for Linux x86_64 with pinned dependencies</strong></summary>
 
 Install the platform prerequisites from the Unix build notes first. This builds `verged` and command-line tools without the Qt GUI; `NO_QT=1` does not disable the wallet.
 
@@ -316,7 +297,7 @@ python3 test/functional/test_runner.py
 
 The [functional test directory](test/functional) includes PoW-to-PoS activation, snapshots, fork choice, finality, unbonding, restart/reindex recovery, PQ spending, and PQ SMSG scenarios. Passing tests is not a replacement for independent consensus and cryptographic review.
 
-## The Existing XVG Chain
+## The existing XVG chain
 
 Before its configured PoS transition, Verge remains a multi-algorithm PoW chain using **Scrypt, X17, Lyra2REv2, Myr-Groestl, and Blake2s**, with a 30-second target spacing. PoS does not replace or rewrite that history.
 
@@ -324,9 +305,9 @@ The historical issuance schedule reached zero block subsidy after height **7,200
 
 For the detailed historical subsidy schedule, see [GetBlockSubsidy](src/validation.cpp). Mining configuration belongs to the PoW phase; the staking toggle and bond lifecycle are separate from PoW mining.
 
-## Documentation And Infrastructure
+## Documentation and infrastructure
 
-| ![Resource][table-resource] | ![Link][table-link] |
+| Resource | Link |
 | :-- | :-- |
 | PoS / PQ protocol | [Consensus specification](doc/PQPoS-Consensus.md) |
 | Node and wallet commands | [RPC reference](RPC.md) |
@@ -339,24 +320,32 @@ For the detailed historical subsidy schedule, see [GetBlockSubsidy](src/validati
 
 Explorers and other integrations need support for the active transaction formats and PoS block extensions. A working legacy integration does not automatically understand PQ destinations or distinguish confirmations from checkpoint finality.
 
-## Community And Contributions
+### Development libraries
 
-<p align="center">
-  <a href="https://x.com/vergecurrency"><img src="https://raw.githubusercontent.com/vergecurrency/.github/main/profile/assets/link-x.svg" alt="Follow Verge on X"></a>
-  <a href="https://discord.gg/vergecurrency"><img src="https://raw.githubusercontent.com/vergecurrency/.github/main/profile/assets/link-discord.svg" alt="Join Verge on Discord"></a>
-  <a href="https://t.me/officialxvg"><img src="https://raw.githubusercontent.com/vergecurrency/.github/main/profile/assets/link-telegram.svg" alt="Join Verge on Telegram"></a>
-</p>
+| Library | Use |
+| :-- | :-- |
+| [`bitcore-lib-xvg`](https://github.com/vergecurrency/bitcore-lib-xvg) · [npm](https://www.npmjs.com/package/bitcore-lib-xvg) | JavaScript tools for deriving keys, working with Verge addresses, and building transactions offline. Requires Node.js 22.12 or later. Install with `npm install bitcore-lib-xvg`. |
+| [`@vergecurrency/nodejs-verge`](https://github.com/vergecurrency/nodejs-verge) | Verge Core RPC client for JavaScript and TypeScript. |
+| [`verge-python3`](https://github.com/vergecurrency/verge-python3) | Verge Core RPC client for Python. |
+| [`php-verge`](https://github.com/vergecurrency/php-verge) | Verge Core RPC client for PHP. |
+| [`verge-ruby-client`](https://github.com/vergecurrency/verge-ruby-client) | Verge Core RPC client for Ruby. |
+
+See the [developer portal](https://vergecurrency.com/developers/) for setup instructions and examples.
+
+## Community and contributions
+
+[X](https://x.com/vergecurrency) · [Discord](https://discord.gg/vergecurrency) · [Telegram](https://t.me/officialxvg)
 
 Verge is community-driven and open source. Read the [contribution guide](CONTRIBUTING.md), open a focused pull request, or report a reproducible non-security bug through the [issue tracker](https://github.com/vergecurrency/verge/issues).
 
 **Report suspected vulnerabilities privately** to [contact@vergecurrency.com](mailto:contact@vergecurrency.com). Do not publish exploit details, wallet secrets, RPC credentials, or private logs in an issue.
 
 <details>
-<summary><strong>Support development // acknowledgments</strong></summary>
+<summary><strong>Donations and acknowledgments</strong></summary>
 
 Donations support the open-source development effort:
 
-| ![Network][table-network] | ![Donation address][table-donation] |
+| Network | Donation address |
 | :-- | :-- |
 | Verge / XVG | `DDd1pVWr8PPAw1z7DRwoUW6maWh5SsnCcp` |
 | Bitcoin / BTC | `bc1qay9r9ujxhz28dae5kjuq4jfhdjj5e3xmn0mmqt` |
@@ -365,46 +354,24 @@ Thanks to Sunerok, CryptoRekt, MKinney, BearSylla, Hypermist, Pallas1, FuzzBawls
 
 </details>
 
-<p align="center"><strong>OPEN SOURCE SINCE 2014 // BUILT BY THE COMMUNITY // XVG</strong><br>
-<a href="LICENSE">MIT License</a> &nbsp;&middot;&nbsp; <a href="https://github.com/vergecurrency/verge/graphs/contributors">Contributors</a> &nbsp;&middot;&nbsp; <a href="https://github.com/orgs/vergecurrency/repositories">Explore the ecosystem</a></p>
+---
 
-<p align="center"><img src="https://raw.githubusercontent.com/vergecurrency/.github/main/profile/assets/footer.svg" alt="Independent, decentralized, and open source since 2014" width="100%"></p>
+Open source since 2014 · [MIT License](LICENSE) · [Contributors](https://github.com/vergecurrency/verge/graphs/contributors) · [Explore the ecosystem](https://github.com/orgs/vergecurrency/repositories)
 
-<!-- Retrowave table headers; table contents remain native Markdown. -->
-[table-pq-test]: https://img.shields.io/badge/PQ%20TEST-B51756?style=flat-square
-[table-pq-checks]: https://img.shields.io/badge/WHAT%20IT%20VERIFIES-007F8B?style=flat-square
-[table-pq-result]: https://img.shields.io/badge/LIVE%20CI%20RESULT-7B2CBF?style=flat-square
+[badge-branch]: https://img.shields.io/badge/branch-master-363E48?style=flat-square&labelColor=171A1F
+[badge-ci]: https://github.com/vergecurrency/verge/actions/workflows/check-commit.yml/badge.svg?branch=master
+[badge-license]: https://img.shields.io/badge/license-MIT-236569?style=flat-square&labelColor=171A1F
+[badge-downloads]: https://img.shields.io/github/downloads/vergecurrency/verge/total?style=flat-square&labelColor=171A1F&color=854568&label=downloads
 [pq-ci-runs]: https://github.com/vergecurrency/verge/actions/workflows/pq-tests.yml?query=branch%3Amaster
-[pq-ci-crypto]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Cryptography&label=CI&labelColor=0D0221&style=flat-square
-[pq-ci-multisig]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Multisig&label=CI&labelColor=0D0221&style=flat-square
-[pq-ci-payments]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Payments&label=CI&labelColor=0D0221&style=flat-square
-[pq-ci-eligibility]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Eligibility&label=CI&labelColor=0D0221&style=flat-square
-[pq-ci-consensus]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Consensus&label=CI&labelColor=0D0221&style=flat-square
-[pq-ci-wallet]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Wallet&label=CI&labelColor=0D0221&style=flat-square
-[pq-ci-messaging]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Messaging&label=CI&labelColor=0D0221&style=flat-square
-[pq-ci-gui]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Qt%20Wallet&label=CI&labelColor=0D0221&style=flat-square
-[pq-ci-recovery]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Recovery&label=CI&labelColor=0D0221&style=flat-square
-[pq-ci-network]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Networking&label=CI&labelColor=0D0221&style=flat-square
-[pq-ci-stress]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Stress&label=CI&labelColor=0D0221&style=flat-square
-[table-network]: https://img.shields.io/badge/NETWORK-007F8B?style=flat-square
-[table-bond-rules]: https://img.shields.io/badge/PQ%20SPENDING%20%2F%20BOND%20RULES-7B2CBF?style=flat-square
-[table-pos-transition]: https://img.shields.io/badge/POS%20TRANSITION-B51756?style=flat-square
-[table-purpose]: https://img.shields.io/badge/PURPOSE-0D0221?style=flat-square
-[table-layer]: https://img.shields.io/badge/LAYER-B51756?style=flat-square
-[table-features]: https://img.shields.io/badge/WHAT%20THIS%20BRANCH%20ADDS-007F8B?style=flat-square
-[table-pq-prefix]: https://img.shields.io/badge/PQ%20COIN%20ADDRESS%20STARTS%20WITH-7B2CBF?style=flat-square
-[table-parameter]: https://img.shields.io/badge/PARAMETER-B51756?style=flat-square
-[table-setting]: https://img.shields.io/badge/CURRENT%20TESTNET%20%2F%20REGTEST%20SETTING-007F8B?style=flat-square
-[table-rpc]: https://img.shields.io/badge/RPC-7B2CBF?style=flat-square
-[table-protection]: https://img.shields.io/badge/PROTECTION-B51756?style=flat-square
-[table-implementation]: https://img.shields.io/badge/IMPLEMENTATION-007F8B?style=flat-square
-[table-program]: https://img.shields.io/badge/PROGRAM-7B2CBF?style=flat-square
-[table-role]: https://img.shields.io/badge/ROLE-007F8B?style=flat-square
+[pq-ci-crypto]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Cryptography&label=CI&labelColor=171A1F&style=flat-square
+[pq-ci-multisig]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Multisig&label=CI&labelColor=171A1F&style=flat-square
+[pq-ci-payments]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Payments&label=CI&labelColor=171A1F&style=flat-square
+[pq-ci-eligibility]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Eligibility&label=CI&labelColor=171A1F&style=flat-square
+[pq-ci-consensus]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Consensus&label=CI&labelColor=171A1F&style=flat-square
+[pq-ci-wallet]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Wallet&label=CI&labelColor=171A1F&style=flat-square
+[pq-ci-messaging]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Messaging&label=CI&labelColor=171A1F&style=flat-square
+[pq-ci-gui]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Qt%20Wallet&label=CI&labelColor=171A1F&style=flat-square
+[pq-ci-recovery]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Recovery&label=CI&labelColor=171A1F&style=flat-square
+[pq-ci-network]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Networking&label=CI&labelColor=171A1F&style=flat-square
+[pq-ci-stress]: https://img.shields.io/github/check-runs/vergecurrency/verge/master?nameFilter=PQ%20Stress&label=CI&labelColor=171A1F&style=flat-square
 [table-p2p]: https://img.shields.io/badge/DEFAULT%20P2P-7B2CBF?style=flat-square
-[table-rpc-port]: https://img.shields.io/badge/DEFAULT%20RPC-B51756?style=flat-square
-[table-build-target]: https://img.shields.io/badge/BUILD%20TARGET%20IN%20CI-B51756?style=flat-square
-[table-architecture]: https://img.shields.io/badge/ARCHITECTURE-7B2CBF?style=flat-square
-[table-instructions]: https://img.shields.io/badge/INSTRUCTIONS-007F8B?style=flat-square
-[table-resource]: https://img.shields.io/badge/RESOURCE-7B2CBF?style=flat-square
-[table-link]: https://img.shields.io/badge/LINK-007F8B?style=flat-square
-[table-donation]: https://img.shields.io/badge/DONATION%20ADDRESS-B51756?style=flat-square
