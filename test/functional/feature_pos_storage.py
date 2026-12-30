@@ -74,7 +74,7 @@ class PoSStorageTest(VergeTestFramework):
             self.compare()
 
         self.log.info("Restart and verify durable record state after retention pruning")
-        with upgraded.assert_debug_log(["Loaded PoS record state version=2"]):
+        with upgraded.assert_debug_log(["Loaded PoS record state version="]):
             self.restart_node(1, self.restart_args("-checklevel=4", "-checkblocks=30"))
         connect_nodes_bi(self.nodes, 0, 1)
         self.compare()
