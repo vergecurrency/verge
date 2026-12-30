@@ -5,6 +5,7 @@
 #include <qt/stealthpqreceiver.h>
 
 #include <interfaces/wallet.h>
+#include <qt/guiutil.h>
 #include <qt/optionsmodel.h>
 #include <qt/vergeunits.h>
 #include <qt/walletmodel.h>
@@ -58,12 +59,16 @@ void ShowReceiver(QWidget* parent, WalletModel& model)
     layout->addWidget(buttons);
 
     const auto display = [&] {
-        const auto text = profiles->currentData(Qt::UserRole + 1).toString();
         const bool locked = profiles->currentData(Qt::UserRole + 2).toBool();
+        const bool backup = profiles->currentData(Qt::UserRole + 3).toBool();
+        // Losing the only copy of a profile loses every payment made to its code.
+        const auto text = backup ? QString() : profiles->currentData(Qt::UserRole + 1).toString();
         if (code->toPlainText() != text) code->setPlainText(text);
-        copy->setText(locked ? QObject::tr("Unlock to view code") : QObject::tr("Copy receiving code"));
-        copy->setEnabled(locked || !text.isEmpty());
+        copy->setText(locked ? QObject::tr("Unlock to view code") : backup ? QObject::tr("Back up to view code") :
+            QObject::tr("Copy receiving code"));
+        copy->setEnabled(locked || backup || !text.isEmpty());
         code->setPlaceholderText(locked ? QObject::tr("Unlock the wallet to view this receiving code.") :
+            backup ? QObject::tr("Save a complete wallet backup to view this receiving code.") :
             profiles->count() ? QObject::tr("A confirmed registration is required.") :
             QObject::tr("This wallet has no registered codes."));
     };
@@ -82,9 +87,11 @@ void ShowReceiver(QWidget* parent, WalletModel& model)
             else if (entry.confirmations < 0) status = QObject::tr("Conflicted");
             else if (entry.confirmations == 0) status = entry.broadcast ? QObject::tr("Waiting for confirmation") : QObject::tr("Waiting to broadcast");
             else if (entry.locked) status = QObject::tr("Unlock wallet to view");
+            else if (entry.backup_required) status = QObject::tr("Back up wallet to view");
             profiles->addItem(status + " - " + id.left(16), id);
             profiles->setItemData(profiles->count() - 1, QString::fromStdString(entry.code), Qt::UserRole + 1);
             profiles->setItemData(profiles->count() - 1, entry.locked && entry.confirmations > 0, Qt::UserRole + 2);
+            profiles->setItemData(profiles->count() - 1, entry.backup_required && !entry.code.empty(), Qt::UserRole + 3);
         }
         const int index = profiles->findData(selected);
         if (index >= 0) profiles->setCurrentIndex(index);
@@ -96,6 +103,22 @@ void ShowReceiver(QWidget* parent, WalletModel& model)
         if (profiles->currentData(Qt::UserRole + 2).toBool()) {
             auto unlock = model.requestUnlock();
             if (unlock.isValid()) refresh(selected);
+            return;
+        }
+        if (profiles->currentData(Qt::UserRole + 3).toBool()) {
+            const QString title = QObject::tr("Back up StealthPQ code");
+            if (QMessageBox::question(&dialog, title, QObject::tr("Save a complete wallet backup before sharing this receiving code. "
+                "A recovery phrase or an older backup cannot restore payments made to it."),
+                QMessageBox::Save | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Save) return;
+            const QString filename = GUIUtil::getSaveFileName(&dialog, QObject::tr("Back up wallet for StealthPQ code"),
+                QStringLiteral("wallet-stealthpq-backup.dat"), QObject::tr("Wallet Data (*.dat)"), nullptr);
+            if (filename.isEmpty()) return;
+            if (!model.wallet().backupWallet(filename.toLocal8Bit().constData())) {
+                QMessageBox::critical(&dialog, QObject::tr("Backup failed"),
+                    QObject::tr("The code is saved in your wallet, but the backup failed. Choose a folder you can write to and try again."));
+                return;
+            }
+            refresh(selected);
             return;
         }
         refresh(selected);

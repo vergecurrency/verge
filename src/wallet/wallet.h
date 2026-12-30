@@ -776,6 +776,7 @@ private:
     StealthPQChildren m_spq_children GUARDED_BY(cs_KeyStore);
     std::map<uint256, stealthpq::Bytes> m_spq_crypted_profiles GUARDED_BY(cs_KeyStore);
     std::map<uint256, stealthpq::Bytes> m_spq_crypted_children GUARDED_BY(cs_KeyStore);
+    std::set<uint256> m_spq_backed_up GUARDED_BY(cs_wallet); // Registrations included in a successful full backup.
     CKeyingMaterial m_spq_view_key GUARDED_BY(cs_KeyStore);
     bool m_spq_scan_pending GUARDED_BY(cs_wallet){false};
     bool EncryptStealthPQRecords(WalletBatch& batch, const CKeyingMaterial& view_key);
@@ -1003,6 +1004,7 @@ public:
     bool LoadStealthPQProfile(const uint256& txid, const stealthpq::Profile& profile);
     bool LoadStealthPQChild(const uint256& id, const stealthpq::Child& child);
     bool LoadCryptedStealthPQRecord(const uint256& id, bool profile, stealthpq::Bytes record);
+    void LoadStealthPQBackup(const uint256& txid);
     bool CatchUpStealthPQ();
     stealthpq::ScanStatus GetStealthPQScanStatus() const;
     bool StealthPQScanNeedsUnlock() const;

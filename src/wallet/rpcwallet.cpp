@@ -5294,8 +5294,10 @@ static UniValue liststealthpqcodes(const JSONRPCRequest& request)
     if (!EnsureWalletIsAvailable(wallet.get(), request.fHelp)) return NullUniValue;
     const bool single = request.strMethod == "getstealthpqcode";
     if (request.fHelp || request.params.size() != (single ? 1U : 0U)) throw std::runtime_error(single ?
-        "getstealthpqcode \"txid\"\nReturn the registration status and, after confirmation, its reusable code.\n" :
-        "liststealthpqcodes\nReturn this wallet's registrations and confirmed receiving codes.\n");
+        "getstealthpqcode \"txid\"\nReturn the registration status and, after confirmation, its reusable code.\n"
+        "Make a full wallet backup before sharing the code if backup_required is true.\n" :
+        "liststealthpqcodes\nReturn this wallet's registrations and confirmed receiving codes.\n"
+        "Make a full wallet backup before sharing a code if its backup_required is true.\n");
     wallet->BlockUntilSyncedToCurrentChain();
     const uint256 txid = single ? ParseHashV(request.params[0], "txid") : uint256{};
     UniValue result(UniValue::VARR);
@@ -5310,6 +5312,7 @@ static UniValue liststealthpqcodes(const JSONRPCRequest& request)
         else if (registration.confirmations == 0) status = registration.broadcast ? "pending" : "unbroadcast";
         else if (registration.locked) status = "locked";
         item.pushKV("status", status);
+        item.pushKV("backup_required", registration.backup_required);
         if (!registration.code.empty()) item.pushKV("code", registration.code);
         if (single) return item;
         result.push_back(item);

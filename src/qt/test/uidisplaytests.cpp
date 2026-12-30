@@ -879,6 +879,116 @@ catch (const std::exception& error)
     QFAIL(error.what());
 }
 
+void UIDisplayTests::stealthPQCodeRequiresBackup() try
+{
+    if (!pos::experimental::MLDSA44Available()) QSKIP("ML-DSA-44 is unavailable");
+    struct RestoreNetwork {
+        std::string network;
+        ~RestoreNetwork() { SelectParams(network); }
+    } restore{Params().NetworkIDString()};
+    TestChain100Setup chain;
+    ScopedPoSBondRulesHeight activation(1);
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    const fs::path directory = fs::path(temporary.path().toStdString()) / "wallet";
+    fs::create_directories(directory);
+    auto wallet = std::make_shared<CWallet>("stealthpq-backup", WalletDatabase::Create(directory));
+    WalletDatabaseCleanup cleanup{wallet};
+    bool first_run = false;
+    QVERIFY(wallet->LoadWallet(first_run) == DBErrors::LOAD_OK);
+    wallet->SetBroadcastTransactions(false);
+
+    // Confirm a registration that no backup includes.
+    stealthpq::Profile profile;
+    pos::experimental::MLDSA44Key root;
+    CScript registration;
+    QVERIFY(wallet->GeneratePQKey(profile.root));
+    QVERIFY(wallet->GetPQKey(profile.root, root));
+    QVERIFY(stealthpq::CreateProfile("regtest", root, profile, registration));
+    CMutableTransaction setup;
+    setup.vout.emplace_back(0, registration);
+    {
+        LOCK2(cs_main, wallet->cs_wallet);
+        CWalletTx wtx(wallet.get(), MakeTransactionRef(setup));
+        wtx.SetMerkleBranch(chainActive.Tip(), 1);
+        QVERIFY(wallet->AddToWallet(wtx, true, &profile));
+    }
+    const auto listed = wallet->ListStealthPQCodes();
+    QCOMPARE(listed.size(), size_t{1});
+    QVERIFY(listed[0].backup_required && !listed[0].code.empty());
+    const auto expected = QString::fromStdString(listed[0].code);
+
+    auto node = interfaces::MakeNode();
+    OptionsModel options(*node);
+    WalletModel model(interfaces::MakeWallet(wallet), *node, nullptr, &options);
+    enum Step { DECLINE, CANCEL_FILE, FAIL, SAVE, COPY, DONE } step = DECLINE;
+    QStringList problems;
+    const auto expect = [&](bool condition, const char* what) { if (!condition) problems << QString("%1: %2").arg(int(step)).arg(what); };
+    const QString backup = temporary.path() + "/backup.dat";
+    QApplication::clipboard()->clear();
+    int ticks = 0;
+    bool clicked = false;
+    bool saw_failure = false;
+    QTimer driver;
+    driver.setInterval(10);
+    QObject::connect(&driver, &QTimer::timeout, [&] {
+        QWidget* modal = QApplication::activeModalWidget();
+        if (!modal) return;
+        if (++ticks > 1000) {
+            expect(false, "timed out");
+            qobject_cast<QDialog*>(modal)->reject();
+        } else if (auto* box = qobject_cast<QMessageBox*>(modal)) {
+            if (box->windowTitle() == "Backup failed") {
+                expect(step == FAIL, "backup failed");
+                saw_failure = true;
+                box->accept();
+            } else {
+                box->button(step == DECLINE ? QMessageBox::Cancel : QMessageBox::Save)->click();
+            }
+        } else if (auto* file = qobject_cast<QFileDialog*>(modal)) {
+            if (step == CANCEL_FILE) {
+                file->reject();
+                return;
+            }
+            if (QWidget* focused = file->focusWidget()) focused->clearFocus();
+            // Copying a wallet over itself must fail.
+            file->selectFile(step == FAIL ? QString::fromStdString((directory / "wallet.dat").string()) : backup);
+            file->setOption(QFileDialog::DontConfirmOverwrite, true);
+            static_cast<QDialog*>(file)->accept();
+        } else if (auto* code = modal->findChild<QPlainTextEdit*>("StealthPQReceivingCode")) {
+            auto* copy = modal->findChild<QPushButton*>("StealthPQCopy");
+            if (clicked) {
+                const bool saved = step >= SAVE;
+                expect(code->toPlainText() == (saved ? expected : QString()), "code visibility");
+                expect(wallet->ListStealthPQCodes()[0].backup_required == !saved, "backup state");
+                expect(QApplication::clipboard()->text() == (step == COPY ? expected : QString()), "clipboard");
+                step = Step(step + 1);
+                clicked = false;
+            }
+            if (step == DONE) {
+                static_cast<QDialog*>(modal)->reject();
+                return;
+            }
+            expect(copy->isEnabled(), "button enabled");
+            expect(copy->text() == (step == COPY ? "Copy receiving code" : "Back up to view code"), "button text");
+            clicked = true;
+            // Deliver later so the timer can drive the nested dialogs.
+            QMetaObject::invokeMethod(copy, "click", Qt::QueuedConnection);
+        }
+    });
+    driver.start();
+    stealthpq::ShowReceiver(nullptr, model);
+    driver.stop();
+    QVERIFY2(problems.isEmpty(), qPrintable(problems.join("; ")));
+    QCOMPARE(int(step), int(DONE));
+    QVERIFY(saw_failure);
+    QVERIFY(fs::exists(fs::path(backup.toStdString())));
+}
+catch (const std::exception& error)
+{
+    QFAIL(error.what());
+}
+
 void UIDisplayTests::stealthPQSendFlow()
 {
     if (!pos::experimental::MLDSA44Available()) QSKIP("ML-DSA-44 is unavailable");

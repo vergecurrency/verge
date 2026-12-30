@@ -5035,6 +5035,12 @@ bool CWallet::LoadCryptedStealthPQRecord(const uint256& id, bool profile, stealt
     return !id.IsNull() && records.emplace(id, std::move(record)).second;
 }
 
+void CWallet::LoadStealthPQBackup(const uint256& txid)
+{
+    LOCK(cs_wallet);
+    m_spq_backed_up.insert(txid);
+}
+
 bool CWallet::EncryptStealthPQRecords(WalletBatch& batch, const CKeyingMaterial& view_key)
 {
     LOCK(cs_KeyStore);
@@ -5168,7 +5174,7 @@ std::vector<stealthpq::Registration> CWallet::ListStealthPQCodes() const
         const int depth = it->second.GetDepthInMainChain(index);
         result.push_back({txid, depth, depth > 0 && index && profile ?
             stealthpq::ReceivingCode(Params(), index->nHeight, *profile) : std::string{},
-            !profile, depth == 0 && mempool.exists(txid), it->second.isAbandoned()});
+            !profile, depth == 0 && mempool.exists(txid), it->second.isAbandoned(), !m_spq_backed_up.count(txid)});
     };
     const bool cold_locked = IsCrypted() && m_spq_view_key.empty();
     for (const auto& entry : m_spq_profiles) append(entry.first, cold_locked ? nullptr : &entry.second);
@@ -6480,7 +6486,13 @@ bool CWallet::BackupWallet(const std::string& strDest)
         if (!EnsurePQHDSeed() || !TopUpPQHDPool(0, DEFAULT_KEYPOOL_SIZE) || !TopUpPQKeyPool()) return false;
     }
     if (!database->Backup(strDest, /*clean_copy=*/IsCrypted())) return false;
-    if (m_pq_internal_pool.empty() && m_pq_hd_seeds.empty()) return true;
+    std::set<uint256> registrations;
+    {
+        LOCK(cs_KeyStore);
+        for (const auto& entry : m_spq_profiles) registrations.insert(entry.first);
+        for (const auto& entry : m_spq_crypted_profiles) registrations.insert(entry.first);
+    }
+    if (m_pq_internal_pool.empty() && m_pq_hd_seeds.empty() && registrations.empty()) return true;
     // Only keys already present in the successful full backup become eligible.
     WalletBatch batch(*database);
     if (!batch.TxnBegin()) return false;
@@ -6498,7 +6510,14 @@ bool CWallet::BackupWallet(const std::string& strDest)
             return false;
         }
     }
+    for (const auto& txid : registrations) {
+        if (!m_spq_backed_up.count(txid) && !batch.WriteStealthPQBackup(txid)) {
+            batch.TxnAbort();
+            return false;
+        }
+    }
     if (!batch.TxnCommit(true)) { batch.TxnAbort(); return false; }
+    m_spq_backed_up.insert(registrations.begin(), registrations.end());
     for (auto& item : m_pq_internal_pool) item.second = true;
     for (auto& item : m_pq_hd_seeds) item.second.chain.backed_up = 1;
     return true;
