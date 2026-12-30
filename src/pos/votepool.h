@@ -6,6 +6,7 @@
 #define VERGE_POS_VOTEPOOL_H
 
 #include <pos/primitives.h>
+#include <amount.h>
 #include <sync.h>
 
 #include <cstddef>
@@ -18,6 +19,9 @@
 namespace pos {
 
 class State;
+
+// Local relay policy. A head refresh contributes zero additional checkpoint weight.
+CAmount NewCheckpointWeight(const State& state, const CheckpointVote& vote);
 
 static constexpr size_t MAX_VOTE_POOL_ENTRIES = 4096;
 static constexpr size_t MAX_VOTE_POOL_BYTES = 2 * 1024 * 1024;
@@ -51,10 +55,11 @@ struct PoolStats {
 class VotePool {
 public:
     VotePoolResult Add(const CheckpointVote& vote,
-                       VoteEquivocationEvidence* detected = nullptr);
+                       VoteEquivocationEvidence* detected = nullptr,
+                       CAmount new_checkpoint_weight = 0);
     bool Get(const uint256& hash, CheckpointVote& vote) const;
     bool GetForBond(const COutPoint& bond, CheckpointVote& vote) const;
-    bool HasCapacity(size_t serialized_size) const;
+    bool HasCapacity(size_t serialized_size, CAmount new_checkpoint_weight = 0) const;
     bool Exists(const uint256& hash) const;
     std::vector<CheckpointVote> GetVotes(size_t maximum,
         const std::function<bool(const CheckpointVote&)>& usable = {},
@@ -72,10 +77,14 @@ private:
         CheckpointVote vote;
         size_t serialized_size{0};
         uint64_t sequence{0};
+        CAmount new_checkpoint_weight{0};
     };
 
+    using Votes = std::map<uint256, Entry>;
+    bool Fits(size_t size) const EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    Votes::const_iterator FindEviction(size_t size, CAmount weight) const EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     mutable CCriticalSection m_mutex;
-    std::map<uint256, Entry> m_votes GUARDED_BY(m_mutex);
+    Votes m_votes GUARDED_BY(m_mutex);
     std::map<COutPoint, uint256> m_by_bond GUARDED_BY(m_mutex);
     size_t m_bytes GUARDED_BY(m_mutex){0};
     uint64_t m_next_sequence GUARDED_BY(m_mutex){0};

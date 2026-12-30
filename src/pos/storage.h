@@ -8,16 +8,22 @@
 #include <pos/state.h>
 
 #include <set>
+#include <stdexcept>
 
 class CDBBatch;
 class CDBWrapper;
 
 namespace pos {
 
-static constexpr uint32_t STATE_DB_VERSION = 2;
+static constexpr uint32_t STATE_DB_VERSION = 3;
 static constexpr char LEGACY_STATE_DB_KEY = 'P';
 static constexpr char STATE_DB_METADATA_KEY = 'p';
 static constexpr char STATE_DB_RECORD_PREFIX = 'q';
+
+class FinalityReplayRequired : public std::runtime_error {
+public:
+    FinalityReplayRequired() : std::runtime_error("PoS database v2 requires a full -reindex to rebuild finality") {}
+};
 
 struct StateChanges {
     std::set<COutPoint> bonds, history, votes, lockouts, retired;

@@ -196,6 +196,38 @@ BOOST_AUTO_TEST_CASE(only_empty_pre_bond_mainnet_metadata_can_upgrade)
     BOOST_CHECK_THROW(empty.ReadPoSState(state), dbwrapper_error);
 }
 
+BOOST_AUTO_TEST_CASE(v2_upgrade_preserves_bonds_and_snapshot_and_replays_active_finality)
+{
+    auto params = Params().GetConsensus();
+    params.nPoSActivationHeight = 1000;
+    GeneratedCoins coins(3, params);
+    pos::State state;
+    BOOST_REQUIRE(state.InitializeFromCoins(coins, Number(50), params));
+    pos::StateUndo undo;
+    BOOST_REQUIRE(state.ApplyBlock(EmptyBlock(state, 760), 760, false, 0, 0, params, undo));
+    BOOST_REQUIRE(state.FindSnapshot(pos::INITIAL_SNAPSHOT_EPOCH) != nullptr);
+    for (bool active : {false, true}) {
+        CBlockTreeDB database(1 << 20, true);
+        if (active) state = MakeState(3, params);
+        BOOST_REQUIRE(database.WritePoSState(state));
+        PreviousStateMetadata metadata;
+        BOOST_REQUIRE(database.Read(pos::STATE_DB_METADATA_KEY, metadata));
+        metadata.version = 2;
+        BOOST_REQUIRE(database.Write(pos::STATE_DB_METADATA_KEY, metadata));
+        if (active) {
+            BOOST_CHECK_THROW(database.UpgradePreActivationPoSState(state.BestBlock(), 1000, params),
+                              pos::FinalityReplayRequired);
+            BOOST_REQUIRE(database.Read(pos::STATE_DB_METADATA_KEY, metadata));
+            BOOST_CHECK_EQUAL(metadata.version, 2U);
+        } else {
+            BOOST_REQUIRE(database.UpgradePreActivationPoSState(state.BestBlock(), 760, params));
+            CheckStored(database, state);
+            BOOST_REQUIRE(database.UpgradePreActivationPoSState(state.BestBlock(), 760, params));
+            CheckStored(database, state);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(record_transition_and_commit_boundaries)
 {
     Consensus::Params params = Params().GetConsensus();

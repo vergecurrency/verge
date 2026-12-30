@@ -34,6 +34,7 @@ class PQRunnerTests(unittest.TestCase):
             self.assertIn(suite, group["units"])
         self.assertIn(("feature_pos_activation.py",), group["functional"])
         self.assertIn(("feature_pos_transition.py", "--mempool-boundary"), group["functional"])
+        self.assertIn(("feature_pos_transition.py", "--snapshot-fork"), group["functional"])
         self.assertIn(("feature_pos_pow_compatibility.py",), group["functional"])
 
     def test_workflow_yaml_syntax_and_run_commands(self):

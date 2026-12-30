@@ -5,6 +5,8 @@
 
 """Converge across final-PoW races without weakening certified finality."""
 
+from pathlib import Path
+
 from feature_pos_activation import PoSActivationTest
 from test_framework.authproxy import JSONRPCException
 from test_framework.messages import COIN
@@ -22,11 +24,22 @@ class PoSTransitionTest(PoSActivationTest):
     def add_options(self, parser):
         parser.add_argument("--mempool-boundary", action="store_true",
                             help="Exercise replay-format cleanup around activation and restart")
+        parser.add_argument("--snapshot-fork", action="store_true",
+                            help="Validate two transition branches diverging before the initial snapshot")
+        parser.add_argument("--previous-daemon", type=Path,
+                            help="Exercise upgrades using a daemon that writes version-2 PoS state")
 
     def setup_network(self):
-        if self.options.mempool_boundary:
+        if self.options.previous_daemon:
+            self.current_daemon = self.options.verged
+            self.options.verged = str(self.options.previous_daemon.resolve(strict=True))
+        if self.options.mempool_boundary or self.options.previous_daemon:
             self.activation_height = 1500
             self.extra_args = [["-posactivationheight=1500", "-without-tor"]
+                               for _ in range(self.num_nodes)]
+        if self.options.snapshot_fork:
+            self.activation_height = 2300
+            self.extra_args = [["-posactivationheight=2300", "-without-tor"]
                                for _ in range(self.num_nodes)]
         super().setup_network()
 
@@ -149,7 +162,105 @@ class PoSTransitionTest(PoSActivationTest):
         assert set(protected_ids).issubset(set(first.getblock(replacement_pos)["tx"]))
         assert_equal(first.verifychain(4, 12), True)
 
+    def run_snapshot_fork(self):
+        first, second = self.nodes
+        addresses = [node.getnewaddress("mining", "legacy") for node in self.nodes]
+        for i, node in enumerate(self.nodes):
+            node.setstaking(False)
+            node.backupwallet(self.options.tmpdir + "/snapshot-fork-{}.dat".format(i))
+        self.mine_blocks(first, 721, addresses[0])
+        self.mine_blocks(second, 720, addresses[1])
+        first.createbond(2000)
+        bond = second.createbond(1000)
+        first.sendrawtransaction(second.getrawtransaction(bond["txid"]))
+        fork_height = self.activation_height - 240 - 2
+        self.mine_blocks(first, fork_height - first.getblockcount(), addresses[0])
+        self.isolate()
+        branches = [node.generatetoaddress(self.activation_height - 1 - fork_height, address)
+                    for node, address in zip(self.nodes, addresses)]
+        self.timestamp = max(node.getblockheader(branch[-1])["time"]
+                             for node, branch in zip(self.nodes, branches))
+        self.stake(first)
+        second_tip = self.stake(second)
+        for block in branches[0]:
+            # Side-chain PoW bodies can be stored before a PoS child selects them.
+            assert second.submitblock(first.getblock(block, 0)) in (None, "inconclusive")
+        assert_equal(second.getbestblockhash(), second_tip)
+        first_pos = first.getbestblockhash()
+        assert second.submitblock(first.getblock(first_pos, 0)) in (None, "inconclusive")
+        tips = {tip["hash"]: tip["status"] for tip in second.getchaintips()}
+        assert tips[first_pos] in ("active", "valid-fork")
+        assert_equal(first.getposinfo()["initial_snapshot"], second.getposinfo()["initial_snapshot"])
+        assert_equal(second.getposinfo()["initial_snapshot"]["bonds"], 2)
+
+    def run_database_upgrade(self):
+        producer, observer = self.nodes
+
+        def switch_binary(index):
+            self.stop_node(index)
+            node = self.nodes[index]
+            node.binary = self.current_daemon
+            node.args[0] = self.current_daemon
+
+        for i, node in enumerate(self.nodes):
+            node.setstaking(False)
+            node.backupwallet(str(Path(self.options.tmpdir) / "upgrade-{}.dat".format(i)))
+        address = producer.getnewaddress("mining", "legacy")
+        self.mine_blocks(producer, 721, address)
+        producer.createbond(2000)
+        self.mine_blocks(producer, self.activation_height - 240 - producer.getblockcount(), address)
+        snapshot = producer.getposinfo()["initial_snapshot"]
+        assert_equal(snapshot["bonds"], 1)
+        assert_equal(observer.getposinfo()["initial_snapshot"], snapshot)
+
+        self.log.info("Upgrade a pre-activation v2 node with a captured bond snapshot")
+        switch_binary(1)
+        self.start_node(1)
+        assert_equal(observer.getbestblockhash(), producer.getbestblockhash())
+        assert_equal(observer.getposinfo()["initial_snapshot"], snapshot)
+        connect_nodes_bi(self.nodes, 0, 1)
+        self.mine_blocks(producer, self.activation_height - 1 - producer.getblockcount(), address)
+        final_pow = producer.getbestblockhash()
+        final_pow_time = producer.getblockheader(final_pow)["time"]
+        for epoch in (0, 2):
+            self.timestamp = final_pow_time + epoch * 120 * 30
+            for _ in range(10):
+                self.stake(producer)
+                sync_blocks(self.nodes)
+                if observer.getposinfo()["latest_justified"].get("epoch") == epoch:
+                    break
+            assert_equal(observer.getposinfo()["latest_justified"]["epoch"], epoch)
+        tip = observer.getbestblockhash()
+        reference = observer.getposinfo()
+        assert_equal(reference["finalized"]["hash"], final_pow)
+        self.stop_node(1)
+
+        self.log.info("Require one full replay for the active v2 node and compare finality")
+        switch_binary(0)
+        producer.assert_start_raises_init_error(
+            self.args(), "full -reindex", match=ErrorMatch.PARTIAL_REGEX)
+        with (Path(producer.datadir) / "regtest" / "debug.log").open("rb") as log:
+            log.seek(0, 2)
+            producer.assert_start_raises_init_error(
+                self.args("-reindex-chainstate"), "full -reindex", match=ErrorMatch.PARTIAL_REGEX)
+            assert b"Wiping LevelDB" not in log.read()
+        self.start_node(0, self.args("-reindex"))
+        wait_until(lambda: producer.getbestblockhash() == tip, timeout=120)
+        for restarted in (False, True):
+            if restarted:
+                self.restart_node(0, self.args())
+            assert_equal(producer.getbestblockhash(), tip)
+            actual = producer.getposinfo()
+            for field in ("initial_snapshot", "latest_justified", "finalized"):
+                assert_equal(actual[field], reference[field])
+
     def run_test(self):
+        if self.options.previous_daemon:
+            self.run_database_upgrade()
+            return
+        if self.options.snapshot_fork:
+            self.run_snapshot_fork()
+            return
         if self.options.mempool_boundary:
             self.run_mempool_boundary()
             return

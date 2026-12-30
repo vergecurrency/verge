@@ -52,38 +52,24 @@ bool HasStakingPeer()
          g_connman->GetNodeCount(CConnman::CONNECTIONS_ALL) > 0);
 }
 
-bool BuildVote(CWallet& wallet, const pos::State& state, const COutPoint& bond_outpoint,
+bool BuildVote(CWallet& wallet, const pos::State& state,
                const CKey& key, const CBlockIndex* head,
                const CBlockIndex* final_pow, const pos::SlotInfo& current_slot,
                const Consensus::Params& params, pos::CheckpointVote& vote)
 {
-    const pos::Checkpoint* source = state.LatestJustified();
-    const pos::Checkpoint* target = state.LatestCheckpoint();
-    if (source == nullptr || target == nullptr || source->root == target->root ||
-        target->epoch == pos::FINAL_POW_CHECKPOINT_EPOCH) {
-        return false;
-    }
-    const uint64_t snapshot_epoch = pos::GetRequiredSnapshotEpoch(
-        target->epoch, params.nPoSSnapshotDelayEpochs);
-    const pos::StakeSnapshot* snapshot = state.FindSnapshot(snapshot_epoch);
+    const pos::StakeSnapshot* snapshot = state.FindSnapshot(vote.snapshot_epoch);
     if (snapshot == nullptr) return false;
     const auto member = std::lower_bound(
-        snapshot->entries.begin(), snapshot->entries.end(), bond_outpoint,
+        snapshot->entries.begin(), snapshot->entries.end(), vote.bond_outpoint,
         [](const pos::SnapshotEntry& entry, const COutPoint& outpoint) {
             return entry.outpoint < outpoint;
         });
     if (member == snapshot->entries.end() ||
-        member->outpoint != bond_outpoint) return false;
+        member->outpoint != vote.bond_outpoint) return false;
     pos::SlotInfo head_slot;
     if (!pos::GetSlotInfo(final_pow->nTime, head->nTime, params, head_slot) ||
         head_slot.global_slot >= current_slot.global_slot) return false;
 
-    vote.bond_outpoint = bond_outpoint;
-    vote.snapshot_epoch = snapshot_epoch;
-    vote.source_epoch = source->epoch;
-    vote.source_checkpoint_root = source->root;
-    vote.target_epoch = target->epoch;
-    vote.target_checkpoint_root = target->root;
     vote.head_slot = head_slot.global_slot;
     vote.head_block_root = head->GetBlockHash();
     pos::experimental::MLDSA44Key pq_key;
@@ -245,12 +231,7 @@ bool TryStakeBlock(CWallet& wallet, uint256& block_hash, std::string& error,
         vote_pool.Prune(slot.epoch);
         vote_pool.RemoveObsolete(state);
         const auto adds_checkpoint_weight = [&](const pos::CheckpointVote& vote) {
-            const auto previous = state.LatestVotes().find(vote.bond_outpoint);
-            return previous == state.LatestVotes().end() ||
-                previous->second.source_epoch != vote.source_epoch ||
-                previous->second.source_checkpoint_root != vote.source_checkpoint_root ||
-                previous->second.target_epoch != vote.target_epoch ||
-                previous->second.target_checkpoint_root != vote.target_checkpoint_root;
+            return pos::NewCheckpointWeight(state, vote) > 0;
         };
         const auto start = std::upper_bound(snapshot->entries.begin(), snapshot->entries.end(),
             wallet.PoSVoteCursor(), [](const COutPoint& bond, const pos::SnapshotEntry& entry) {
@@ -258,54 +239,54 @@ bool TryStakeBlock(CWallet& wallet, uint256& block_hash, std::string& error,
             });
         const size_t start_index = start - snapshot->entries.begin();
         size_t attempts = 0;
-        bool pool_full = false;
+        const auto* source = state.LatestJustified();
+        const auto* target = state.LatestCheckpoint();
+        const bool can_vote = source && target && source->root != target->root &&
+            target->epoch != pos::FINAL_POW_CHECKPOINT_EPOCH;
+        CAmount rejected_weight = -1;
         const size_t vote_budget = pos::MaximumVotesForVersion(pos::HYBRID_POS_OBJECT_VERSION);
         // Rotate across all bonds, covering checkpoint weight before refreshing
         // heads. Bound durable signatures even when a wallet owns many bonds.
-        for (int pass = 0; pass < 2 && !pool_full && attempts < vote_budget; ++pass) {
+        for (int pass = 0; can_vote && pass < 2 && attempts < vote_budget; ++pass) {
             for (size_t scanned = 0; scanned < snapshot->entries.size() && attempts < vote_budget; ++scanned) {
                 const auto& entry = snapshot->entries[(start_index + scanned) % snapshot->entries.size()];
                 if (ShutdownRequested()) {
                     error = "shutdown requested";
                     return false;
                 }
-                const auto* source = state.LatestJustified();
-                const auto* target = state.LatestCheckpoint();
-                if (source == nullptr || target == nullptr || source->root == target->root) break;
-                pos::CheckpointVote proposed;
-                proposed.bond_outpoint = entry.outpoint;
-                proposed.source_epoch = source->epoch;
-                proposed.source_checkpoint_root = source->root;
-                proposed.target_epoch = target->epoch;
-                proposed.target_checkpoint_root = target->root;
-                if (adds_checkpoint_weight(proposed) != (pass == 0)) continue;
-                if (pos::CheckBondEligibility(entry.outpoint, entry.bond, state,
-                        slot.epoch, tip->nHeight + 1, params) != pos::ValidationError::NONE) continue;
                 PublicKeyBytes signing_public_key{};
                 std::copy(std::begin(entry.bond.data.signing_public_key),
                           std::end(entry.bond.data.signing_public_key), signing_public_key.begin());
                 const auto owned = wallet_keys.find(signing_public_key);
                 if (owned == wallet_keys.end()) continue;
+                pos::CheckpointVote vote;
+                vote.bond_outpoint = entry.outpoint;
+                vote.source_epoch = source->epoch;
+                vote.source_checkpoint_root = source->root;
+                vote.target_epoch = target->epoch;
+                vote.target_checkpoint_root = target->root;
+                vote.snapshot_epoch = pos::GetRequiredSnapshotEpoch(target->epoch, params.nPoSSnapshotDelayEpochs);
+                const CAmount weight = pos::NewCheckpointWeight(state, vote);
+                if ((weight > 0) != (pass == 0)) continue;
+                if (pos::CheckBondEligibility(entry.outpoint, entry.bond, state,
+                        slot.epoch, tip->nHeight + 1, params) != pos::ValidationError::NONE) continue;
                 pos::CheckpointVote pending;
                 if (vote_pool.GetForBond(entry.outpoint, pending)) {
                     if (state.CanApplyVote(pending) &&
                         pos::CheckVoteHead(pending, state, slot.global_slot) == pos::ValidationError::NONE &&
                         pos::FindVoteHead(pending, tip, params) != nullptr) continue;
                     vote_pool.Remove(pos::GetVoteSigningHash(pending));
+                    rejected_weight = -1;
                 }
-                if (!vote_pool.HasCapacity(pos::SERIALIZED_HYBRID_CHECKPOINT_VOTE_SIZE)) {
-                    pool_full = true;
-                    break;
+                if (weight <= rejected_weight) continue;
+                if (!vote_pool.HasCapacity(pos::SERIALIZED_HYBRID_CHECKPOINT_VOTE_SIZE, weight)) {
+                    rejected_weight = weight;
+                    continue;
                 }
                 ++attempts;
-                pos::CheckpointVote vote;
-                if (!BuildVote(wallet, state, entry.outpoint, owned->second, tip,
+                if (!BuildVote(wallet, state, owned->second, tip,
                                final_pow, slot, params, vote)) continue;
-                const pos::VotePoolResult result = vote_pool.Add(vote);
-                if (result == pos::VotePoolResult::FULL) {
-                    pool_full = true;
-                    break;
-                }
+                const pos::VotePoolResult result = vote_pool.Add(vote, nullptr, weight);
                 if (result != pos::VotePoolResult::ADDED && result != pos::VotePoolResult::REPLACED) continue;
                 wallet.MarkPoSVoteSubmitted(entry.outpoint);
                 if (g_connman) {

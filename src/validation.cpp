@@ -2786,6 +2786,7 @@ bool CChainState::DisconnectTip(CValidationState& state, const CChainParams& cha
         return AbortNode(state, "Failed to persist rolled-back PoS state");
     }
     m_pos_state = std::move(next_pos_state);
+    pos::GetVotePool().RemoveObsolete(m_pos_state);
     LogPrint(BCLog::BENCH, "- Disconnect block: %.2fms\n", (GetTimeMicros() - nStart) * MILLI);
     // Write the chain state to disk, if necessary.
     if (!FlushStateToDisk(chainparams, state, FlushStateMode::IF_NEEDED))
@@ -3095,6 +3096,8 @@ bool CChainState::ValidatePoSBranch(CBlockIndex* target,
     }
     CCoinsViewCache view(pcoinsTip.get());
     pos::State candidate_state = m_pos_state;
+    const int snapshot_height = pos::GetInitialStakeSnapshotHeight(chainparams.GetConsensus());
+    bool rebuild_at_fork = false;
     for (const CBlockIndex* index = chainActive.Tip(); index != fork;
          index = index->pprev) {
         CBlock block;
@@ -3102,11 +3105,25 @@ bool CChainState::ValidatePoSBranch(CBlockIndex* target,
             DisconnectBlock(block, index, view) != DISCONNECT_OK) {
             return state.Error("Failed to construct PoS candidate UTXO view");
         }
+        if (rebuild_at_fork) continue;
         pos::StateUndo undo;
-        if (!pblocktree->ReadPoSUndo(index->GetBlockHash(), undo) ||
-            !candidate_state.UndoBlock(undo)) {
+        if (!pblocktree->ReadPoSUndo(index->GetBlockHash(), undo)) {
+            if (index->nHeight > snapshot_height) {
+                return state.Error("Missing PoS candidate undo after initial snapshot");
+            }
+            rebuild_at_fork = true;
+        } else if (!candidate_state.UndoBlock(undo)) {
             return state.Error("Failed to construct PoS candidate state view");
         }
+    }
+    if (rebuild_at_fork) {
+        // Pre-snapshot PoW normally has no PoS undo. Scan the disconnected
+        // view once, when it represents the UTXOs at the common ancestor.
+        pos::State rebuilt;
+        if (!rebuilt.InitializeFromCoins(view, fork->GetBlockHash(), chainparams.GetConsensus())) {
+            return state.Error("Failed to rebuild pre-snapshot PoS candidate state");
+        }
+        candidate_state = std::move(rebuilt);
     }
 
     std::vector<CBlockIndex*> path;

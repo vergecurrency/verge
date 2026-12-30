@@ -120,6 +120,9 @@ bool ReadMetadata(CDBWrapper& database, StateDBMetadata& metadata)
     if (!database.Read(STATE_DB_METADATA_KEY, version)) {
         throw dbwrapper_error("Corrupt PoS state format version");
     }
+    if (version == 2) {
+        throw FinalityReplayRequired();
+    }
     if (version != STATE_DB_VERSION) {
         throw dbwrapper_error("Unsupported PoS state database version; use a compatible binary");
     }
@@ -139,14 +142,23 @@ bool StateStorage::UpgradePreActivation(CDBWrapper& database,
     if (!database.Read(STATE_DB_METADATA_KEY, version)) {
         throw dbwrapper_error("Corrupt PoS state format version");
     }
-    if (version != 1) return true;
+    if (version != 1 && version != 2) return true;
     StateDBMetadata metadata;
-    // Only the empty mainnet tracking state predating all bond/PQ rules is
-    // identical in both formats. Never reinterpret an active classical state.
-    if (params.nPoSNetworkId != 1 || verified_height < 0 ||
+    if (!database.Read(STATE_DB_METADATA_KEY, metadata)) {
+        throw dbwrapper_error("Corrupt PoS state metadata");
+    }
+    // Version 1 can only migrate an empty mainnet state predating bond rules.
+    if (version == 2) {
+        // A v2 node may have finalized across an empty epoch. Its undo and
+        // block index also reflect those decisions. Replay from block data.
+        if (verified_height < 0 || verified_tip.IsNull() ||
+            params.IsPoSActive(verified_height) || metadata.has_pos ||
+            !metadata.finalized.root.IsNull() || database.Exists(LEGACY_STATE_DB_KEY)) {
+            throw FinalityReplayRequired();
+        }
+    } else if (params.nPoSNetworkId != 1 || verified_height < 0 ||
         params.ArePoSBondRulesActive(verified_height) ||
         params.IsPoSActive(verified_height) || verified_tip.IsNull() ||
-        !database.Read(STATE_DB_METADATA_KEY, metadata) ||
         metadata.best_block != verified_tip || metadata.has_pos ||
         metadata.last_epoch != 0 || !metadata.initial_entropy.IsNull() ||
         metadata.finalized.epoch != FINAL_POW_CHECKPOINT_EPOCH ||

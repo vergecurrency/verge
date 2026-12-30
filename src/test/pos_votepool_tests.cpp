@@ -194,6 +194,42 @@ BOOST_AUTO_TEST_CASE(hybrid_selection_is_fifo_and_prioritizes_new_checkpoint_wei
     BOOST_CHECK(pool.GetStats().serialized_bytes <= pos::MAX_VOTE_POOL_BYTES);
 }
 
+BOOST_AUTO_TEST_CASE(saturated_pool_prefers_added_weight_and_preserves_equal_weight_fifo)
+{
+    pos::VotePool pool;
+    const auto hybrid = [](uint32_t bond) {
+        auto vote = MakeVote(bond, 4, 100);
+        vote.version = pos::HYBRID_POS_OBJECT_VERSION;
+        vote.pq_public_key.resize(pos::MLDSA44_PUBLIC_KEY_SIZE, 1);
+        vote.pq_signature.resize(pos::MLDSA44_SIGNATURE_SIZE, 2);
+        return vote;
+    };
+    const size_t size = pos::SERIALIZED_HYBRID_CHECKPOINT_VOTE_SIZE;
+    const uint32_t count = pos::MAX_VOTE_POOL_BYTES / size;
+    for (uint32_t i = 1; i <= count; ++i) {
+        BOOST_REQUIRE(pool.Add(hybrid(i), nullptr, i == 1 ? 0 : 10) == pos::VotePoolResult::ADDED);
+    }
+    const auto incoming = hybrid(count + 1);
+    BOOST_CHECK(!pool.HasCapacity(size, 0));
+    BOOST_CHECK(pool.Add(incoming, nullptr, 0) == pos::VotePoolResult::FULL);
+    BOOST_CHECK(pool.HasCapacity(size, 10));
+    BOOST_REQUIRE(pool.Add(incoming, nullptr, 10) == pos::VotePoolResult::ADDED);
+    pos::CheckpointVote found;
+    BOOST_CHECK(!pool.GetForBond(hybrid(1).bond_outpoint, found));
+    const auto heavier = hybrid(count + 2);
+    BOOST_CHECK(!pool.HasCapacity(size, 10));
+    BOOST_CHECK(pool.Add(heavier, nullptr, 9) == pos::VotePoolResult::FULL);
+    BOOST_CHECK(pool.Add(heavier, nullptr, 10) == pos::VotePoolResult::FULL);
+    BOOST_REQUIRE(pool.HasCapacity(size, 11));
+    BOOST_REQUIRE(pool.Add(heavier, nullptr, 11) == pos::VotePoolResult::ADDED);
+    BOOST_CHECK(!pool.GetForBond(incoming.bond_outpoint, found));
+    BOOST_CHECK(!pool.Exists(pos::GetVoteSigningHash(incoming)));
+    BOOST_CHECK(pool.GetForBond(heavier.bond_outpoint, found));
+    BOOST_CHECK(pool.GetForBond(hybrid(2).bond_outpoint, found));
+    BOOST_CHECK_EQUAL(pool.GetStats().entries, count);
+    BOOST_CHECK_EQUAL(pool.GetStats().serialized_bytes, count * size);
+}
+
 BOOST_AUTO_TEST_CASE(rotating_hybrid_admission_covers_more_bonds_than_pool_capacity)
 {
     for (const uint32_t bonds : {1000U, 5000U}) {

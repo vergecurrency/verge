@@ -104,24 +104,23 @@ const Checkpoint* State::FindJustified(uint64_t epoch) const
     return it == m_justified.end() ? nullptr : &it->second;
 }
 
+static const Checkpoint* LatestOccupiedCheckpoint(const std::map<uint64_t, Checkpoint>& checkpoints)
+{
+    if (checkpoints.empty()) return nullptr;
+    auto latest = checkpoints.rbegin();
+    // The final-PoW bootstrap sentinel sorts after every occupied PoS epoch.
+    if (latest->first == FINAL_POW_CHECKPOINT_EPOCH && checkpoints.size() > 1) ++latest;
+    return &latest->second;
+}
+
 const Checkpoint* State::LatestCheckpoint() const
 {
-    const Checkpoint* latest = nullptr;
-    for (const auto& item : m_checkpoints) {
-        if (item.first != FINAL_POW_CHECKPOINT_EPOCH) latest = &item.second;
-    }
-    return latest != nullptr ? latest
-                             : FindCheckpoint(FINAL_POW_CHECKPOINT_EPOCH);
+    return LatestOccupiedCheckpoint(m_checkpoints);
 }
 
 const Checkpoint* State::LatestJustified() const
 {
-    const Checkpoint* latest = nullptr;
-    for (const auto& item : m_justified) {
-        if (item.first != FINAL_POW_CHECKPOINT_EPOCH) latest = &item.second;
-    }
-    return latest != nullptr ? latest
-                             : FindJustified(FINAL_POW_CHECKPOINT_EPOCH);
+    return LatestOccupiedCheckpoint(m_justified);
 }
 
 CAmount State::GetVoteWeight(const CheckpointVote& vote) const

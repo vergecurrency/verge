@@ -593,7 +593,12 @@ BOOST_AUTO_TEST_CASE(final_pow_anchor_bootstraps_finality)
     pos::VotePool vote_pool;
     BOOST_REQUIRE(vote_pool.Add(vote_zero) == pos::VotePoolResult::ADDED);
     BOOST_CHECK(state.CanApplyVote(vote_zero));
+    BOOST_CHECK_EQUAL(pos::NewCheckpointWeight(state, vote_zero), params.nPoSMinStake);
+    auto other_branch = vote_zero;
+    other_branch.target_checkpoint_root.SetNull();
+    BOOST_CHECK_EQUAL(pos::NewCheckpointWeight(state, other_branch), 0);
     BOOST_REQUIRE(state.ApplyVotes({vote_zero}, epoch_zero_undo));
+    BOOST_CHECK_EQUAL(pos::NewCheckpointWeight(state, vote_zero), 0);
     BOOST_CHECK(!state.CanApplyVote(vote_zero));
     vote_pool.RemoveObsolete(state);
     BOOST_CHECK_EQUAL(vote_pool.Size(), 0U);
@@ -688,6 +693,18 @@ BOOST_AUTO_TEST_CASE(finality_requires_consecutive_epochs)
         BOOST_REQUIRE(state.FindJustified(epoch) != nullptr);
         return vote.target_checkpoint_root;
     };
+
+    BOOST_CHECK(state.LatestCheckpoint() == nullptr);
+    BOOST_CHECK(state.LatestJustified() == nullptr);
+    pos::StateUndo delayed;
+    BOOST_REQUIRE(state.SetEpochSeed(0, uint256S("03"), delayed));
+    const uint256 delayed_root = justify(1000, final_pow, 1, delayed);
+    BOOST_CHECK(state.FindCheckpoint(0) == nullptr);
+    BOOST_REQUIRE(state.LatestCheckpoint() && state.LatestJustified());
+    BOOST_CHECK(state.LatestCheckpoint()->root == delayed_root);
+    BOOST_CHECK(state.LatestJustified()->root == delayed_root);
+    BOOST_CHECK(state.Finalized().root.IsNull());
+    BOOST_REQUIRE(state.UndoBlock(delayed));
 
     pos::StateUndo epoch_zero_undo, epoch_two_undo, epoch_three_undo;
     BOOST_REQUIRE(state.SetEpochSeed(0, uint256S("03"), epoch_zero_undo));

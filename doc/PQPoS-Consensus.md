@@ -60,6 +60,15 @@ must be created by height 9,779,280 to satisfy stake maturity at activation and
 must remain unspent through the snapshot. Block 9,779,999 is the last valid
 PoW block; block 9,780,000 must be produced by an eligible PoS bond.
 
+During the bonding window, compare `getposnetworkstats` on independently
+synced nodes at the same tip. The `activation_readiness` object reports
+`last_bond_height`, `blocks_remaining`, and the count and amount in
+`projected_stake`. Check each participating validator's bond confirmation
+height and signing readiness before the cutoff. After snapshot capture,
+compare the `source_height`, `root`, `bonds`, and `value` in
+`getposinfo.initial_snapshot`. Signer availability requires a separate
+check with the operators.
+
 On testnet, the initial stake snapshot is recorded at height 4,760. A bond
 must be created by height 4,280 to satisfy stake maturity at activation and
 must remain unspent through the snapshot. Block 4,999 is the last valid PoW
@@ -626,8 +635,10 @@ Legacy bond record encoding remains 117 bytes. A versioned record begins
 with the reserved signed-amount sentinel `-1`, byte version `2`, actual
 positive amount, creation height, Schnorr key and the three PQ IDs, totaling
 149 bytes. No valid legacy amount collides with that marker. PQ state writes
-use record schema version 2. An incompatible
-schema is refused before the remaining metadata is parsed. Snapshot, undo and
+use local database version 3. Nodes with version-2 state from before PoS
+activation can upgrade in place, including after snapshot capture. Nodes
+with active version-2 PoS state require a full `-reindex` to recalculate
+historical finality and its undo records. Snapshot, undo and
 retired-bond records retain the versioned immutable credentials.
 
 ### Native PQ Spending and Withdrawals
@@ -1186,12 +1197,14 @@ A synthetic bootstrap checkpoint is assigned to the final PoW block at height
 `nPoSActivationHeight - 1`. It uses checkpoint epoch `UINT64_MAX` and is
 initially justified, but not automatically finalized. It is not a stake snapshot
 epoch and the shared numeric sentinel is interpreted according to the serialized
-field's type. The first valid PoS block creates the epoch 0 checkpoint, and the
-first supermajority link therefore votes from the final-PoW bootstrap checkpoint
-to epoch 0. The bootstrap checkpoint carries no stake weight. It becomes
-irreversible only through an authenticated supermajority link, not merely
-because one node observed a particular final PoW block first. Before that link,
-transition ancestry follows the deterministic rule above. Durable wallet signing
+field's type. The first valid PoS block creates a checkpoint in the epoch of
+its slot. A supermajority link from the final-PoW bootstrap checkpoint
+justifies that target. It also finalizes the bootstrap checkpoint when the
+target is epoch 0. If epoch 0 is empty, the link to a later first checkpoint
+leaves the bootstrap source unfinalized. A subsequent link between consecutive
+epochs can finalize its source and protect its ancestry. Before finalization,
+transition ancestry follows the deterministic rule above. The bootstrap
+checkpoint carries no stake weight. Durable wallet signing
 records permit changing this synthetic source root only at a strictly later
 target epoch; same-target equivocation and regressing heads remain forbidden.
 
@@ -1241,13 +1254,22 @@ the checkpoint or, if none is configured, beyond PoS activation, the node
 warns and `getposinfo` reports whether a checkpoint refresh is recommended.
 Checkpoint age only affects those warnings and the refresh indicator.
 
+Release maintainers publish the network, height and hash of a recent finalized
+PoS block through the project's authenticated release channel. Obtain the pair
+from `getposinfo.finalized` on independently synced nodes and cross-check the
+hash with `getblockhash <height>`. Choose a checkpoint at or above PoS activation.
+Verify the published pair on a fresh node using `-postrustedcheckpoint` and
+`getposinfo.trusted_checkpoint`. Publish the first mainnet pair before height
+9,800,160, once a PoS block has finalized, and refresh the pair before its age
+reaches 20,160 blocks.
+
 After activation, the legacy fixed-depth reorganization limit does not select the chain. Reorganizations may affect any unfinalized block according to stake-weighted fork choice, but no ordinary fork may replace or precede the latest finalized checkpoint.
 
 Checkpoint epochs contain 120 slots, approximately one hour. Empty slots remain part of the epoch and do not shift epoch boundaries. Justification and finalization use valid votes representing at least two-thirds of eligible value in the applicable delayed snapshot, according to the checkpoint-link rules above. If that threshold is unavailable, valid block production continues but finality pauses.
 
 Voting is automatic whenever staking is enabled and the delegated staking key is available. The wallet signs and relays checkpoint votes without user prompts. A vote does not spend XVG, change reward ownership, or grant general spending authority. Users make only the explicit lifecycle decisions to bond, enable or disable staking, and begin unbonding.
 
-Unbonding takes 20,160 accepted blocks, which is at least seven days at one accepted block per 30-second slot. Empty slots extend the wait. Included equivocation evidence can lock withdrawal during that period.
+Unbonding takes 20,160 accepted blocks, which is at least seven days at one accepted block per 30-second slot. Empty slots extend the wait. An active evidence lock on the original bond prevents starting an unbond. Once the unbond transaction confirms, the successor output can be withdrawn at the later of its encoded unlock height and its confirmation height plus the unbonding delay. Subsequent evidence against the original outpoint leaves that unlock height in effect.
 
 ## Equivocation
 
@@ -1453,6 +1475,13 @@ for one target epoch are not allowed to replace the pool entry. Block producers 
 at most 192 votes in canonical order and revalidate every
 pooled vote against their current chain state before including it. Pool policy
 does not change block validity.
+
+At capacity, a new bond's vote may displace one entry if it contributes strictly
+more new checkpoint weight and fits within both limits. Admission uses the
+bond's value in the vote's snapshot. A head refresh on a link already recorded
+for that bond contributes zero new weight, as does a vote for an already
+justified target or a link absent from the active branch. The pool evicts the lowest eligible
+weight, choosing the newest entry at a tie.
 
 Local submission rotates a wallet-owned cursor across eligible bonds and signs
 at most 192 votes per slot attempt. Existing usable pending votes are not

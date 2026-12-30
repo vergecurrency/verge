@@ -3033,7 +3033,7 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
         pos::VotePool& pool = pos::GetVotePool();
         pool.Prune(latest->epoch);
         pos::VoteEquivocationEvidence detected;
-        const pos::VotePoolResult result = pool.Add(vote, &detected);
+        const pos::VotePoolResult result = pool.Add(vote, &detected, pos::NewCheckpointWeight(state, vote));
         if (result == pos::VotePoolResult::ADDED ||
             result == pos::VotePoolResult::REPLACED) {
             const CInv inv(MSG_POS_VOTE, pos::GetVoteSigningHash(vote));

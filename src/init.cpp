@@ -26,6 +26,7 @@
 #include <key.h>
 #include <validation.h>
 #include <pos/pqcrypto.h>
+#include <pos/storage.h>
 #include <miner.h>
 #include <netbase.h>
 #include <net.h>
@@ -1628,6 +1629,7 @@ bool AppInitMain()
     while (!fLoaded && !ShutdownRequested()) {
         bool fReset = fReindex;
         std::string strLoadError;
+        bool needs_full_reindex = false;
 
         uiInterface.InitMessage(_("Loading block index..."));
 
@@ -1688,6 +1690,20 @@ bool AppInitMain()
                 // At this point we're either in reindex or we've loaded a useful
                 // block tree into mapBlockIndex!
 
+                // Check the legacy finality marker before a chainstate-only
+                // rebuild discards the UTXO tip that identifies its history.
+                uint32_t pos_version = 0;
+                if (fReindexChainState && !fReset &&
+                    pblocktree->Read(pos::STATE_DB_METADATA_KEY, pos_version) && pos_version == 2) {
+                    CCoinsViewDB previous_coins(nCoinDBCache, false, false);
+                    const uint256 best = previous_coins.GetBestBlock();
+                    const CBlockIndex* tip = LookupBlockIndex(best);
+                    if (!pblocktree->UpgradePreActivationPoSState(best, tip ? tip->nHeight : -1,
+                                                                  chainparams.GetConsensus())) {
+                        strLoadError = _("Error upgrading pre-activation PoS state");
+                        break;
+                    }
+                }
                 pcoinsdbview.reset(new CCoinsViewDB(nCoinDBCache, false, fReset || fReindexChainState));
                 pcoinscatcher.reset(new CCoinsViewErrorCatcher(pcoinsdbview.get()));
 
@@ -1746,6 +1762,11 @@ bool AppInitMain()
                         break;
                     }
                 }
+            } catch (const pos::FinalityReplayRequired& e) {
+                needs_full_reindex = true;
+                strLoadError = e.what();
+                LogPrintf("%s\n", strLoadError);
+                break;
             } catch (const std::exception& e) {
                 LogPrintf("%s\n", e.what());
                 strLoadError = _("Error opening block database");
@@ -1760,7 +1781,8 @@ bool AppInitMain()
             if (!fReset) {
                 bool fRet = uiInterface.ThreadSafeQuestion(
                     strLoadError + ".\n\n" + _("Do you want to rebuild the block database now?"),
-                    strLoadError + ".\nPlease restart with -reindex or -reindex-chainstate to recover.",
+                    needs_full_reindex ? strLoadError :
+                        strLoadError + ".\nPlease restart with -reindex or -reindex-chainstate to recover.",
                     "", CClientUIInterface::MSG_ERROR | CClientUIInterface::BTN_ABORT);
                 if (fRet) {
                     fReindex = true;

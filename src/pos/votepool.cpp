@@ -35,8 +35,46 @@ BlockEvidencePool& GetBlockEvidencePool()
     return pool;
 }
 
+CAmount NewCheckpointWeight(const State& state, const CheckpointVote& vote)
+{
+    const auto& latest = state.LatestVotes();
+    const auto previous = latest.find(vote.bond_outpoint);
+    if (previous != latest.end() &&
+        previous->second.source_epoch == vote.source_epoch &&
+        previous->second.source_checkpoint_root == vote.source_checkpoint_root &&
+        previous->second.target_epoch == vote.target_epoch &&
+        previous->second.target_checkpoint_root == vote.target_checkpoint_root) return 0;
+    if (state.FindJustified(vote.target_epoch)) return 0;
+    const Checkpoint* source = state.FindJustified(vote.source_epoch);
+    const Checkpoint* target = state.FindCheckpoint(vote.target_epoch);
+    if (!source || source->root != vote.source_checkpoint_root ||
+        !target || target->root != vote.target_checkpoint_root) return 0;
+    return state.GetVoteWeight(vote);
+}
+
+bool VotePool::Fits(size_t size) const
+{
+    return m_votes.size() < MAX_VOTE_POOL_ENTRIES && size <= MAX_VOTE_POOL_BYTES - m_bytes;
+}
+
+VotePool::Votes::const_iterator VotePool::FindEviction(size_t size, CAmount weight) const
+{
+    auto victim = m_votes.end();
+    if (weight <= 0 || size > MAX_VOTE_POOL_BYTES) return victim;
+    for (auto it = m_votes.begin(); it != m_votes.end(); ++it) {
+        const Entry& entry = it->second;
+        if (entry.new_checkpoint_weight >= weight ||
+            size > MAX_VOTE_POOL_BYTES - m_bytes + entry.serialized_size) continue;
+        if (victim == m_votes.end() ||
+            entry.new_checkpoint_weight < victim->second.new_checkpoint_weight ||
+            (entry.new_checkpoint_weight == victim->second.new_checkpoint_weight &&
+             entry.sequence > victim->second.sequence)) victim = it;
+    }
+    return victim;
+}
+
 VotePoolResult VotePool::Add(const CheckpointVote& vote,
-                             VoteEquivocationEvidence* detected)
+                             VoteEquivocationEvidence* detected, CAmount new_checkpoint_weight)
 {
     const uint256 hash = GetVoteSigningHash(vote);
     const size_t serialized_size = GetSerializeSize(vote, SER_NETWORK, 0);
@@ -75,7 +113,7 @@ VotePoolResult VotePool::Add(const CheckpointVote& vote,
                 return VotePoolResult::FULL;
             }
             // Allocate before removing the old vote, preserving it on failure.
-            m_votes.emplace(hash, Entry{vote, serialized_size, current->second.sequence});
+            m_votes.emplace(hash, Entry{vote, serialized_size, current->second.sequence, new_checkpoint_weight});
             by_bond->second = hash;
             m_bytes = remaining + serialized_size;
             m_votes.erase(current);
@@ -84,22 +122,28 @@ VotePoolResult VotePool::Add(const CheckpointVote& vote,
         if (m_bytes + serialized_size > MAX_VOTE_POOL_BYTES) {
             return VotePoolResult::FULL;
         }
-        m_votes.emplace(hash, Entry{vote, serialized_size, m_next_sequence++});
+        m_votes.emplace(hash, Entry{vote, serialized_size, m_next_sequence++, new_checkpoint_weight});
         by_bond->second = hash;
         m_bytes += serialized_size;
         return VotePoolResult::REPLACED;
     }
 
-    if (m_votes.size() >= MAX_VOTE_POOL_ENTRIES ||
-        m_bytes + serialized_size > MAX_VOTE_POOL_BYTES) {
-        return VotePoolResult::FULL;
+    auto victim = m_votes.cend();
+    if (!Fits(serialized_size)) {
+        victim = FindEviction(serialized_size, new_checkpoint_weight);
+        if (victim == m_votes.end()) return VotePoolResult::FULL;
     }
-    const auto inserted = m_votes.emplace(hash, Entry{vote, serialized_size, m_next_sequence++});
+    const auto inserted = m_votes.emplace(hash, Entry{vote, serialized_size, m_next_sequence++, new_checkpoint_weight});
     try {
         m_by_bond.emplace(vote.bond_outpoint, hash);
     } catch (...) {
         m_votes.erase(inserted.first);
         throw;
+    }
+    if (victim != m_votes.end()) {
+        m_bytes -= victim->second.serialized_size;
+        m_by_bond.erase(victim->second.vote.bond_outpoint);
+        m_votes.erase(victim);
     }
     m_bytes += serialized_size;
     return VotePoolResult::ADDED;
@@ -131,11 +175,10 @@ bool VotePool::GetForBond(const COutPoint& bond, CheckpointVote& vote) const
     return true;
 }
 
-bool VotePool::HasCapacity(size_t serialized_size) const
+bool VotePool::HasCapacity(size_t serialized_size, CAmount new_checkpoint_weight) const
 {
     LOCK(m_mutex);
-    return m_votes.size() < MAX_VOTE_POOL_ENTRIES &&
-        serialized_size <= MAX_VOTE_POOL_BYTES - m_bytes;
+    return Fits(serialized_size) || FindEviction(serialized_size, new_checkpoint_weight) != m_votes.end();
 }
 
 std::vector<CheckpointVote> VotePool::GetVotes(size_t maximum,
@@ -190,6 +233,7 @@ void VotePool::RemoveObsolete(const State& state)
     LOCK(m_mutex);
     for (auto it = m_votes.begin(); it != m_votes.end();) {
         if (state.CanApplyVote(it->second.vote)) {
+            it->second.new_checkpoint_weight = NewCheckpointWeight(state, it->second.vote);
             ++it;
             continue;
         }
