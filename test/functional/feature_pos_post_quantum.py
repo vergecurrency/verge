@@ -85,6 +85,38 @@ class PostQuantumTest(VergeTestFramework):
         assert_equal(signed["complete"], True)
         return signed["hex"]
 
+    def exercise_legacy_pq_migration(self, destination, produce_block):
+        producer, owner, _ = self.nodes
+        legacy = owner.getnewaddress("legacy migration source", "legacy")
+        funding = producer.sendtoaddress(legacy, 100)
+        produce_block()
+        sync_blocks([producer, owner])
+
+        coin, = owner.listunspent(1, 9999999, [legacy])
+        assert_equal(coin["txid"], funding)
+        vout = coin["vout"]
+        original = producer.gettxout(funding, vout)
+        assert_equal(original["scriptPubKey"]["type"], "pubkeyhash")
+        amount = coin["amount"] - Decimal("1")
+        raw = owner.createrawtransaction([{"txid": funding, "vout": vout}], {destination: amount})
+
+        # The producer owns the PQ destination. Only the legacy owner can sign this input.
+        assert_equal(producer.signrawtransactionwithwallet(raw)["complete"], False)
+        assert_raises_rpc_error(-26, "mandatory-script-verify-flag-failed", producer.sendrawtransaction, raw)
+        assert_equal(producer.gettxout(funding, vout), original)
+
+        signed = owner.signrawtransactionwithwallet(raw)
+        assert_equal(signed["complete"], True)
+        migration = producer.sendrawtransaction(signed["hex"])
+        produce_block()
+        sync_blocks([producer, owner])
+        assert_equal(producer.gettxout(funding, vout), None)
+        migrated = producer.gettxout(migration, 0)
+        assert migrated["confirmations"] > 0, migrated
+        assert_equal(migrated["value"], amount)
+        assert_equal(migrated["scriptPubKey"]["type"], "pq_keyhash")
+        assert_equal(migrated["scriptPubKey"]["addresses"], [destination])
+
     def exercise_fixed_price_sale(self, mining, post_activation):
         buyer, seller, _ = self.nodes
         listing_address = seller.getnewpqaddress()
@@ -219,8 +251,11 @@ class PostQuantumTest(VergeTestFramework):
         damaged = recipient[:-1] + ("q" if recipient[-1] != "q" else "p")
         assert_raises_rpc_error(-5, "", producer.sendtoaddress, damaged, 1)
 
-        self.log.info("Fund and spend native PQ coins before PoS activation")
         self.mine(producer, 731, mining)
+        self.log.info("Require legacy input authorization for PQ migration before PoS activation")
+        self.exercise_legacy_pq_migration(destination, lambda: self.mine(producer, 1, mining))
+
+        self.log.info("Fund and spend native PQ coins before PoS activation")
         funded = producer.sendtoaddress(recipient, 10000)
         self.mine(producer, 1, mining)
         sync_blocks([producer, owner])
@@ -288,6 +323,9 @@ class PostQuantumTest(VergeTestFramework):
         assert_equal(owner.submitblock(raw.hex()), None)
         connect_nodes_bi(self.nodes, 0, 1)
         sync_blocks([producer, owner])
+
+        self.log.info("Require legacy input authorization for PQ migration after PoS activation")
+        self.exercise_legacy_pq_migration(destination, self.stake)
 
         self.log.info("Spend protected coins and withdraw an eligible bond after activation")
         self.exercise_multisig(mining, destination, True)
