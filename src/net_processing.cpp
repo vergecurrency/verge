@@ -1657,6 +1657,9 @@ bool static ProcessHeadersMessage(CNode *pfrom, CConnman *connman, const std::ve
                     chainActive.GetLocator(pindexBestHeader), uint256()));
                 return true;
             }
+            // This header connects. As for PoW headers, later unconnecting
+            // announcements start a new count.
+            nodestate->nUnconnectingHeaders = 0;
             const Consensus::Params& params = chainparams.GetConsensus();
             // The terminal PoS header can arrive with a batch of PoW headers
             // before their block data. Request it again once the anchor connects.
