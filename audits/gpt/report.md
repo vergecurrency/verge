@@ -1,28 +1,30 @@
 # GPT audit report for Verge PQPoS
 
-## 27.2.1 remediation
+## 27.2.1 remediation status
 
-On 2026-12-30 the maintainer confirmed that the mainnet launch plan assumes eligible bonds at activation. This closes GPT-PQPOS-002 as an operational assumption and leaves no high-priority findings in this audit. Consensus activates at a fixed height. Regtest covers the separate case in which the initial snapshot is empty and the chain cannot produce its first PoS block. [Operator guide](../../doc/PQPoS-Consensus.md#L66) · [Empty-snapshot regression](../../test/functional/rpc_pos_info.py#L57)
+The December 30 changes for 27.2.1 are in commit `49e69b06`. The maintainer closed the audit's high-priority finding, GPT-PQPOS-002, by accepting the launch assumption described below. [Remediation commit](https://github.com/vergecurrency/verge/commit/49e69b06a852a5d65cc50f9c3050a8224a9c4705)
 
-| Priority | Finding | Disposition |
+| Finding | Status | Disposition |
 | --- | --- | --- |
-| Medium | GPT-PQPOS-003 · Evidence after unbond confirmation | The operator guide records the existing withdrawal rule. Extending the lock to a confirmed successor output requires a consensus change and remains open. |
-| Medium | GPT-PQPOS-004 · Persisted finality | Database version 3 preserves pre-activation bonds and snapshots in place. An active v2 node requires a one-time full replay to recalculate checkpoint decisions and their block index and undo data. |
-| Medium | GPT-PQPOS-005 · Fork before the initial snapshot | Candidate validation reconstructs the stake view from the common ancestor's UTXOs when pre-snapshot undo is absent. |
-| Medium | GPT-PQPOS-006 · Wallet checkpoint scans | The wallet reads the latest justified and target checkpoints directly and reuses them across its bonds. |
-| Low | GPT-PQPOS-007 · Full vote pool | A verified incoming vote can replace an entry contributing less new checkpoint weight, subject to the pool's byte and entry limits. |
-| Low | GPT-PQPOS-008 · Trusted checkpoint distribution | The operator guide describes how to verify and publish a finalized checkpoint. Publication requires an actual finalized mainnet PoS block. |
-| Low | GPT-PQPOS-009 · Empty epoch zero | The specification and regression coverage describe how a delayed first PoS block affects bootstrap finality. |
+| GPT-PQPOS-001 · Hybrid verifier namespace | Open, informational | The production verifier still uses `pos::experimental`. [Declaration](../../src/pos/pqcrypto.h#L18) |
+| GPT-PQPOS-002 · Stake at activation | Closed as a launch assumption | Mainnet activates at a fixed height and the launch plan assumes eligible bonds at that height. Operators must verify live readiness. Regtest confirms that an empty snapshot prevents the first PoS block. [Activation checks](../../doc/PQPoS-Consensus.md#L63) · [Empty-snapshot regression](../../test/functional/rpc_pos_info.py#L57) |
+| GPT-PQPOS-003 · Evidence after unbond confirmation | Documented, protocol follow-up open | The specification now describes the existing withdrawal schedule for a confirmed unbond. Extending an evidence lock to the successor output would require a consensus change. [Withdrawal rule](../../doc/PQPoS-Consensus.md#L1272) |
+| GPT-PQPOS-004 · Persisted finality | Fixed, full replay required for active v2 nodes | Database version 3 preserves pre-activation bonds and snapshots in place. Nodes with active version-2 PoS state require a one-time full `-reindex` to rebuild finality, the block index and undo data. [Upgrade regression](../../test/functional/feature_pos_transition.py#L196) |
+| GPT-PQPOS-005 · Fork before the initial snapshot | Fixed | Candidate validation reconstructs the stake view from the common ancestor's UTXOs when pre-snapshot undo is absent. [Transition fork regression](../../test/functional/feature_pos_transition.py#L165) |
+| GPT-PQPOS-006 · Wallet checkpoint scans | Fixed | The staking wallet finds the latest justified and target checkpoints in constant time and reuses both across the vote loop. [Checkpoint lookup](../../src/pos/state.cpp#L107) · [Wallet vote loop](../../src/wallet/staker.cpp#L242) |
+| GPT-PQPOS-007 · Full vote pool | Addressed in admission policy | At capacity, a verified vote can displace an entry that contributes strictly less new checkpoint weight, subject to byte and entry limits. [Saturated-pool regression](../../src/test/pos_votepool_tests.cpp#L197) |
+| GPT-PQPOS-008 · Trusted checkpoint distribution | Operational follow-up | The operator guide assigns publication and refresh to release maintainers. The first publication depends on a finalized mainnet PoS block. [Publication procedure](../../doc/PQPoS-Consensus.md#L1257) |
+| GPT-PQPOS-009 · Empty epoch zero | Documentation corrected, regression added | If the first PoS block arrives after epoch zero, its checkpoint can be justified without finalizing the bootstrap source on that link. [Bootstrap rule](../../doc/PQPoS-Consensus.md#L1200) · [Delayed-bootstrap regression](../../src/test/pos_state_tests.cpp#L697) |
 
 The 27.2.1 changes preserve the existing block and transaction validity rules. Operators can find the startup command for each database state in the [release notes](../../doc/release-notes/release-notes-27.2.1.md).
 
-### Verification of the working tree
+### Recorded 27.2.1 verification
 
 - The Windows daemon and RPC client reported 27.2.1. The selected storage, state, vote-pool, consensus and validation suites passed 68 cases and 17,816 assertions. The test runner's own 22 cases passed.
 - A two-node regtest used databases created by the previous v2 daemon. An ordinary pre-activation restart preserved a captured snapshot with a 2,000 XVG bond. After activation and a skipped epoch, the other node required a full replay. A chainstate-only attempt exited before wiping LevelDB. The replay and a subsequent ordinary restart matched the reference node's tip, initial snapshot, latest justified checkpoint and finalized checkpoint. [Upgrade regression](../../test/functional/feature_pos_transition.py)
 - Independent regtest runs passed for a fork before the snapshot, finality convergence after an empty-epoch partition, transaction handling at the activation boundary, and peer synchronization across the transition followed by reindex and restart. These results cover local Windows nodes with full block data. Live public-network and pruned-node upgrades were outside these runs. [Transition tests](../../test/functional/feature_pos_transition.py) · [Partition test](../../test/functional/feature_pos_finality_split.py)
 
-## 2026-12-29
+## 2026-12-29 original review
 
 **Release assessment.** The review identified two release decisions concerning evidence penalties during withdrawal and consistent finality after a database upgrade. The 27.2.1 remediation above records the outcome of each. [Unbond validation](../../src/consensus/tx_verify.cpp#L310) · [Finality rule](../../src/pos/state.cpp#L749)
 
@@ -33,7 +35,7 @@ The 27.2.1 changes preserve the existing block and transaction validity rules. O
 | Chain observation | The public explorer returned mainnet block **9,711,272**, timestamp **2026-12-30 00:27:17 UTC** (December 29 in New York), below the bonding window. This establishes timing only. The initial bonded value, operator independence and online participation remain unverified. [Observed block](https://mempool.vergecurrency.com/api/block/ec7a990dc3c34d90198a196f84329c8c2009e0f714381b03aa31c54f0a427fb6) |
 | Priority | **High** calls for a decision or evidence before the irreversible launch deadline. **Medium** identifies a concrete correctness or availability issue with a narrower precondition. **Low** covers bounded policy, operational or documentation work. Priority measures release urgency. |
 
-### Prioritized findings
+### Findings at the reviewed revision
 
 | ID | Priority | Finding | Consequence |
 | --- | --- | --- | --- |
