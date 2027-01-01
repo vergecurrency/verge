@@ -675,6 +675,15 @@ void CTxMemPool::removeForPoSLockouts(const pos::State& state, int nSpendHeight)
     RemoveStaged(stage, false, MemPoolRemovalReason::REORG);
 }
 
+void CTxMemPool::removeAll(MemPoolRemovalReason reason)
+{
+    LOCK(cs);
+    setEntries stage;
+    for (auto it = mapTx.begin(); it != mapTx.end(); ++it) stage.insert(it);
+    RemoveStaged(stage, false, reason);
+    _clear();
+}
+
 void CTxMemPool::_clear()
 {
     for (size_t kind = 0; kind < 2; ++kind) {

@@ -2994,7 +2994,9 @@ bool CChainState::ConnectTip(CValidationState& state, const CChainParams& chainp
     if (pindexNew->nHeight + 1 ==
         chainparams.GetConsensus().nPoSActivationHeight) {
         const size_t removed = mempool.size();
-        mempool.clear();
+        // Wallets must learn of these removals, or they cannot abandon the
+        // transactions and free their inputs.
+        mempool.removeAll(MemPoolRemovalReason::REORG);
         LogPrintf("Cleared %u pre-activation transaction(s) from the mempool "
                   "before PoS replay protection activation\n",
                   static_cast<unsigned int>(removed));
