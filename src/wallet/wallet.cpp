@@ -3457,6 +3457,14 @@ bool CWallet::SelectCoinsMinConf(const CAmount& nTargetValue, const CoinEligibil
     setCoinsRet.clear();
     nValueRet = 0;
 
+    // A standard transaction only fits a few dozen PQ inputs.
+    std::map<COutPoint, size_t> input_sizes;
+    const auto fits = [&] {
+        size_t size = coin_selection_params.tx_noinputs_size + coin_selection_params.change_output_size;
+        for (const CInputCoin& coin : setCoinsRet) size += input_sizes[coin.outpoint];
+        return size < MAX_STANDARD_TX_WEIGHT / WITNESS_SCALE_FACTOR;
+    };
+
     std::vector<CInputCoin> utxo_pool;
     if (coin_selection_params.use_bnb) {
 
@@ -3482,12 +3490,13 @@ bool CWallet::SelectCoinsMinConf(const CAmount& nTargetValue, const CoinEligibil
                 coin.fee = output.nInputBytes < 0 ? 0 : coin_selection_params.effective_fee.GetFee(output.nInputBytes);
                 coin.long_term_fee = output.nInputBytes < 0 ? 0 : long_term_feerate.GetFee(output.nInputBytes);
                 utxo_pool.push_back(coin);
+                input_sizes.emplace(coin.outpoint, std::max(output.nInputBytes, 0));
             }
         }
         // Calculate the fees for things that aren't inputs
         CAmount not_input_fees = coin_selection_params.effective_fee.GetFee(coin_selection_params.tx_noinputs_size);
         bnb_used = true;
-        return SelectCoinsBnB(utxo_pool, nTargetValue, cost_of_change, setCoinsRet, nValueRet, not_input_fees);
+        return SelectCoinsBnB(utxo_pool, nTargetValue, cost_of_change, setCoinsRet, nValueRet, not_input_fees) && fits();
     } else {
         // Filter by the min conf specs and add to utxo_pool
         for (const COutput &output : vCoins)
@@ -3497,9 +3506,25 @@ bool CWallet::SelectCoinsMinConf(const CAmount& nTargetValue, const CoinEligibil
 
             CInputCoin coin = CInputCoin(output.tx->tx, output.i);
             utxo_pool.push_back(coin);
+            input_sizes.emplace(coin.outpoint, std::max(output.nInputBytes, 0));
         }
         bnb_used = false;
-        return KnapsackSolver(nTargetValue, utxo_pool, setCoinsRet, nValueRet);
+        if (!KnapsackSolver(nTargetValue, utxo_pool, setCoinsRet, nValueRet)) return false;
+
+        if (fits()) return true;
+
+        // Too many inputs. Use the largest coins instead.
+        std::sort(utxo_pool.begin(), utxo_pool.end(), [](const CInputCoin& a, const CInputCoin& b) {
+            return a.txout.nValue > b.txout.nValue;
+        });
+        setCoinsRet.clear();
+        nValueRet = 0;
+        for (const CInputCoin& coin : utxo_pool) {
+            if (nValueRet == nTargetValue || nValueRet >= nTargetValue + MIN_CHANGE) break;
+            setCoinsRet.insert(coin);
+            nValueRet += coin.txout.nValue;
+        }
+        return nValueRet >= nTargetValue;
     }
 }
 

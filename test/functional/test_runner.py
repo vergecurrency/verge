@@ -102,6 +102,7 @@ BASE_SCRIPTS = [
     'wallet_pos_unbond.py',
     'wallet_pq_first.py',
     'wallet_pq_backup.py',
+    'wallet_pq_coin_selection.py',
     'wallet_importmnemonic.py',
     'wallet_stealthpq.py',
     'wallet_stealthpq.py --mode=native',
