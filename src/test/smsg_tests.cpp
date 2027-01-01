@@ -2,6 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <crypto/common.h>
+#include <smsg/db.h>
 #include <smsg/smessage.h>
 #include <test/setup_common.h>
 #include <util/strencodings.h>
@@ -90,20 +92,35 @@ BOOST_AUTO_TEST_CASE(purged_marker_serialization_stays_in_bounds)
     for (size_t i = 0; i < sizeof(marker.sample); ++i) marker.sample[i] = i + 1;
     CDataStream stream(SER_DISK, CLIENT_VERSION);
     stream << marker;
-    BOOST_CHECK_EQUAL(stream.size(), 24U);
+    BOOST_REQUIRE_EQUAL(stream.size(), 24U);
 
-    // Earlier versions copied 33 bytes from the 8-byte sample. In those records
-    // timepurged still follows the sample, so existing databases remain readable.
-    CDataStream old_record(stream.begin(), stream.end(), SER_DISK, CLIENT_VERSION);
-    const std::vector<char> tail(25, '\x7f');
-    old_record.write(tail.data(), tail.size());
+    smsg::SecMsgPurged loaded;
+    BOOST_REQUIRE(smsg::DecodePurged(stream.data(), stream.size(), loaded));
+    BOOST_CHECK_EQUAL(loaded.timestamp, marker.timestamp);
+    BOOST_CHECK_EQUAL(loaded.timepurged, marker.timepurged);
+    BOOST_CHECK(memcmp(loaded.sample, marker.sample, sizeof(marker.sample)) == 0);
+}
 
-    for (CDataStream* source : {&stream, &old_record}) {
-        smsg::SecMsgPurged loaded;
-        *source >> loaded;
-        BOOST_CHECK_EQUAL(loaded.timestamp, marker.timestamp);
-        BOOST_CHECK_EQUAL(loaded.timepurged, marker.timepurged);
-        BOOST_CHECK(memcmp(loaded.sample, marker.sample, sizeof(marker.sample)) == 0);
+BOOST_AUTO_TEST_CASE(purged_marker_reads_legacy_49_byte_records)
+{
+    // Earlier versions copied 33 bytes from the 8-byte sample, so timepurged
+    // was written at offset 41. The bytes at offset 16 hold a different value.
+    std::vector<unsigned char> record(49, 0x7f);
+    WriteLE64(record.data(), 1700000000);
+    for (size_t i = 0; i < 8; ++i) record[8 + i] = i + 1;
+    WriteLE64(record.data() + 16, 1111111111);
+    WriteLE64(record.data() + 41, 1700000060);
+
+    smsg::SecMsgPurged loaded;
+    BOOST_REQUIRE(smsg::DecodePurged((const char*)record.data(), record.size(), loaded));
+    BOOST_CHECK_EQUAL(loaded.timestamp, 1700000000);
+    BOOST_CHECK_EQUAL(loaded.timepurged, 1700000060);
+    for (size_t i = 0; i < 8; ++i) BOOST_CHECK_EQUAL(loaded.sample[i], i + 1);
+
+    // Any other size is rejected.
+    record.resize(50, 0x7f);
+    for (size_t size : {0, 8, 23, 25, 48, 50}) {
+        BOOST_CHECK(!smsg::DecodePurged((const char*)record.data(), size, loaded));
     }
 }
 
