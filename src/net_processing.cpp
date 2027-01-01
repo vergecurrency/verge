@@ -1625,6 +1625,8 @@ bool static ProcessHeadersMessage(CNode *pfrom, CConnman *connman, const std::ve
                     return false;
                 }
                 if (known->nStatus & BLOCK_VALID_POS) {
+                    // A known header connects too.
+                    nodestate->nUnconnectingHeaders = 0;
                     if (nodestate->m_pending_pos_block == hash) {
                         nodestate->m_pending_pos_block.SetNull();
                         nodestate->m_pending_pos_block_time = 0;

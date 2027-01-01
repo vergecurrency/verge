@@ -89,6 +89,12 @@ class PoSUnconnectingHeadersTest(VergeTestFramework):
             wait_until(lambda: self.observer.getbestblockhash() == block)
             assert_equal(self.observer.getpeerinfo()[0]["banscore"], 0)
 
+        self.log.info("Announcing a block the node already has also starts a new count")
+        for cycle in range(6):
+            self.unconnecting(peer, header, 9)
+            peer.send_and_ping(PoSHeaderMessage(header))
+            assert_equal(self.observer.getpeerinfo()[0]["banscore"], 0)
+
         self.log.info("Ten unconnecting announcements in a row still are")
         header, _, _ = self.stake()
         self.unconnecting(peer, header, 10)
