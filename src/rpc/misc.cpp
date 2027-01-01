@@ -94,7 +94,7 @@ static UniValue validateaddress(const JSONRPCRequest& request)
             CKey key;
             CKeyID keyID = boost::get<CKeyID>(address);
 
-            if (pwallet->GetKey(keyID, key)) {
+            if (pwallet && pwallet->GetKey(keyID, key)) {
                 ret.push_back(Pair("pubkey", HexStr(key.GetPubKey())));
             }
         }
