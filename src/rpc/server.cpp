@@ -21,7 +21,6 @@
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/split.hpp>
 
-#include <cmath>
 #include <memory> // for unique_ptr
 #include <unordered_map>
 
@@ -119,14 +118,10 @@ CAmount AmountFromValue(const UniValue& value)
 
 CAmount SafeAmountFromValue(const UniValue& value)
 {
-    double dAmount = value.get_real();
-    if (dAmount <= 0.0 || dAmount > MAX_MONEY)
+    const CAmount amount = AmountFromValue(value);
+    if (amount == 0)
         throw JSONRPCError(RPC_TYPE_ERROR, "Invalid amount");
-    // Round: 16.4 * COIN is 16399999.999999998 as a double, which a cast cuts to 16.399999
-    CAmount nAmount = std::llround(dAmount * COIN);
-    if (!MoneyRange(nAmount))
-        throw JSONRPCError(RPC_TYPE_ERROR, "Amount out of range");
-    return nAmount;
+    return amount;
 }
 
 

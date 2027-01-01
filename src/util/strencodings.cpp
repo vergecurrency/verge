@@ -497,6 +497,14 @@ bool ParseFixedPoint(const std::string &val, int decimals, int64_t *amount_out)
 				--significantdigits;
             }
         } else return false; /* missing expected digit */
+        /* Digits beyond the supported precision are dropped. An exponent after
+           them would change their place value, so refuse that form. */
+        if (ptr < end && val[ptr] >= '0' && val[ptr] <= '9') {
+            while (ptr < end && val[ptr] >= '0' && val[ptr] <= '9')
+                ++ptr;
+            if (ptr != end)
+                return false;
+        }
     }
     if (ptr < end && (val[ptr] == 'e' || val[ptr] == 'E'))
     {
@@ -516,6 +524,9 @@ bool ParseFixedPoint(const std::string &val, int decimals, int64_t *amount_out)
             }
         } else return false; /* missing expected digit */
     }
+
+    if (ptr != end)
+        return false; /* trailing garbage */
 
     /* finalize exponent */
     if (exponent_sign)
