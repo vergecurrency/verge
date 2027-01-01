@@ -23,6 +23,10 @@ class SecMsgPurged;
 extern CCriticalSection cs_smsgDB;
 extern leveldb::DB *smsgDB;
 
+// Decode a purged marker from either record layout. Returns false for any
+// other size.
+bool DecodePurged(const char *data, size_t size, SecMsgPurged &smsgPurged);
+
 class SecMsgDB
 {
 public:

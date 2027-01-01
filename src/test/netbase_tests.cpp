@@ -3,6 +3,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <crypto/sha256.h>
 #include <netbase.h>
 #include <test/setup_common.h>
 #include <util/strencodings.h>
@@ -298,6 +299,21 @@ BOOST_AUTO_TEST_CASE(netbase_getgroup)
     BOOST_CHECK(ResolveIP("3zal3m6ixo3vhvaeihybqi4r7vs33l2a4x7qce2gb6seqog2sk67lkyd.onion").GetGroup() == std::vector<unsigned char>({(unsigned char)NET_TOR, 223})); // Tor
     BOOST_CHECK(ResolveIP("2001:470:abcd:9999:9999:9999:9999:9999").GetGroup() == std::vector<unsigned char>({(unsigned char)NET_IPV6, 32, 1, 4, 112, 175})); //he.net
     BOOST_CHECK(ResolveIP("2001:2001:9999:9999:9999:9999:9999:9999").GetGroup() == std::vector<unsigned char>({(unsigned char)NET_IPV6, 32, 1, 32, 1})); //IPv6
+}
+
+BOOST_AUTO_TEST_CASE(internal_address_uses_only_the_name_hash)
+{
+    const std::string name = "fixedseeds";
+    unsigned char hash[CSHA256::OUTPUT_SIZE];
+    CSHA256().Write((const unsigned char*)name.data(), name.size()).Finalize(hash);
+
+    // The network class and the hash, with the unused address bytes cleared.
+    std::vector<unsigned char> expected(1, NET_INTERNAL);
+    expected.insert(expected.end(), hash, hash + sizeof(hash));
+    const std::vector<unsigned char> group = CreateInternal(name.c_str()).GetGroup();
+    BOOST_REQUIRE(group.size() >= expected.size());
+    expected.resize(group.size(), 0);
+    BOOST_CHECK(group == expected);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

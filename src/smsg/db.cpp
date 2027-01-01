@@ -7,8 +7,24 @@
 #include <smsg/smessage.h>
 #include <serialize.h>
 #include <clientversion.h>
+#include <crypto/common.h>
+
+#include <cstring>
 
 namespace smsg {
+
+bool DecodePurged(const char *data, size_t size, SecMsgPurged &smsgPurged)
+{
+    // Records are 24 bytes. Earlier versions wrote 49, copying 33 bytes from
+    // the 8-byte sample. timepurged is the final 8 bytes of both.
+    if (size != 24 && size != 49)
+        return false;
+    const unsigned char *p = (const unsigned char*)data;
+    smsgPurged.timestamp = (int64_t)ReadLE64(p);
+    memcpy(smsgPurged.sample, p + 8, sizeof(smsgPurged.sample));
+    smsgPurged.timepurged = (int64_t)ReadLE64(p + size - 8);
+    return true;
+};
 
 /*
 prefixes
@@ -503,13 +519,8 @@ bool SecMsgDB::ReadPurged(const uint8_t *chKey, SecMsgPurged &smsgPurged)
         };
     };
 
-    try {
-        CDataStream ssValue(strValue.data(), strValue.data() + strValue.size(), SER_DISK, CLIENT_VERSION);
-        ssValue >> smsgPurged;
-    } catch (std::exception &e) {
-        LogPrintf("%s unserialize threw: %s.\n", __func__, e.what());
-        return false;
-    };
+    if (!DecodePurged(strValue.data(), strValue.size(), smsgPurged))
+        return error("%s: unexpected record size %u", __func__, strValue.size());
 
     return true;
 };
@@ -562,13 +573,8 @@ bool SecMsgDB::NextPurged(leveldb::Iterator *it, const std::string &prefix, uint
 
     memcpy(chKey, it->key().data(), 30);
 
-    try {
-        CDataStream ssValue(it->value().data(), it->value().data() + it->value().size(), SER_DISK, CLIENT_VERSION);
-        ssValue >> smsgPurged;
-    } catch (std::exception &e) {
-        LogPrintf("%s unserialize threw: %s.\n", __func__, e.what());
-        return false;
-    };
+    if (!DecodePurged(it->value().data(), it->value().size(), smsgPurged))
+        return error("%s: unexpected record size %u", __func__, it->value().size());
 
     return true;
 };

@@ -53,8 +53,11 @@ bool CNetAddr::SetInternal(const std::string &name)
     }
     unsigned char hash[32] = {};
     CSHA256().Write((const unsigned char*)name.data(), name.size()).Finalize(hash);
+    // ip was enlarged for Tor v3 and now has more room than the hash fills.
+    static_assert(sizeof(ip) >= sizeof(g_internal_prefix) + sizeof(hash), "internal address must hold the hash");
+    std::fill(std::begin(ip), std::end(ip), 0);
     memcpy(ip, g_internal_prefix, sizeof(g_internal_prefix));
-    memcpy(ip + sizeof(g_internal_prefix), hash, sizeof(ip) - sizeof(g_internal_prefix));
+    memcpy(ip + sizeof(g_internal_prefix), hash, sizeof(hash));
     return true;
 }
 
