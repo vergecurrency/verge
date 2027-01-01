@@ -301,10 +301,17 @@ class StealthPQTest(VergeTestFramework):
         txid = result["txid"]
         pending = receiver.getstealthpqcode(txid)
         assert_equal(pending["status"], "pending")
+        assert_equal(pending["backup_required"], True)
         assert "code" not in pending
         confirm([txid], producer)
+        # The earlier backup does not include this registration. A failed backup does not count either.
+        assert_raises_rpc_error(-4, "backup failed", receiver.backupwallet, str(folder / "missing" / "wallet.dat"))
+        unsaved = receiver.cli.getstealthpqcode(txid)
+        assert_equal(unsaved["status"], "ready")
+        assert_equal(unsaved["backup_required"], True)
+        receiver.backupwallet(str(folder / "registered.dat"))
         ready = receiver.cli.getstealthpqcode(txid)
-        assert_equal(ready["status"], "ready")
+        assert_equal(ready, dict(unsaved, backup_required=False))
         assert_equal(receiver.liststealthpqcodes(), [ready])
         assert_raises_rpc_error(-8, "Unknown StealthPQ registration", receiver.getstealthpqcode, funding)
         self.log.info("Withdraw a disconnected registration code until its block is active again")

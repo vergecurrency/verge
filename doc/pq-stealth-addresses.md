@@ -33,7 +33,7 @@ Both wallets need StealthPQ support, ML-KEM-768 and ML-DSA-44. Sync both nodes o
 ## Receive and send in Verge-Qt
 
 1. In the receiving wallet, open **Receive → StealthPQ → Manage StealthPQ codes**. Choose **Register new code**, unlock the wallet if prompted, review the fee and confirm. Opening the manager does not create a transaction.
-2. Back up the wallet. When the registration shows **Ready**, select it and choose **Copy receiving code**. Share all 108 characters through an authenticated channel. The code is case-sensitive.
+2. Back up the wallet. When the registration shows **Ready**, select it and choose **Copy receiving code**. If the registration is not in a backup yet, Verge-Qt asks you to save one before it shows the code. Share all 108 characters through an authenticated channel. The code is case-sensitive.
 3. In the paying wallet, paste the code into **Send → Pay To**, enter the amount and review the confirmation. The code must be the only recipient in that send.
 4. Check the receiving wallet's transaction history. After starting an encrypted wallet, unlock it once to find any new StealthPQ payments. It continues recognizing payments after you lock it for the rest of that session. Unlock it to spend received XVG using the usual wallet controls.
 
@@ -49,7 +49,7 @@ verge-cli backupwallet "/absolute/private/path/stealthpq-wallet.dat"
 verge-cli getstealthpqcode "REGISTRATION_TXID"
 ```
 
-Poll the last command until `status` is `ready`. Share only the `code` value. To find a previous registration, call `liststealthpqcodes`. An `unbroadcast` registration is saved in the wallet for rebroadcast. Repeating `getnewstealthpqcode` creates another registration and charges another fee.
+Poll the last command until `status` is `ready` and `backup_required` is `false`. Share only the `code` value. To find a previous registration, call `liststealthpqcodes`. An `unbroadcast` registration is saved in the wallet for rebroadcast. Repeating `getnewstealthpqcode` creates another registration and charges another fee.
 
 **Sender** — Replace the placeholder with the complete code. This example sends 10 XVG.
 

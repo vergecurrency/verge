@@ -172,6 +172,11 @@ bool WalletBatch::WriteCryptedStealthPQRecord(const uint256& id, bool profile,
     return !erase_plaintext || EraseIC(std::make_pair(std::string(profile ? "spqprofile" : "spqchild"), id));
 }
 
+bool WalletBatch::WriteStealthPQBackup(const uint256& txid)
+{
+    return WriteIC(std::make_pair(std::string("spqbackup"), txid), uint8_t{1});
+}
+
 bool WalletBatch::ReadStealthPQScanPoint(CBlockLocator& locator)
 {
     return m_batch.Read(std::string("spqscanpoint"), locator);
@@ -756,6 +761,12 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                 strErr = "Corrupt encrypted StealthPQ record";
                 return false;
             }
+        }
+        else if (strType == "spqbackup")
+        {
+            uint256 id;
+            ssKey >> id;
+            pwallet->LoadStealthPQBackup(id);
         }
         else if (strType == "spqscanpoint" || strType == "spqrewrite")
         {

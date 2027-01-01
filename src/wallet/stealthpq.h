@@ -90,6 +90,7 @@ struct Registration {
     bool locked{false};
     bool broadcast{false};
     bool abandoned{false};
+    bool backup_required{false}; // No wallet backup includes this profile yet.
 };
 
 // A network-checked reference to an encrypted registration.

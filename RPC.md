@@ -238,13 +238,14 @@ do not resolve receiving codes.
 | Method | Parameters | Result |
 | --- | --- | --- |
 | `getnewstealthpqcode` | None | Saves a registration and attempts to broadcast it. Returns `txid`, `fee` in XVG and `status` of `pending` or `unbroadcast`. A saved `unbroadcast` registration is eligible for wallet rebroadcast. |
-| `getstealthpqcode` | Registration `txid` | Returns `txid`, `confirmations`, `status` and, when ready, `code`. |
+| `getstealthpqcode` | Registration `txid` | Returns `txid`, `confirmations`, `status`, `backup_required` and, when ready, `code`. |
 | `liststealthpqcodes` | None | Returns an array of registration records for the selected wallet. |
 | `sendtostealthpqaddress` | `address` (receiving code), `amount` in XVG, then optional `sendtoaddress` arguments | Sends to a fresh PQ destination, includes an announcement and returns the payment txid. |
 
 Use a funded wallet with broadcasting enabled. Unlock encrypted wallets to
 register or send. **Make a full wallet backup after each registration.** The
-recovery phrase alone cannot restore a StealthPQ profile.
+recovery phrase alone cannot restore a StealthPQ profile. `backup_required` stays
+`true` until `backupwallet` has saved a backup that includes the registration.
 
 ```sh
 # Receiver
