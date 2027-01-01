@@ -743,7 +743,9 @@ static bool AcceptToMemoryPoolWorker(const CChainParams& chainparams, CTxMemPool
         chainparams.GetConsensus().IsPoSActive(chainActive.Height() + 1);
     if (pos_active_next !=
         (tx.nVersion == CTransaction::POS_REPLAY_PROTECTED_VERSION)) {
-        return state.DoS(100, false, REJECT_INVALID,
+        // Honest peers on either side of the activation boundary relay the other
+        // format for a moment, so refuse the transaction without a penalty.
+        return state.DoS(0, false, REJECT_INVALID,
                          pos_active_next ? "legacy-tx-after-pos-activation"
                                          : "pos-tx-before-pos-activation");
     }
