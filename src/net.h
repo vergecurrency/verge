@@ -892,7 +892,8 @@ public:
         } else if (inv.type == MSG_BLOCK) {
             vInventoryBlockToSend.push_back(inv.hash);
         } else if (inv.type == MSG_POS_VOTE ||
-                   inv.type == MSG_POS_VOTE_EVIDENCE) {
+                   inv.type == MSG_POS_VOTE_EVIDENCE ||
+                   inv.type == MSG_POS_BLOCK_EVIDENCE) {
             if (!filterInventoryKnown.contains(inv.hash) &&
                 vInventoryPoSToSend.size() < MAX_INV_SZ) {
                 vInventoryPoSToSend.push_back(inv);

@@ -231,7 +231,8 @@ class CInv():
         2|MSG_WITNESS_FLAG : "WitnessBlock",
         4: "CompactBlock",
         5: "PoSVote",
-        6: "PoSVoteEvidence"
+        6: "PoSVoteEvidence",
+        7: "PoSBlockEvidence"
     }
 
     def __init__(self, t=0, h=0):

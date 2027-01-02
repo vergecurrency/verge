@@ -99,6 +99,7 @@ BASE_SCRIPTS = [
     'p2p_pos_unconnecting_headers.py',
     'p2p_pos_prefetch.py',
     'p2p_pos_admission.py',
+    'p2p_pos_block_evidence.py',
     'p2p_pos_boundary_tx.py',
     'wallet_pos_bond_batching.py',
     'wallet_pos_unbond.py',
