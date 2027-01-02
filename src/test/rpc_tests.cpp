@@ -202,7 +202,10 @@ BOOST_AUTO_TEST_CASE(rpc_send_amounts_are_exact)
     BOOST_CHECK_THROW(SafeAmountFromValue(ValueFromString("0.0000009")), UniValue);
     // With an exponent they were misread as 1.234567
     BOOST_CHECK_THROW(SafeAmountFromValue(ValueFromString("1.2345678e-05")), UniValue);
-    BOOST_CHECK_THROW(SafeAmountFromValue(ValueFromString("1.2345678e3")), UniValue);
+    // Scientific notation that is exact at six decimals is accepted
+    BOOST_CHECK_EQUAL(SafeAmountFromValue(ValueFromString("1.2345678e3")), 1234567800LL);
+    BOOST_CHECK_EQUAL(SafeAmountFromValue(ValueFromString("1.0000000e-6")), 1LL);
+    BOOST_CHECK_THROW(SafeAmountFromValue(ValueFromString("1.23456789e1")), UniValue);
 
     // The money limit
     BOOST_CHECK_EQUAL(SafeAmountFromValue(ValueFromString("16555000000")), MAX_MONEY);
