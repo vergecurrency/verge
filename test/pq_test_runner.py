@@ -63,6 +63,7 @@ GROUPS = {
         "units": ["net_oom_tests"],
         "functional": [("p2p_pos_header_time.py",), ("p2p_pos_unconnecting_headers.py",),
                        ("p2p_pos_prefetch.py",), ("p2p_pos_admission.py",),
+                       ("p2p_pos_block_evidence.py",),
                        ("p2p_pos_boundary_tx.py",), ("p2p_initial_header_sync.py",),
                        ("feature_pos_vote_heads.py",), ("feature_pos_fork_tree.py",),
                        ("feature_pos_sync_readiness.py",), ("rpc_pos_info.py",),
