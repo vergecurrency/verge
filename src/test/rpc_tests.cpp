@@ -178,6 +178,43 @@ static UniValue ValueFromString(const std::string &str)
     return value;
 }
 
+BOOST_AUTO_TEST_CASE(rpc_send_amounts_are_exact)
+{
+    // These went out one unit short when the amount was converted to a double and cut
+    BOOST_CHECK_EQUAL(SafeAmountFromValue(ValueFromString("16.4")), 16400000LL);
+    BOOST_CHECK_EQUAL(SafeAmountFromValue(ValueFromString("64.1")), 64100000LL);
+
+    // The smallest amount, and large ones that a double cannot hold exactly
+    BOOST_CHECK_EQUAL(SafeAmountFromValue(ValueFromString("0.000001")), 1LL);
+    BOOST_CHECK_EQUAL(SafeAmountFromValue(ValueFromString("1e-06")), 1LL);
+    BOOST_CHECK_EQUAL(SafeAmountFromValue(ValueFromString("10000000000.000001")), 10000000000000001LL);
+    BOOST_CHECK_EQUAL(SafeAmountFromValue(ValueFromString("16554999999.999999")), MAX_MONEY - 1);
+
+    // Every two-decimal amount up to 10,000
+    for (CAmount amount = COIN / 100; amount <= 10000 * COIN; amount += COIN / 100) {
+        const CAmount parsed = SafeAmountFromValue(ValueFromAmount(amount));
+        if (parsed != amount) BOOST_ERROR(strprintf("%d became %d", amount, parsed));
+    }
+
+    // Digits after the sixth decimal are dropped, never rounded up
+    BOOST_CHECK_EQUAL(SafeAmountFromValue(ValueFromString("0.30000000000000004")), 300000LL);
+    BOOST_CHECK_EQUAL(SafeAmountFromValue(ValueFromString("1.2345679")), 1234567LL);
+    BOOST_CHECK_THROW(SafeAmountFromValue(ValueFromString("0.0000009")), UniValue);
+    // With an exponent they were misread as 1.234567
+    BOOST_CHECK_THROW(SafeAmountFromValue(ValueFromString("1.2345678e-05")), UniValue);
+    // Scientific notation that is exact at six decimals is accepted
+    BOOST_CHECK_EQUAL(SafeAmountFromValue(ValueFromString("1.2345678e3")), 1234567800LL);
+    BOOST_CHECK_EQUAL(SafeAmountFromValue(ValueFromString("1.0000000e-6")), 1LL);
+    BOOST_CHECK_THROW(SafeAmountFromValue(ValueFromString("1.23456789e1")), UniValue);
+
+    // The money limit
+    BOOST_CHECK_EQUAL(SafeAmountFromValue(ValueFromString("16555000000")), MAX_MONEY);
+    BOOST_CHECK_THROW(SafeAmountFromValue(ValueFromString("16555000000.000001")), UniValue);
+
+    BOOST_CHECK_THROW(SafeAmountFromValue(ValueFromString("0")), UniValue);
+    BOOST_CHECK_THROW(SafeAmountFromValue(ValueFromString("-1")), UniValue);
+}
+
 /*BOOST_AUTO_TEST_CASE(rpc_parse_monetary_values)
 {
     BOOST_CHECK_THROW(AmountFromValue(ValueFromString("-0.00000001")), UniValue);

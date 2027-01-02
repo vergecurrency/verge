@@ -1052,6 +1052,28 @@ BOOST_AUTO_TEST_CASE(test_ParseFixedPoint)
     BOOST_CHECK(!ParseFixedPoint("1.1e", 8, &amount));
     BOOST_CHECK(!ParseFixedPoint("1.1e-", 8, &amount));
     BOOST_CHECK(!ParseFixedPoint("1.", 8, &amount));
+
+    // Extra digits are dropped
+    BOOST_CHECK(ParseFixedPoint("1.2345678", 6, &amount));
+    BOOST_CHECK_EQUAL(amount, 1234567LL);
+    BOOST_CHECK(ParseFixedPoint("1.234567e3", 6, &amount));
+    BOOST_CHECK_EQUAL(amount, 1234567000LL);
+    // An exponent is applied first, and the value must then be exact
+    BOOST_CHECK(ParseFixedPoint("1.2345678e3", 6, &amount));
+    BOOST_CHECK_EQUAL(amount, 1234567800LL);
+    BOOST_CHECK(ParseFixedPoint("1.0000000e-6", 6, &amount));
+    BOOST_CHECK_EQUAL(amount, 1LL);
+    BOOST_CHECK(ParseFixedPoint("1.23456780000e1", 6, &amount));
+    BOOST_CHECK_EQUAL(amount, 12345678LL);
+    BOOST_CHECK(ParseFixedPoint("1.2345670e0", 6, &amount));
+    BOOST_CHECK_EQUAL(amount, 1234567LL);
+    BOOST_CHECK(!ParseFixedPoint("1.2345678e-05", 6, &amount));
+    BOOST_CHECK(!ParseFixedPoint("1.23456789e1", 6, &amount));
+    BOOST_CHECK(!ParseFixedPoint("1.0000001e-6", 6, &amount));
+    BOOST_CHECK(!ParseFixedPoint("1.2345678e3x", 6, &amount));
+    BOOST_CHECK(!ParseFixedPoint("1.2345678x", 6, &amount));
+    BOOST_CHECK(!ParseFixedPoint("1.5x", 6, &amount));
+    BOOST_CHECK(!ParseFixedPoint("1 ", 6, &amount));
 }
 
 static void TestOtherThread(fs::path dirname, std::string lockname, bool *result)

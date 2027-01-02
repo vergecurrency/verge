@@ -465,6 +465,9 @@ bool ParseFixedPoint(const std::string &val, int decimals, int64_t *amount_out)
     int ptr = 0;
     int end = val.size();
     int point_ofs = 0;
+    int extra_begin = 0;
+    int extra_end = 0;
+    bool has_exponent = false;
 
     if (ptr < end && val[ptr] == '-') {
         mantissa_sign = true;
@@ -497,9 +500,15 @@ bool ParseFixedPoint(const std::string &val, int decimals, int64_t *amount_out)
 				--significantdigits;
             }
         } else return false; /* missing expected digit */
+        /* Remember digits beyond the supported precision. */
+        extra_begin = ptr;
+        while (ptr < end && val[ptr] >= '0' && val[ptr] <= '9')
+            ++ptr;
+        extra_end = ptr;
     }
     if (ptr < end && (val[ptr] == 'e' || val[ptr] == 'E'))
     {
+        has_exponent = true;
         ++ptr;
         if (ptr < end && val[ptr] == '+')
             ++ptr;
@@ -515,6 +524,25 @@ bool ParseFixedPoint(const std::string &val, int decimals, int64_t *amount_out)
                 ++ptr;
             }
         } else return false; /* missing expected digit */
+    }
+
+    if (ptr != end)
+        return false; /* trailing garbage */
+
+    /* Digits beyond the supported precision are dropped. An exponent can move
+       them back within it, and then any digit still beyond it must be zero. */
+    if (has_exponent) {
+        int64_t shift = exponent_sign ? 0 : exponent;
+        int pos = extra_begin;
+        for (; pos < extra_end && shift > 0; ++pos, --shift) {
+            if (!ProcessMantissaDigit(val[pos], mantissa, mantissa_tzeros))
+                return false; /* overflow */
+            ++point_ofs;
+        }
+        for (; pos < extra_end; ++pos) {
+            if (val[pos] != '0')
+                return false; /* not exact at this precision */
+        }
     }
 
     /* finalize exponent */

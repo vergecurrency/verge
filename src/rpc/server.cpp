@@ -118,13 +118,10 @@ CAmount AmountFromValue(const UniValue& value)
 
 CAmount SafeAmountFromValue(const UniValue& value)
 {
-    double dAmount = value.get_real();
-    if (dAmount <= 0.0 || dAmount > MAX_MONEY)
+    const CAmount amount = AmountFromValue(value);
+    if (amount == 0)
         throw JSONRPCError(RPC_TYPE_ERROR, "Invalid amount");
-    CAmount nAmount = (int64_t)(dAmount * COIN);
-    if (!MoneyRange(nAmount))
-        throw JSONRPCError(RPC_TYPE_ERROR, "Amount out of range");
-    return nAmount;
+    return amount;
 }
 
 
